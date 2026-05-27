@@ -1,0 +1,6 @@
+.build/
+*.o
+*.d
+LazyTool/Resources/lazy-tool-server
+LazyTool/Resources/lazy-tool-server-arm64
+LazyTool/Resources/lazy-tool-server-amd64
