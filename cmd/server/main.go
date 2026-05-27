@@ -52,6 +52,12 @@ func main() {
 	notifiers := map[string]notify.Notifier{
 		"desktop": notify.NewDesktopNotifier(),
 	}
+	if tc, ok := cfg.Notify["telegram"]; ok && tc.BotToken != "" {
+		notifiers["telegram"] = notify.NewTelegramNotifier(tc.BotToken, tc.ChatID)
+	}
+	if wc, ok := cfg.Notify["webhook"]; ok && wc.URL != "" {
+		notifiers["webhook"] = notify.NewWebhookNotifier(wc.URL)
+	}
 
 	llmKeys := make(map[string]string)
 	for name, p := range cfg.Providers {
