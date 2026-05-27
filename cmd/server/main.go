@@ -13,6 +13,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/api"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 	"github.com/ruzenie/lazy-tool/internal/notify"
 	"github.com/ruzenie/lazy-tool/internal/probes"
@@ -52,6 +53,17 @@ func main() {
 		"desktop": notify.NewDesktopNotifier(),
 	}
 
+	llmKeys := make(map[string]string)
+	for name, p := range cfg.Providers {
+		if p.APIKey != "" {
+			llmKeys[name] = p.APIKey
+		}
+	}
+	var llmClient discussion.LLMClient
+	if len(llmKeys) > 0 {
+		llmClient = discussion.NewMultiLLMClient(llmKeys)
+	}
+
 	scheduler := core.NewScheduler(bus, store, engine, execMgr, notifiers)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -59,7 +71,11 @@ func main() {
 
 	go scheduler.Start(ctx)
 
-	apiServer := api.NewServer(store, bus, execMgr)
+	apiServer := api.NewServer(store, bus, execMgr, api.DiscussionCfg{
+		MaxRounds:        cfg.Discussion.MaxRounds,
+		MaxTokensPerTurn: cfg.Discussion.MaxTokensPerTurn,
+		ConsensusThresh:  cfg.Discussion.ConsensusThresh,
+	}, llmClient)
 	httpServer := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler: apiServer.Router(),

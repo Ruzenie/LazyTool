@@ -4,18 +4,27 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 )
 
 type Server struct {
-	store   *core.Store
-	bus     *core.EventBus
-	execMgr *executors.Manager
-	hub     *WSHub
+	store         *core.Store
+	bus           *core.EventBus
+	execMgr       *executors.Manager
+	hub           *WSHub
+	discussionCfg DiscussionCfg
+	llmClient     discussion.LLMClient
 }
 
-func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager) *Server {
-	s := &Server{store: store, bus: bus, execMgr: execMgr, hub: NewWSHub()}
+type DiscussionCfg struct {
+	MaxRounds        int
+	MaxTokensPerTurn int
+	ConsensusThresh  float64
+}
+
+func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, llm discussion.LLMClient) *Server {
+	s := &Server{store: store, bus: bus, execMgr: execMgr, hub: NewWSHub(), discussionCfg: dcfg, llmClient: llm}
 	go s.hub.Run()
 	go s.forwardEvents()
 	return s
@@ -31,6 +40,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
 	r.Get("/ws", s.HandleWebSocket)
+	r.Post("/api/discussions", s.StartDiscussion)
 
 	return r
 }
