@@ -46,6 +46,7 @@ func main() {
 
 	execMgr := executors.NewManager()
 	execMgr.Register(executors.NewScriptExecutor())
+	execMgr.Register(executors.NewClaudeExecutor(cfg.Providers["claude"].DefaultModel))
 
 	notifiers := map[string]notify.Notifier{
 		"desktop": notify.NewDesktopNotifier(),
