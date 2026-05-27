@@ -1,0 +1,97 @@
+package core
+
+import (
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	_ "modernc.org/sqlite"
+)
+
+type Device struct {
+	ID       string    `db:"id"`
+	Name     string    `db:"name"`
+	Platform string    `db:"platform"`
+	Status   string    `db:"status"`
+	Meta     string    `db:"meta"`
+	LastSeen time.Time `db:"last_seen"`
+}
+
+type TaskResult struct {
+	TaskID    string        `db:"task_id"`
+	Output    string        `db:"output"`
+	Status    string        `db:"status"`
+	Duration  time.Duration `db:"duration"`
+	CreatedAt time.Time     `db:"created_at"`
+}
+
+type Store struct {
+	db *sqlx.DB
+}
+
+func NewStore(dsn string) (*Store, error) {
+	db, err := sqlx.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := migrate(db); err != nil {
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) SaveDevice(d Device) error {
+	_, err := s.db.NamedExec(`INSERT OR REPLACE INTO devices (id, name, platform, status, meta, last_seen)
+		VALUES (:id, :name, :platform, :status, :meta, :last_seen)`, d)
+	return err
+}
+
+func (s *Store) GetDevice(id string) (Device, error) {
+	var d Device
+	err := s.db.Get(&d, "SELECT * FROM devices WHERE id = ?", id)
+	return d, err
+}
+
+func (s *Store) ListDevices() ([]Device, error) {
+	var devices []Device
+	err := s.db.Select(&devices, "SELECT * FROM devices ORDER BY last_seen DESC")
+	return devices, err
+}
+
+func (s *Store) SaveTaskResult(r TaskResult) error {
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = time.Now()
+	}
+	_, err := s.db.NamedExec(`INSERT OR REPLACE INTO task_results
+		(task_id, output, status, duration, created_at)
+		VALUES (:task_id, :output, :status, :duration, :created_at)`, r)
+	return err
+}
+
+func (s *Store) ListTaskResults(limit int) ([]TaskResult, error) {
+	var results []TaskResult
+	err := s.db.Select(&results, "SELECT * FROM task_results ORDER BY created_at DESC LIMIT ?", limit)
+	return results, err
+}
+
+func migrate(db *sqlx.DB) error {
+	schema := `
+	CREATE TABLE IF NOT EXISTS devices (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		platform TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT 'offline',
+		meta TEXT DEFAULT '{}',
+		last_seen DATETIME
+	);
+	CREATE TABLE IF NOT EXISTS task_results (
+		task_id TEXT PRIMARY KEY,
+		output TEXT,
+		status TEXT NOT NULL,
+		duration INTEGER,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);`
+	_, err := db.Exec(schema)
+	return err
+}
