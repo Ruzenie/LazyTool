@@ -1,19 +1,81 @@
-// cmd/server/main.go
 package main
 
 import (
+	"context"
+	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/notify"
+	"github.com/ruzenie/lazy-tool/internal/probes"
+	"github.com/ruzenie/lazy-tool/internal/rules"
 )
 
 func main() {
-	fmt.Println("lazy-tool server starting...")
+	cfgPath := flag.String("config", "configs/server.yaml", "config file path")
+	rulesPath := flag.String("rules", "configs/rules.yaml", "rules file path")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config: %v", err)
+	}
+
+	os.MkdirAll(cfg.Server.DataDir, 0755)
+	store, err := core.NewStore(cfg.Server.DataDir + "/lazy-tool.db")
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	bus := core.NewEventBus()
+
+	ruleList, err := rules.ParseFile(*rulesPath)
+	if err != nil {
+		log.Fatalf("parse rules: %v", err)
+	}
+	engine := rules.NewEngine(ruleList)
+
+	execMgr := executors.NewManager()
+	execMgr.Register(executors.NewScriptExecutor())
+
+	notifiers := map[string]notify.Notifier{
+		"desktop": notify.NewDesktopNotifier(),
+	}
+
+	scheduler := core.NewScheduler(bus, store, engine, execMgr, notifiers)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go scheduler.Start(ctx)
+
+	probe := probes.NewMacOSProbe("local-mac", hostname())
+	probe.Start(ctx)
+	go func() {
+		for ev := range probe.Subscribe() {
+			bus.Publish(core.Event{Type: "device.update", Payload: ev})
+		}
+	}()
+
+	fmt.Printf("lazy-tool running on :%d\n", cfg.Server.Port)
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	fmt.Println("shutting down...")
+	cancel()
+	probe.Stop()
+	fmt.Println("shut down complete")
+}
+
+func hostname() string {
+	h, _ := os.Hostname()
+	return h
 }
