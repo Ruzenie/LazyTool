@@ -1,0 +1,49 @@
+package api
+
+import (
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/executors"
+)
+
+type Server struct {
+	store   *core.Store
+	bus     *core.EventBus
+	execMgr *executors.Manager
+	hub     *WSHub
+}
+
+func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager) *Server {
+	s := &Server{store: store, bus: bus, execMgr: execMgr, hub: NewWSHub()}
+	go s.hub.Run()
+	go s.forwardEvents()
+	return s
+}
+
+func (s *Server) Router() *chi.Mux {
+	r := chi.NewRouter()
+	r.Use(middleware.Logger)
+	r.Use(middleware.Recoverer)
+
+	r.Get("/api/devices", s.ListDevices)
+	r.Get("/api/devices/{id}", s.GetDevice)
+	r.Get("/api/tasks", s.ListTasks)
+	r.Post("/api/tasks", s.CreateTask)
+	r.Get("/ws", s.HandleWebSocket)
+
+	return r
+}
+
+func (s *Server) forwardEvents() {
+	ch := s.bus.Subscribe("device.update")
+	taskCh := s.bus.Subscribe("task.completed")
+	for {
+		select {
+		case ev := <-ch:
+			s.hub.Broadcast(WSMessage{Type: "device.update", Data: ev.Payload})
+		case ev := <-taskCh:
+			s.hub.Broadcast(WSMessage{Type: "task.completed", Data: ev.Payload})
+		}
+	}
+}

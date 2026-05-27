@@ -5,10 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/ruzenie/lazy-tool/internal/api"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/executors"
@@ -55,6 +57,13 @@ func main() {
 	defer cancel()
 
 	go scheduler.Start(ctx)
+
+	apiServer := api.NewServer(store, bus, execMgr)
+	httpServer := &http.Server{
+		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
+		Handler: apiServer.Router(),
+	}
+	go httpServer.ListenAndServe()
 
 	probe := probes.NewMacOSProbe("local-mac", hostname())
 	probe.Start(ctx)
