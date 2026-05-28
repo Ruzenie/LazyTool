@@ -41,6 +41,8 @@ public struct SettingsView: View {
     @State private var automationPermissions: [AutomationPermissionStatus] = []
     @State private var automationAudit: [AutomationAuditEntry] = []
     @State private var automationError: String?
+    @State private var isLoadingAutomation = false
+    @State private var automationLoadToken = 0
 
     public init(section: SettingsCategory, apiClient: APIClient) {
         self.section = section
@@ -629,50 +631,70 @@ public struct SettingsView: View {
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                Button {
+                IconActionButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoadingAutomation) {
                     Task { await loadAutomationData() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.plain)
+                .disabled(isLoadingAutomation)
             }
 
             if let automationError {
                 statusMessage(automationError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
             }
 
-            VStack(spacing: 8) {
-                ForEach(automationPermissions) { permission in
-                    HStack {
-                        Image(systemName: permission.granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(permission.granted ? Theme.success : Theme.warning)
-                        Text(permission.name)
-                            .font(.system(size: 12, weight: .medium))
-                        Spacer()
-                        Text(permission.granted ? "已就绪" : (permission.reason ?? "需要授权"))
+            if isLoadingAutomation && automationPermissions.isEmpty && automationAudit.isEmpty {
+                compactLoadingState("加载自动化状态")
+            } else {
+                if automationPermissions.isEmpty {
+                    statusMessage("暂无权限状态", color: Theme.textTertiary, icon: "checkmark.circle")
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(automationPermissions) { permission in
+                            HStack(alignment: .center, spacing: 10) {
+                                Image(systemName: permission.granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .foregroundStyle(permission.granted ? Theme.success : Theme.warning)
+                                Text(permission.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 12)
+                                Text(permission.granted ? "已就绪" : (permission.reason ?? "需要授权"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(maxWidth: 220, alignment: .trailing)
+                            }
+                            .padding(10)
+                            .background(Theme.raisedBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                        }
+                    }
+                }
+
+                if !automationAudit.isEmpty {
+                    Text("最近外部动作")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    ForEach(automationAudit.prefix(6)) { entry in
+                        HStack(alignment: .center, spacing: 10) {
+                            Text(entry.action)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 12)
+                            StatusPill(entry.status, color: entry.status == "success" ? Theme.success : Theme.danger)
+                                .lineLimit(1)
+                        }
+                        Text(entry.summary)
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                     }
-                    .padding(10)
-                    .background(Theme.raisedBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                }
-            }
-
-            if !automationAudit.isEmpty {
-                Text("最近外部动作")
-                    .font(Theme.sectionTitleFont())
-                    .foregroundStyle(Theme.textPrimary)
-                ForEach(automationAudit.prefix(6)) { entry in
-                    HStack {
-                        Text(entry.action)
-                            .font(.system(size: 12, weight: .medium))
-                        Spacer()
-                        StatusPill(entry.status, color: entry.status == "success" ? Theme.success : Theme.danger)
-                    }
-                    Text(entry.summary)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
+                } else if automationError == nil {
+                    statusMessage("暂无外部动作记录", color: Theme.textTertiary, icon: "clock")
                 }
             }
         }
@@ -928,6 +950,21 @@ public struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
+    private func compactLoadingState(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+            Spacer()
+        }
+        .padding(12)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
     private func knownModels(for provider: LLMProviderInfo) -> [String] {
         providerModels[provider.name] ?? provider.models
     }
@@ -1029,13 +1066,24 @@ public struct SettingsView: View {
 
     @MainActor
     private func loadAutomationData() async {
+        automationLoadToken += 1
+        let currentToken = automationLoadToken
+        isLoadingAutomation = true
+        automationError = nil
+
         do {
-            automationPermissions = try await apiClient.fetchAutomationPermissions()
-            automationAudit = try await apiClient.fetchAutomationAudit(limit: 20)
+            let permissions = try await apiClient.fetchAutomationPermissions()
+            let audit = try await apiClient.fetchAutomationAudit(limit: 20)
+            guard currentToken == automationLoadToken else { return }
+            automationPermissions = permissions
+            automationAudit = audit
             automationError = nil
         } catch {
+            guard currentToken == automationLoadToken else { return }
             automationError = error.localizedDescription
         }
+
+        isLoadingAutomation = false
     }
 
     @MainActor
