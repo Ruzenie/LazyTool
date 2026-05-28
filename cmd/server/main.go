@@ -75,7 +75,7 @@ func main() {
 		MaxRounds:        cfg.Discussion.MaxRounds,
 		MaxTokensPerTurn: cfg.Discussion.MaxTokensPerTurn,
 		ConsensusThresh:  cfg.Discussion.ConsensusThresh,
-	}, llmClient)
+	}, cfg, *cfgPath, llmClient)
 	httpServer := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler: apiServer.Router(),

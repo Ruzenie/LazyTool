@@ -25,6 +25,10 @@ public struct ListSidebar<Content: View>: View {
         VStack(spacing: 0) {
             if !isCollapsed {
                 header
+                    .padding(.top, Theme.titlebarInsetHeight - 18)
+            } else {
+                Color.clear
+                    .frame(height: Theme.titlebarInsetHeight)
             }
             content()
                 .padding(.horizontal, isCollapsed ? 8 : 10)

@@ -21,7 +21,7 @@ public enum Theme {
     public static let warning = Color(hex: 0xFFB020)
     public static let danger = Color(hex: 0xFF3B30)
 
-    public static let navExpandedWidth: CGFloat = 156
+    public static let navExpandedWidth: CGFloat = 188
     public static let navCollapsedWidth: CGFloat = 56
     public static let listExpandedWidth: CGFloat = 268
     public static let listCollapsedWidth: CGFloat = 56
@@ -30,6 +30,7 @@ public enum Theme {
     public static let panelRadius: CGFloat = 12
     public static let windowCornerRadius: CGFloat = 12
     public static let hairline: CGFloat = 1
+    public static let titlebarInsetHeight: CGFloat = 76
 
     public static func pageTitleFont() -> Font {
         .system(size: 15, weight: .semibold)

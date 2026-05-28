@@ -1,8 +1,11 @@
 package api
 
 import (
+	"sync"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
@@ -15,6 +18,9 @@ type Server struct {
 	hub           *WSHub
 	discussionCfg DiscussionCfg
 	llmClient     discussion.LLMClient
+	cfg           *config.Config
+	cfgPath       string
+	cfgMu         sync.RWMutex
 }
 
 type DiscussionCfg struct {
@@ -23,8 +29,17 @@ type DiscussionCfg struct {
 	ConsensusThresh  float64
 }
 
-func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, llm discussion.LLMClient) *Server {
-	s := &Server{store: store, bus: bus, execMgr: execMgr, hub: NewWSHub(), discussionCfg: dcfg, llmClient: llm}
+func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	s := &Server{
+		store:         store,
+		bus:           bus,
+		execMgr:       execMgr,
+		hub:           NewWSHub(),
+		discussionCfg: dcfg,
+		cfg:           cfg,
+		cfgPath:       cfgPath,
+		llmClient:     llm,
+	}
 	go s.hub.Run()
 	go s.forwardEvents()
 	return s
@@ -40,7 +55,11 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
 	r.Post("/api/process/{pid}/kill", s.KillProcess)
+	r.Get("/api/provider-protocols", s.ListProviderProtocols)
 	r.Get("/api/providers", s.ListProviders)
+	r.Post("/api/providers", s.CreateProvider)
+	r.Put("/api/providers/{name}", s.UpsertProvider)
+	r.Delete("/api/providers/{name}", s.DeleteProvider)
 	r.Get("/api/providers/{name}/models", s.ListModels)
 	r.Get("/ws", s.HandleWebSocket)
 	r.Post("/api/discussions", s.StartDiscussion)

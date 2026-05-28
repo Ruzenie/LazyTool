@@ -7,27 +7,68 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.appearance = NSAppearance(named: .aqua)
         onReady?()
+        showMainWindowSoon()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    private func showMainWindowSoon() {
+        DispatchQueue.main.async { [weak self] in
+            self?.showMainWindow()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.showMainWindow()
+        }
+    }
+
+    private func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        if let window = NSApp.windows.first(where: { $0.title == "LazyTool" }) {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        if let window = NSApp.windows.first(where: { $0.canBecomeMain }) {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        NSApp.arrangeInFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
 @main
 struct LazyToolApp: App {
+    private let systemTitle = "LazyTool"
+
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @State private var appState = AppState()
 
     var body: some Scene {
-        MenuBarExtra("偷懒工具", systemImage: "cpu") {
+        WindowGroup(systemTitle, id: "main") {
+            MainWindowView(appState: appState)
+                .frame(minWidth: 900, minHeight: 600)
+                .ignoresSafeArea(.container, edges: .top)
+                .toolbar(.hidden, for: .windowToolbar)
+                .background(MainWindowConfigurator())
+        }
+        .defaultSize(width: 1100, height: 700)
+
+        MenuBarExtra(systemTitle, systemImage: "cpu") {
             MenuBarPanel(appState: appState)
         }
         .menuBarExtraStyle(.window)
-
-        Window("偷懒工具", id: "main") {
-            MainWindowView(appState: appState)
-                .frame(minWidth: 900, minHeight: 600)
-        }
-        .defaultSize(width: 1100, height: 700)
     }
 
     init() {
@@ -35,5 +76,40 @@ struct LazyToolApp: App {
         _appDelegate.wrappedValue.onReady = {
             Task { await state.bootstrap() }
         }
+    }
+}
+
+private struct MainWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            configure(window: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(window: nsView.window)
+        }
+    }
+
+    private func configure(window: NSWindow?) {
+        guard let window else { return }
+        window.appearance = NSAppearance(named: .aqua)
+        window.styleMask.insert(.fullSizeContentView)
+        window.backgroundColor = NSColor(
+            calibratedRed: 0xF7 / 255,
+            green: 0xF8 / 255,
+            blue: 0xFA / 255,
+            alpha: 1
+        )
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isMovableByWindowBackground = true
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
     }
 }

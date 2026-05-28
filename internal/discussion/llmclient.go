@@ -60,11 +60,13 @@ func (c *MultiLLMClient) Chat(ctx context.Context, provider, model, system, prom
 	}
 
 	switch p.Protocol {
-	case "anthropic":
+	case "anthropic", "anthropic_messages":
 		return c.chatAnthropic(ctx, p, model, system, prompt, maxTokens)
-	case "openai":
+	case "openai", "openai_chat", "openai_chat_completions":
 		return c.chatOpenAI(ctx, p, model, system, prompt, maxTokens)
-	case "gemini":
+	case "openai_responses", "openai_responses_api":
+		return c.chatOpenAIResponses(ctx, p, model, system, prompt, maxTokens)
+	case "gemini", "gemini_generate_content":
 		return c.chatGemini(ctx, p, model, system, prompt, maxTokens)
 	default:
 		return c.chatOpenAI(ctx, p, model, system, prompt, maxTokens)
@@ -153,6 +155,60 @@ func (c *MultiLLMClient) chatOpenAI(ctx context.Context, p config.Provider, mode
 	return result.Choices[0].Message.Content, nil
 }
 
+func (c *MultiLLMClient) chatOpenAIResponses(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {
+	if model == "" {
+		model = p.DefaultModel
+	}
+	body := map[string]any{
+		"model":             model,
+		"instructions":      system,
+		"input":             prompt,
+		"max_output_tokens": maxTokens,
+	}
+	data, _ := json.Marshal(body)
+
+	url := p.BaseURL + "/responses"
+	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("%s responses API %d: %s", model, resp.StatusCode, string(respBody))
+	}
+
+	var result struct {
+		OutputText string `json:"output_text"`
+		Output     []struct {
+			Type    string `json:"type"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	json.Unmarshal(respBody, &result)
+	if result.OutputText != "" {
+		return result.OutputText, nil
+	}
+	for _, output := range result.Output {
+		if output.Type != "message" {
+			continue
+		}
+		for _, content := range output.Content {
+			if content.Type == "output_text" && content.Text != "" {
+				return content.Text, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("empty response")
+}
+
 func (c *MultiLLMClient) chatGemini(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {
 	if model == "" {
 		model = p.DefaultModel
@@ -210,11 +266,11 @@ func (c *MultiLLMClient) ListModels(ctx context.Context, provider string) ([]str
 	}
 
 	switch p.Protocol {
-	case "anthropic":
+	case "anthropic", "anthropic_messages":
 		return c.listModelsAnthropic(ctx, p)
-	case "openai":
+	case "openai", "openai_chat", "openai_chat_completions", "openai_responses", "openai_responses_api":
 		return c.listModelsOpenAI(ctx, p)
-	case "gemini":
+	case "gemini", "gemini_generate_content":
 		return c.listModelsGemini(ctx, p)
 	default:
 		return c.listModelsOpenAI(ctx, p)

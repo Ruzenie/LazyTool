@@ -4,6 +4,7 @@ package config
 import (
 	"os"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -21,10 +22,10 @@ type ServerConfig struct {
 }
 
 type Provider struct {
-	APIKey       string `yaml:"api_key"`
-	BaseURL      string `yaml:"base_url"`
-	DefaultModel string `yaml:"default_model"`
-	Protocol     string `yaml:"protocol"`
+	APIKey       string   `yaml:"api_key"`
+	BaseURL      string   `yaml:"base_url"`
+	DefaultModel string   `yaml:"default_model"`
+	Protocol     string   `yaml:"protocol"`
 	Models       []string `yaml:"models"`
 }
 
@@ -56,63 +57,100 @@ func Load(path string) (*Config, error) {
 	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
 		return nil, err
 	}
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]Provider{}
+	}
+	if cfg.Notify == nil {
+		cfg.Notify = map[string]NotifyConfig{}
+	}
 	applyDefaults(&cfg)
 	return &cfg, nil
+}
+
+func Save(path string, cfg *Config) error {
+	if cfg.Providers == nil {
+		cfg.Providers = map[string]Provider{}
+	}
+	if cfg.Notify == nil {
+		cfg.Notify = map[string]NotifyConfig{}
+	}
+	data, err := yaml.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0600)
+}
+
+func NormalizeProtocol(protocol string) string {
+	switch strings.TrimSpace(protocol) {
+	case "":
+		return ""
+	case "anthropic", "anthropic_messages":
+		return "anthropic_messages"
+	case "openai", "openai_chat", "openai_chat_completions":
+		return "openai_chat_completions"
+	case "openai_responses", "openai_responses_api":
+		return "openai_responses_api"
+	case "gemini", "gemini_generate_content":
+		return "gemini_generate_content"
+	default:
+		return protocol
+	}
 }
 
 func applyDefaults(cfg *Config) {
 	defaults := map[string]Provider{
 		"claude": {
 			BaseURL:      "https://api.anthropic.com/v1",
-			Protocol:     "anthropic",
+			Protocol:     "anthropic_messages",
 			DefaultModel: "claude-sonnet-4-6",
 			Models:       []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"},
 		},
 		"openai": {
 			BaseURL:      "https://api.openai.com/v1",
-			Protocol:     "openai",
+			Protocol:     "openai_chat_completions",
 			DefaultModel: "gpt-4o",
 			Models:       []string{"gpt-4o", "gpt-4o-mini", "o3-mini"},
 		},
 		"gemini": {
 			BaseURL:      "https://generativelanguage.googleapis.com/v1beta",
-			Protocol:     "gemini",
+			Protocol:     "gemini_generate_content",
 			DefaultModel: "gemini-2.5-pro",
 			Models:       []string{"gemini-2.5-pro", "gemini-2.5-flash"},
 		},
 		"deepseek": {
 			BaseURL:      "https://api.deepseek.com",
-			Protocol:     "openai",
+			Protocol:     "openai_chat_completions",
 			DefaultModel: "deepseek-chat",
 			Models:       []string{"deepseek-chat", "deepseek-reasoner"},
 		},
 		"kimi": {
 			BaseURL:      "https://api.moonshot.cn/v1",
-			Protocol:     "openai",
+			Protocol:     "openai_chat_completions",
 			DefaultModel: "moonshot-v1-auto",
 			Models:       []string{"moonshot-v1-auto", "moonshot-v1-32k", "moonshot-v1-128k"},
 		},
 		"kimi-coding": {
 			BaseURL:      "https://api.kimi.com/coding",
-			Protocol:     "openai",
+			Protocol:     "openai_chat_completions",
 			DefaultModel: "kimi-coding",
 			Models:       []string{"kimi-coding"},
 		},
 		"glm": {
 			BaseURL:      "https://open.bigmodel.cn/api/paas/v4",
-			Protocol:     "openai",
+			Protocol:     "openai_chat_completions",
 			DefaultModel: "glm-4-plus",
 			Models:       []string{"glm-4-plus", "glm-4-flash", "glm-4-long"},
 		},
 		"mimo": {
 			BaseURL:      "https://api.xiaomimimo.com/anthropic",
-			Protocol:     "anthropic",
+			Protocol:     "anthropic_messages",
 			DefaultModel: "MiMo-Coding",
 			Models:       []string{"MiMo-Coding"},
 		},
 		"mimo-token-plan": {
 			BaseURL:      "https://token-plan-sgp.xiaomimimo.com/anthropic",
-			Protocol:     "anthropic",
+			Protocol:     "anthropic_messages",
 			DefaultModel: "MiMo-Coding",
 			Models:       []string{"MiMo-Coding"},
 		},
@@ -135,6 +173,7 @@ func applyDefaults(cfg *Config) {
 		if len(p.Models) == 0 {
 			p.Models = def.Models
 		}
+		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
 	}
 }

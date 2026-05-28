@@ -18,12 +18,82 @@ public enum NavigationPage: String, CaseIterable {
     }
 }
 
+public enum SettingsCategory: String, CaseIterable, Identifiable {
+    case general = "通用设置"
+    case api = "API 设置"
+    case backend = "后端服务"
+    case notifications = "通知设置"
+    case about = "关于"
+
+    public var id: String { rawValue }
+
+    public var icon: String {
+        switch self {
+        case .general: return "slider.horizontal.3"
+        case .api: return "network"
+        case .backend: return "server.rack"
+        case .notifications: return "bell"
+        case .about: return "info.circle"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .general: return "启动与界面偏好"
+        case .api: return "模型提供商与可用模型"
+        case .backend: return "服务端口与日志"
+        case .notifications: return "系统、Telegram、Webhook"
+        case .about: return "版本与运行信息"
+        }
+    }
+}
+
+public enum AppNotificationLevel {
+    case info
+    case success
+    case warning
+    case error
+
+    public var icon: String {
+        switch self {
+        case .info: return "bell"
+        case .success: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    public var color: Color {
+        switch self {
+        case .info: return Theme.primary
+        case .success: return Theme.success
+        case .warning: return Theme.warning
+        case .error: return Theme.danger
+        }
+    }
+}
+
+public struct AppNotificationItem: Identifiable {
+    public let id = UUID()
+    public let title: String
+    public let message: String
+    public let createdAt: Date
+    public let level: AppNotificationLevel
+    public var isRead: Bool
+}
+
 @Observable
 public final class AppState {
     public var currentPage: NavigationPage = .devices
     public var isNavCollapsed = false
     public var isListCollapsed = false
     public var serverState: ServerState = .idle
+    public var selectedSettingsCategory: SettingsCategory = .general
+    public var notifications: [AppNotificationItem] = []
+
+    public var unreadNotificationCount: Int {
+        notifications.filter { !$0.isRead }.count
+    }
 
     public let serverManager: GoServerManager
     public let apiClient: APIClient
@@ -78,6 +148,7 @@ public final class AppState {
         do {
             try await serverManager.start()
             serverState = .running
+            addNotification(title: "后端已启动", message: "LazyTool 服务正在运行。", level: .success)
             wsClient.connect()
             await deviceVM.loadDevices()
             wsClient.onDeviceUpdate = { [weak self] device in
@@ -87,6 +158,7 @@ public final class AppState {
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
                 if task.status == .failed {
+                    self?.addNotification(title: "任务执行失败", message: task.name, level: .error)
                     NotificationManager.shared.sendNotification(
                         title: "任务执行失败",
                         body: task.name,
@@ -96,6 +168,29 @@ public final class AppState {
             }
         } catch {
             serverState = .error
+            addNotification(title: "后端启动失败", message: error.localizedDescription, level: .error)
+        }
+    }
+
+    public func addNotification(title: String, message: String, level: AppNotificationLevel = .info) {
+        notifications.insert(
+            AppNotificationItem(
+                title: title,
+                message: message,
+                createdAt: Date(),
+                level: level,
+                isRead: false
+            ),
+            at: 0
+        )
+        if notifications.count > 50 {
+            notifications.removeLast(notifications.count - 50)
+        }
+    }
+
+    public func markNotificationsRead() {
+        for index in notifications.indices {
+            notifications[index].isRead = true
         }
     }
 

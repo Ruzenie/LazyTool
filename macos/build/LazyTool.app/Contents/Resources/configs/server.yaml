@@ -10,6 +10,27 @@ providers:
   openai:
     api_key: "${OPENAI_API_KEY}"
     default_model: "gpt-4o"
+  gemini:
+    api_key: "${GEMINI_API_KEY}"
+    default_model: "gemini-2.5-pro"
+  deepseek:
+    api_key: "${DEEPSEEK_API_KEY}"
+    default_model: "deepseek-chat"
+  kimi:
+    api_key: "${KIMI_API_KEY}"
+    default_model: "moonshot-v1-auto"
+  kimi-coding:
+    api_key: "${KIMI_API_KEY}"
+    default_model: "kimi-coding"
+  glm:
+    api_key: "${GLM_API_KEY}"
+    default_model: "glm-4-plus"
+  mimo:
+    api_key: "${MIMO_API_KEY}"
+    default_model: "MiMo-Coding"
+  mimo-token-plan:
+    api_key: "${MIMO_TOKEN_PLAN_API_KEY}"
+    default_model: "MiMo-Coding"
 
 discussion:
   max_rounds: 5

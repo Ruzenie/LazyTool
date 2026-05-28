@@ -1,25 +1,129 @@
 import SwiftUI
+import AppKit
 
 public struct MainWindowView: View {
     @Bindable public var appState: AppState
+    @State private var isNotificationPanelVisible = false
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            NavigationSidebar(appState: appState)
-            Rectangle()
-                .fill(Theme.separator)
-                .frame(width: Theme.hairline)
-            listColumn
-            Rectangle()
-                .fill(Theme.separator)
-                .frame(width: Theme.hairline)
-            detailColumn
+        ZStack {
+            HStack(spacing: 10) {
+                NavigationSidebar(appState: appState)
+                listColumn
+                detailColumn
+                    .padding(.top, Theme.titlebarInsetHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.leading, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 18)
+            customTrafficLights
+            chromeButton
+            if isNotificationPanelVisible {
+                notificationPanel
+                    .padding(.top, 58)
+                    .padding(.trailing, 22)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
-        .background(Theme.workspace)
+        .background {
+            Theme.workspace
+                .ignoresSafeArea()
+        }
+    }
+
+    private var customTrafficLights: some View {
+        HStack(spacing: 9) {
+            WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
+            WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
+            WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, 30)
+        .padding(.leading, 34)
+    }
+
+    private var chromeButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isNotificationPanelVisible.toggle()
+                if isNotificationPanelVisible {
+                    appState.markNotificationsRead()
+                }
+            }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "bell")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(Theme.panelBackground.opacity(0.72))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                if appState.unreadNotificationCount > 0 {
+                    Circle()
+                        .fill(Theme.danger)
+                        .frame(width: 8, height: 8)
+                        .offset(x: -4, y: 4)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help("通知")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(.top, 26)
+        .padding(.trailing, 22)
+    }
+
+    private func closeWindow() {
+        NSApplication.shared.keyWindow?.performClose(nil)
+    }
+
+    private func minimizeWindow() {
+        NSApplication.shared.keyWindow?.miniaturize(nil)
+    }
+
+    private func zoomWindow() {
+        NSApplication.shared.keyWindow?.zoom(nil)
+    }
+
+    private var notificationPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("通知")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                StatusPill("\(appState.notifications.count)", color: Theme.textTertiary)
+            }
+
+            if appState.notifications.isEmpty {
+                Text("暂无通知")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, minHeight: 92)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(appState.notifications.prefix(6)) { item in
+                        NotificationRow(item: item)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.08), radius: 16, x: 0, y: 10)
     }
 
     @ViewBuilder
@@ -97,7 +201,21 @@ public struct MainWindowView: View {
                     .padding(.vertical, 10)
                 }
             case .settings:
-                EmptyView()
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(SettingsCategory.allCases) { category in
+                            SettingsCategoryListItem(
+                                category: category,
+                                isSelected: appState.selectedSettingsCategory == category,
+                                isCollapsed: appState.isListCollapsed
+                            )
+                            .onTapGesture {
+                                appState.selectedSettingsCategory = category
+                            }
+                        }
+                    }
+                    .padding(.vertical, 10)
+                }
             }
         }
     }
@@ -117,7 +235,7 @@ public struct MainWindowView: View {
         case .tasks:
             appState.taskVM.filteredTasks.count
         case .settings:
-            0
+            SettingsCategory.allCases.count
         }
     }
 
@@ -174,8 +292,96 @@ public struct MainWindowView: View {
                 )
             }
         case .settings:
-            SettingsView()
+            SettingsView(section: appState.selectedSettingsCategory, apiClient: appState.apiClient)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private struct WindowControlButton: View {
+    let color: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(color)
+                .frame(width: 13, height: 13)
+                .overlay {
+                    Circle()
+                        .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct NotificationRow: View {
+    let item: AppNotificationItem
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: item.level.icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(item.level.color)
+                .frame(width: 26, height: 26)
+                .background(item.level.color.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text(item.message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+}
+
+private struct SettingsCategoryListItem: View {
+    let category: SettingsCategory
+    let isSelected: Bool
+    let isCollapsed: Bool
+
+    var body: some View {
+        HStack(spacing: isCollapsed ? 0 : 10) {
+            Image(systemName: category.icon)
+                .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(isSelected ? Theme.primarySoft : Theme.hoverBackground.opacity(0.7))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            if !isCollapsed {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(category.rawValue)
+                        .font(Theme.rowTitleFont())
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(category.summary)
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, isCollapsed ? 0 : 10)
+        .frame(height: isCollapsed ? 42 : 52)
+        .frame(maxWidth: .infinity, alignment: isCollapsed ? .center : .leading)
+        .background(isSelected ? Theme.selectedBackground : Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.16) : Theme.separator, lineWidth: Theme.hairline)
+        }
+        .help(isCollapsed ? category.rawValue : "")
     }
 }

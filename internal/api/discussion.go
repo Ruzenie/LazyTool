@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
 
@@ -22,31 +21,6 @@ type DiscussionResponse struct {
 	FinalPlan        string  `json:"final_plan"`
 }
 
-func (s *Server) ListProviders(w http.ResponseWriter, r *http.Request) {
-	if s.llmClient == nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode([]any{})
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.llmClient.ListProviders())
-}
-
-func (s *Server) ListModels(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "name")
-	if s.llmClient == nil {
-		http.Error(w, "no LLM providers configured", 503)
-		return
-	}
-	models, err := s.llmClient.ListModels(r.Context(), name)
-	if err != nil {
-		http.Error(w, err.Error(), 400)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"provider": name, "models": models})
-}
-
 func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req StartDiscussionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -54,7 +28,10 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.llmClient == nil {
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	s.cfgMu.RUnlock()
+	if llmClient == nil {
 		http.Error(w, "no LLM providers configured", 503)
 		return
 	}
@@ -68,7 +45,7 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 		MaxRounds:        maxRounds,
 		MaxTokensPerTurn: s.discussionCfg.MaxTokensPerTurn,
 		ConsensusThresh:  s.discussionCfg.ConsensusThresh,
-	}, s.llmClient)
+	}, llmClient)
 
 	for _, p := range req.Participants {
 		room.AddParticipant(p)

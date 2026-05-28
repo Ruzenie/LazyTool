@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct NavigationSidebar: View {
-    @Bindable public var appState: AppState
+    public let appState: AppState
 
     public init(appState: AppState) {
         self.appState = appState
@@ -15,50 +15,35 @@ public struct NavigationSidebar: View {
                     NavItem(
                         page: page,
                         isSelected: appState.currentPage == page,
-                        isCollapsed: appState.isNavCollapsed
+                        isCollapsed: false
                     ) {
                         appState.currentPage = page
                     }
                 }
             }
             Spacer()
-            UtilityIconButton(
-                icon: appState.isNavCollapsed ? "sidebar.right" : "sidebar.left",
-                help: appState.isNavCollapsed ? "展开导航" : "收起导航"
-            ) {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    appState.isNavCollapsed.toggle()
-                }
-            }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, appState.isNavCollapsed ? 8 : 10)
-        .frame(width: appState.isNavCollapsed ? Theme.navCollapsedWidth : Theme.navExpandedWidth)
+        .padding(.top, Theme.titlebarInsetHeight)
+        .padding(.bottom, 16)
+        .padding(.horizontal, 14)
+        .frame(width: Theme.navExpandedWidth)
         .background(Theme.sidebarBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     private var appIdentity: some View {
-        HStack(spacing: 9) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(Theme.primary)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            if !appState.isNavCollapsed {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("偷懒工具")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                    Text("自动化工作台")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                Spacer(minLength: 0)
-            }
+        HStack {
+            Text("LazyTool")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 0)
         }
         .frame(height: 36)
-        .padding(.horizontal, appState.isNavCollapsed ? 0 : 2)
+        .padding(.horizontal, 2)
     }
 }
 
