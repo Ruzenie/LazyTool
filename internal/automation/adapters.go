@@ -63,30 +63,34 @@ func (a *CommandAdapter) execute(ctx context.Context, preview Preview) (string, 
 		if target == "" {
 			return "", fmt.Errorf("target app is required")
 		}
-		_, err := a.runner.Run(ctx, "open", "-a", target)
-		return fmt.Sprintf("已打开或切换到 %s", target), err
+		output, err := a.runner.Run(ctx, "open", "-a", target)
+		return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
 	case "browser.open_url":
 		url := strings.TrimSpace(preview.Parameters["url"])
 		if url == "" {
 			return "", fmt.Errorf("url is required")
 		}
 		target := strings.TrimSpace(preview.Target)
+		var output string
 		var err error
 		if target == "" {
-			_, err = a.runner.Run(ctx, "open", url)
+			output, err = a.runner.Run(ctx, "open", url)
 		} else {
-			_, err = a.runner.Run(ctx, "open", "-a", target, url)
+			output, err = a.runner.Run(ctx, "open", "-a", target, url)
 		}
-		return fmt.Sprintf("已打开 %s", url), err
+		return fmt.Sprintf("已打开 %s", url), commandError(err, output)
 	case "shortcut.run":
 		target := strings.TrimSpace(preview.Target)
 		if target == "" {
 			return "", fmt.Errorf("shortcut name is required")
 		}
-		_, err := a.runner.Run(ctx, "shortcuts", "run", target)
-		return fmt.Sprintf("已运行快捷指令 %s", target), err
+		output, err := a.runner.Run(ctx, "shortcuts", "run", target)
+		return fmt.Sprintf("已运行快捷指令 %s", target), commandError(err, output)
 	case "lark.open_search":
-		query := preview.Parameters["query"]
+		query := strings.TrimSpace(preview.Parameters["query"])
+		if query == "" {
+			return "", fmt.Errorf("query is required")
+		}
 		script := fmt.Sprintf(`tell application "System Events"
 	tell application "飞书" to activate
 	delay 0.3
@@ -94,9 +98,20 @@ func (a *CommandAdapter) execute(ctx context.Context, preview Preview) (string, 
 	delay 0.2
 	keystroke %q
 end tell`, query)
-		_, err := a.runner.Run(ctx, "osascript", "-e", script)
-		return fmt.Sprintf("已打开飞书搜索：%s", query), err
+		output, err := a.runner.Run(ctx, "osascript", "-e", script)
+		return fmt.Sprintf("已打开飞书搜索：%s", query), commandError(err, output)
 	default:
 		return "", fmt.Errorf("command adapter does not support %s", preview.Action)
 	}
+}
+
+func commandError(err error, output string) error {
+	if err == nil {
+		return nil
+	}
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return err
+	}
+	return fmt.Errorf("%w: %s", err, output)
 }
