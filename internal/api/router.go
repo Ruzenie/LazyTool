@@ -1,10 +1,13 @@
 package api
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -12,15 +15,16 @@ import (
 )
 
 type Server struct {
-	store         *core.Store
-	bus           *core.EventBus
-	execMgr       *executors.Manager
-	hub           *WSHub
-	discussionCfg DiscussionCfg
-	llmClient     discussion.LLMClient
-	cfg           *config.Config
-	cfgPath       string
-	cfgMu         sync.RWMutex
+	store            *core.Store
+	bus              *core.EventBus
+	execMgr          *executors.Manager
+	hub              *WSHub
+	discussionCfg    DiscussionCfg
+	llmClient        discussion.LLMClient
+	cfg              *config.Config
+	cfgPath          string
+	cfgMu            sync.RWMutex
+	automationBridge *automation.Bridge
 }
 
 type DiscussionCfg struct {
@@ -40,6 +44,21 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		cfgPath:       cfgPath,
 		llmClient:     llm,
 	}
+	automationDir := userAutomationDirectory()
+	automationStore := automation.NewStore(automationDir)
+	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
+	s.automationBridge = automation.NewBridge(
+		automationStore,
+		automation.NewMacPermissionChecker(),
+		map[string]automation.Adapter{
+			"macos.open_app":               commandAdapter,
+			"macos.read_frontmost_context": commandAdapter,
+			"browser.open_url":             commandAdapter,
+			"lark.open_search":             commandAdapter,
+			"shortcut.run":                 commandAdapter,
+			"dev.run_cli_task":             automation.NewDevTaskAdapter(s),
+		},
+	)
 	go s.hub.Run()
 	go s.forwardEvents()
 	return s
@@ -57,6 +76,10 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/agent/chat", s.AgentChat)
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
+	r.Post("/api/automation/preview", s.CreateAutomationPreview)
+	r.Post("/api/automation/execute", s.ExecuteAutomation)
+	r.Get("/api/automation/permissions", s.ListAutomationPermissions)
+	r.Get("/api/automation/audit", s.ListAutomationAudit)
 	r.Post("/api/process/{pid}/kill", s.KillProcess)
 	r.Get("/api/provider-protocols", s.ListProviderProtocols)
 	r.Get("/api/providers", s.ListProviders)
@@ -70,6 +93,14 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/discussions/stream", s.StreamDiscussion)
 
 	return r
+}
+
+func userAutomationDirectory() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	return filepath.Join(home, "Library", "Application Support", "LazyTool")
 }
 
 func (s *Server) forwardEvents() {

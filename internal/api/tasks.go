@@ -33,24 +33,34 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", 400)
 		return
 	}
-	if req.Executor == "" {
-		req.Executor = "codex"
-	}
 
+	taskID, err := s.QueueTask(context.Background(), req.Executor, req.Prompt, req.Workdir)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"task_id": taskID, "status": "queued"})
+}
+
+func (s *Server) Queue(ctx context.Context, executor, prompt, workdir string) (string, error) {
+	return s.QueueTask(ctx, executor, prompt, workdir)
+}
+
+func (s *Server) QueueTask(ctx context.Context, executorName, prompt, workdir string) (string, error) {
+	if executorName == "" {
+		executorName = "codex"
+	}
 	task := executors.Task{
 		ID:      fmt.Sprintf("manual-%d", time.Now().UnixNano()),
-		Prompt:  req.Prompt,
-		Workdir: req.Workdir,
+		Prompt:  prompt,
+		Workdir: workdir,
 	}
 
 	go func() {
-		result, err := s.execMgr.Execute(context.Background(), req.Executor, task)
+		result, err := s.execMgr.Execute(ctx, executorName, task)
 		if err != nil {
-			result = executors.Result{
-				TaskID: task.ID,
-				Output: err.Error(),
-				Status: "failed",
-			}
+			result = executors.Result{TaskID: task.ID, Output: err.Error(), Status: "failed"}
 		}
 		s.store.SaveTaskResult(core.TaskResult{
 			TaskID:   result.TaskID,
@@ -60,7 +70,5 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		})
 		s.bus.Publish(core.Event{Type: "task.completed", Payload: result})
 	}()
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"task_id": task.ID, "status": "queued"})
+	return task.ID, nil
 }
