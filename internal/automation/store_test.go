@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -82,5 +83,93 @@ func TestAuditAppendPersists(t *testing.T) {
 	}
 	if filepath.Base(reloaded.auditPath()) != "automation_audit.json" {
 		t.Fatalf("unexpected audit path %s", reloaded.auditPath())
+	}
+}
+
+func TestAppendAuditReturnsReadError(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	malformed := []byte("{not-json")
+	if err := os.WriteFile(store.auditPath(), malformed, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := store.AppendAudit(AuditEntry{
+		ID:        "audit-1",
+		PreviewID: "preview-1",
+		Action:    "browser.open_url",
+		DeviceID:  "local-mac",
+		Risk:      RiskLow,
+		Status:    "success",
+		Summary:   "opened",
+		CreatedAt: time.Now(),
+	})
+	if err == nil {
+		t.Fatal("expected malformed audit read error")
+	}
+	data, err := os.ReadFile(store.auditPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(malformed) {
+		t.Fatalf("audit file was overwritten: %q", string(data))
+	}
+}
+
+func TestSetWhitelistRollbackOnSaveError(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := os.Mkdir(store.whitelistPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	key := WhitelistKey{Action: "browser.open_url", Target: "Google Chrome", DeviceID: "local-mac"}
+	if err := store.SetWhitelist(key, true); err == nil {
+		t.Fatal("expected whitelist save error")
+	}
+	if store.IsWhitelisted(key) {
+		t.Fatal("key should not be whitelisted after failed save")
+	}
+}
+
+func TestPreviewDefensiveCopies(t *testing.T) {
+	store := NewStore(t.TempDir())
+	preview := Preview{
+		ID:          "preview-1",
+		Action:      "browser.open_url",
+		DeviceID:    "local-mac",
+		Risk:        RiskLow,
+		Permissions: []Permission{PermissionAutomation},
+		Parameters:  map[string]string{"url": "https://example.com"},
+		CreatedAt:   time.Now(),
+		ExpiresAt:   time.Now().Add(time.Minute),
+	}
+
+	store.SavePreview(preview)
+	preview.Parameters["url"] = "https://mutated.example"
+	preview.Permissions[0] = PermissionShell
+
+	got, ok := store.GetPreview("preview-1")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if got.Parameters["url"] != "https://example.com" {
+		t.Fatalf("stored parameter mutated: %s", got.Parameters["url"])
+	}
+	if got.Permissions[0] != PermissionAutomation {
+		t.Fatalf("stored permission mutated: %s", got.Permissions[0])
+	}
+
+	got.Parameters["url"] = "https://returned.example"
+	got.Permissions[0] = PermissionNetwork
+	gotAgain, ok := store.GetPreview("preview-1")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if gotAgain.Parameters["url"] != "https://example.com" {
+		t.Fatalf("returned parameter mutated store: %s", gotAgain.Parameters["url"])
+	}
+	if gotAgain.Permissions[0] != PermissionAutomation {
+		t.Fatalf("returned permission mutated store: %s", gotAgain.Permissions[0])
 	}
 }

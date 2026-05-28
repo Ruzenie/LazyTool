@@ -35,7 +35,7 @@ func NewStore(dir string) *Store {
 func (s *Store) SavePreview(preview Preview) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.previews[preview.ID] = preview
+	s.previews[preview.ID] = clonePreview(preview)
 }
 
 func (s *Store) GetPreview(id string) (Preview, bool) {
@@ -49,7 +49,7 @@ func (s *Store) GetPreview(id string) (Preview, bool) {
 		delete(s.previews, id)
 		return Preview{}, false
 	}
-	return preview, true
+	return clonePreview(preview), true
 }
 
 func (s *Store) IsWhitelisted(key WhitelistKey) bool {
@@ -61,18 +61,29 @@ func (s *Store) IsWhitelisted(key WhitelistKey) bool {
 func (s *Store) SetWhitelist(key WhitelistKey, enabled bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if enabled {
-		s.whitelist[key] = true
-	} else {
-		delete(s.whitelist, key)
+	candidate := make(map[WhitelistKey]bool, len(s.whitelist)+1)
+	for existingKey, whitelisted := range s.whitelist {
+		candidate[existingKey] = whitelisted
 	}
-	return s.saveWhitelistLocked()
+	if enabled {
+		candidate[key] = true
+	} else {
+		delete(candidate, key)
+	}
+	if err := s.saveWhitelistLocked(candidate); err != nil {
+		return err
+	}
+	s.whitelist = candidate
+	return nil
 }
 
 func (s *Store) AppendAudit(entry AuditEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	entries, _ := s.readAuditLocked()
+	entries, err := s.readAuditLocked()
+	if err != nil {
+		return err
+	}
 	entries = append([]AuditEntry{entry}, entries...)
 	if len(entries) > 500 {
 		entries = entries[:500]
@@ -111,9 +122,9 @@ func (s *Store) loadWhitelist() {
 	}
 }
 
-func (s *Store) saveWhitelistLocked() error {
-	keys := make([]WhitelistKey, 0, len(s.whitelist))
-	for key := range s.whitelist {
+func (s *Store) saveWhitelistLocked(whitelist map[WhitelistKey]bool) error {
+	keys := make([]WhitelistKey, 0, len(whitelist))
+	for key := range whitelist {
 		keys = append(keys, key)
 	}
 	data, err := json.MarshalIndent(keys, "", "  ")
@@ -144,4 +155,18 @@ func (s *Store) whitelistPath() string {
 
 func (s *Store) auditPath() string {
 	return filepath.Join(s.dir, "automation_audit.json")
+}
+
+func clonePreview(preview Preview) Preview {
+	if preview.Parameters != nil {
+		parameters := make(map[string]string, len(preview.Parameters))
+		for key, value := range preview.Parameters {
+			parameters[key] = value
+		}
+		preview.Parameters = parameters
+	}
+	if preview.Permissions != nil {
+		preview.Permissions = append([]Permission(nil), preview.Permissions...)
+	}
+	return preview
 }
