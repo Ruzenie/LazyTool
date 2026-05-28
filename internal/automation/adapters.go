@@ -41,9 +41,14 @@ func (a *DevTaskAdapter) Execute(ctx context.Context, preview Preview) (Receipt,
 	if executorName == "" {
 		executorName = "codex"
 	}
+	if a == nil || a.queue == nil {
+		err := fmt.Errorf("dev task queue is not configured")
+		return devTaskReceipt(preview, executorName, start, "failed", err.Error(), err.Error()), err
+	}
 	prompt := strings.TrimSpace(preview.Parameters["prompt"])
 	if prompt == "" {
-		return Receipt{}, fmt.Errorf("prompt is required")
+		err := fmt.Errorf("prompt is required")
+		return devTaskReceipt(preview, executorName, start, "failed", err.Error(), err.Error()), err
 	}
 	taskID, err := a.queue.Queue(ctx, executorName, prompt, preview.Parameters["workdir"])
 	status := "success"
@@ -54,6 +59,10 @@ func (a *DevTaskAdapter) Execute(ctx context.Context, preview Preview) (Receipt,
 		summary = err.Error()
 		errText = err.Error()
 	}
+	return devTaskReceipt(preview, executorName, start, status, summary, errText), err
+}
+
+func devTaskReceipt(preview Preview, executorName string, start time.Time, status, summary, errText string) Receipt {
 	return Receipt{
 		ID:         fmt.Sprintf("automation-%d", time.Now().UnixNano()),
 		PreviewID:  preview.ID,
@@ -66,7 +75,7 @@ func (a *DevTaskAdapter) Execute(ctx context.Context, preview Preview) (Receipt,
 		Risk:       preview.Risk,
 		Error:      errText,
 		CreatedAt:  time.Now(),
-	}, err
+	}
 }
 
 type CommandAdapter struct {
@@ -155,6 +164,9 @@ end tell`, query)
 	return appName & "\n" & windowName
 end tell`
 		output, err := a.runner.Run(ctx, "osascript", "-e", script)
+		if err := commandError(err, output); err != nil {
+			return "读取前台应用失败", err
+		}
 		lines := strings.Split(strings.TrimSpace(output), "\n")
 		appName := ""
 		windowName := ""
