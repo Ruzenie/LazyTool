@@ -72,9 +72,26 @@ public struct AgentHomeView: View {
                             decision: { action in
                                 appState.agentVM.actionDecision(messageID: message.id, action: action)
                             },
+                            automationState: { action in
+                                appState.agentVM.automationState(messageID: message.id, action: action)
+                            },
                             onConfirmKill: confirmKillProcess,
                             onCancelAction: { action in
                                 appState.agentVM.setActionDecision(.cancelled, messageID: message.id, action: action)
+                            },
+                            onPrepareAutomation: { messageID, action in
+                                Task {
+                                    await appState.prepareAutomationPreview(messageID: messageID, action: action)
+                                }
+                            },
+                            onExecuteAutomation: { messageID, action, remember in
+                                Task {
+                                    await appState.executeAutomation(
+                                        messageID: messageID,
+                                        action: action,
+                                        rememberForLowRisk: remember
+                                    )
+                                }
                             }
                         )
                             .id(message.id)
@@ -271,8 +288,11 @@ private struct ThinkingDots: View {
 private struct AgentMessageBubble: View {
     let message: AppAgentMessage
     let decision: (AppAgentAction) -> AppAgentActionDecision
+    let automationState: (AppAgentAction) -> AppAgentAutomationState?
     let onConfirmKill: (UUID, AppAgentAction) -> Void
     let onCancelAction: (AppAgentAction) -> Void
+    let onPrepareAutomation: (UUID, AppAgentAction) -> Void
+    let onExecuteAutomation: (UUID, AppAgentAction, Bool) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -293,15 +313,39 @@ private struct AgentMessageBubble: View {
                     .foregroundStyle(message.role == .user ? .white : Theme.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !message.actions.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(message.actions) { action in
-                            AgentActionChip(
-                                messageID: message.id,
-                                action: action,
-                                decision: decision(action),
-                                onConfirmKill: onConfirmKill,
-                                onCancelAction: onCancelAction
-                            )
+                    if message.actions.contains(where: { $0.type == "automation_request" }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(message.actions) { action in
+                                if action.type == "automation_request" {
+                                    AutomationActionCard(
+                                        messageID: message.id,
+                                        action: action,
+                                        state: automationState(action),
+                                        onPrepare: onPrepareAutomation,
+                                        onExecute: onExecuteAutomation
+                                    )
+                                } else {
+                                    AgentActionChip(
+                                        messageID: message.id,
+                                        action: action,
+                                        decision: decision(action),
+                                        onConfirmKill: onConfirmKill,
+                                        onCancelAction: onCancelAction
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ForEach(message.actions) { action in
+                                AgentActionChip(
+                                    messageID: message.id,
+                                    action: action,
+                                    decision: decision(action),
+                                    onConfirmKill: onConfirmKill,
+                                    onCancelAction: onCancelAction
+                                )
+                            }
                         }
                     }
                 }
@@ -320,6 +364,157 @@ private struct AgentMessageBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+    }
+}
+
+private struct AutomationActionCard: View {
+    let messageID: UUID
+    let action: AppAgentAction
+    let state: AppAgentAutomationState?
+    let onPrepare: (UUID, AppAgentAction) -> Void
+    let onExecute: (UUID, AppAgentAction, Bool) -> Void
+
+    @State private var rememberForLowRisk = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: statusIcon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .frame(width: 24, height: 24)
+                    .background(statusColor.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(detailColor)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+                StatusPill(statusLabel, color: statusColor, icon: statusIcon)
+            }
+
+            if showsWhitelistToggle {
+                Toggle(isOn: $rememberForLowRisk) {
+                    Text("记住低风险授权")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .toggleStyle(.checkbox)
+            }
+
+            if state == nil || state?.status == .ready {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button {
+                        if state == nil {
+                            onPrepare(messageID, action)
+                        } else {
+                            onExecute(messageID, action, rememberForLowRisk)
+                        }
+                    } label: {
+                        Label(state == nil ? "生成预览" : "确认执行", systemImage: state == nil ? "doc.text.magnifyingglass" : "checkmark.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .background(state == nil ? Theme.primary : Theme.success)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(statusColor.opacity(0.18), lineWidth: Theme.hairline)
+        }
+        .onChange(of: state?.rememberForLowRisk) { _, newValue in
+            rememberForLowRisk = newValue ?? false
+        }
+    }
+
+    private var title: String {
+        if let previewAction = state?.preview?.action, !previewAction.isEmpty {
+            return previewAction
+        }
+        if let capability = action.payload["capability"], !capability.isEmpty {
+            return capability
+        }
+        return "外部动作"
+    }
+
+    private var detail: String {
+        if let receipt = state?.receipt {
+            if let error = state?.error, !error.isEmpty {
+                return "\(receipt.summary)：\(error)"
+            }
+            return receipt.summary
+        }
+        if let error = state?.error, !error.isEmpty {
+            return error
+        }
+        if let preview = state?.preview {
+            return preview.summary
+        }
+        return "需要先生成预览，确认目标、风险和权限。"
+    }
+
+    private var statusLabel: String {
+        guard let state else { return "待预览" }
+        switch state.status {
+        case .previewing: return "预览中"
+        case .ready: return "待确认"
+        case .executing: return "执行中"
+        case .success: return "成功"
+        case .failed: return "失败"
+        case .cancelled: return "已取消"
+        }
+    }
+
+    private var statusColor: Color {
+        guard let state else { return Theme.textTertiary }
+        switch state.status {
+        case .previewing, .ready, .executing: return Theme.primary
+        case .success: return Theme.success
+        case .failed: return Theme.danger
+        case .cancelled: return Theme.textTertiary
+        }
+    }
+
+    private var statusIcon: String {
+        guard let state else { return "doc.text.magnifyingglass" }
+        switch state.status {
+        case .previewing: return "arrow.clockwise"
+        case .ready: return "checkmark.shield"
+        case .executing: return "play.circle"
+        case .success: return "checkmark.circle.fill"
+        case .failed: return "xmark.octagon.fill"
+        case .cancelled: return "minus.circle"
+        }
+    }
+
+    private var detailColor: Color {
+        state?.status == .failed ? Theme.danger : Theme.textSecondary
+    }
+
+    private var showsWhitelistToggle: Bool {
+        guard state?.status == .ready,
+              let preview = state?.preview else { return false }
+        return preview.allowWhitelist && preview.risk.lowercased() == "low"
     }
 }
 

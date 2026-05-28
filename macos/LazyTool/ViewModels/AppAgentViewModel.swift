@@ -55,11 +55,65 @@ public enum AppAgentActionDecision: String, Codable {
     case cancelled
 }
 
+public enum AppAgentAutomationStatus: String, Codable {
+    case previewing
+    case ready
+    case executing
+    case success
+    case failed
+    case cancelled
+}
+
+public struct AppAgentAutomationState: Codable, Equatable {
+    public var status: AppAgentAutomationStatus
+    public var preview: AutomationPreview?
+    public var receipt: AutomationReceipt?
+    public var error: String?
+    public var rememberForLowRisk: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case error
+        case rememberForLowRisk
+    }
+
+    public init(
+        status: AppAgentAutomationStatus,
+        preview: AutomationPreview?,
+        receipt: AutomationReceipt?,
+        error: String?,
+        rememberForLowRisk: Bool
+    ) {
+        self.status = status
+        self.preview = preview
+        self.receipt = receipt
+        self.error = error
+        self.rememberForLowRisk = rememberForLowRisk
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decode(AppAgentAutomationStatus.self, forKey: .status)
+        preview = nil
+        receipt = nil
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        rememberForLowRisk = try container.decodeIfPresent(Bool.self, forKey: .rememberForLowRisk) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(error, forKey: .error)
+        try container.encode(rememberForLowRisk, forKey: .rememberForLowRisk)
+    }
+}
+
 @Observable
 public final class AppAgentViewModel {
     public var sessions: [AppAgentSession] = []
     public var selectedSessionID: String?
     public var actionDecisions: [String: AppAgentActionDecision] = [:]
+    public var automationStates: [String: AppAgentAutomationState] = [:]
     public var isSending = false
     public var isLoadingConfig = false
     public var errorMessage: String?
@@ -127,6 +181,14 @@ public final class AppAgentViewModel {
     public func setActionDecision(_ decision: AppAgentActionDecision, messageID: UUID, action: AppAgentAction) {
         actionDecisions[actionDecisionKey(messageID: messageID, action: action)] = decision
         persistActionDecisions()
+    }
+
+    public func automationState(messageID: UUID, action: AppAgentAction) -> AppAgentAutomationState? {
+        automationStates[actionDecisionKey(messageID: messageID, action: action)]
+    }
+
+    public func setAutomationState(_ state: AppAgentAutomationState, messageID: UUID, action: AppAgentAction) {
+        automationStates[actionDecisionKey(messageID: messageID, action: action)] = state
     }
 
     @MainActor

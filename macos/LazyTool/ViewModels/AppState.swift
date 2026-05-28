@@ -336,6 +336,8 @@ public final class AppState {
                 if let target = action.target {
                     executed.append("刷新\(target)")
                 }
+            case "automation_request":
+                executed.append("准备外部动作")
             default:
                 break
             }
@@ -348,6 +350,127 @@ public final class AppState {
                 sendSystemNotification: false
             )
         }
+    }
+
+    @MainActor
+    public func prepareAutomationPreview(messageID: UUID, action: AppAgentAction) async {
+        agentVM.setAutomationState(
+            AppAgentAutomationState(
+                status: .previewing,
+                preview: nil,
+                receipt: nil,
+                error: nil,
+                rememberForLowRisk: false
+            ),
+            messageID: messageID,
+            action: action
+        )
+        do {
+            let preview = try await apiClient.createAutomationPreview(from: action)
+            agentVM.setAutomationState(
+                AppAgentAutomationState(
+                    status: .ready,
+                    preview: preview,
+                    receipt: nil,
+                    error: nil,
+                    rememberForLowRisk: false
+                ),
+                messageID: messageID,
+                action: action
+            )
+        } catch {
+            agentVM.setAutomationState(
+                AppAgentAutomationState(
+                    status: .failed,
+                    preview: nil,
+                    receipt: nil,
+                    error: error.localizedDescription,
+                    rememberForLowRisk: false
+                ),
+                messageID: messageID,
+                action: action
+            )
+        }
+    }
+
+    @MainActor
+    public func executeAutomation(messageID: UUID, action: AppAgentAction, rememberForLowRisk: Bool) async {
+        guard let current = agentVM.automationState(messageID: messageID, action: action),
+              let preview = current.preview else { return }
+        agentVM.setAutomationState(
+            AppAgentAutomationState(
+                status: .executing,
+                preview: preview,
+                receipt: nil,
+                error: nil,
+                rememberForLowRisk: rememberForLowRisk
+            ),
+            messageID: messageID,
+            action: action
+        )
+        do {
+            let receipt = try await apiClient.executeAutomation(
+                previewID: preview.id,
+                rememberForLowRisk: rememberForLowRisk
+            )
+            updateAutomationExecutionState(
+                messageID: messageID,
+                action: action,
+                preview: preview,
+                receipt: receipt,
+                error: receipt.error,
+                rememberForLowRisk: rememberForLowRisk
+            )
+        } catch let APIClientError.automationReceipt(receipt, message) {
+            updateAutomationExecutionState(
+                messageID: messageID,
+                action: action,
+                preview: preview,
+                receipt: receipt,
+                error: message.isEmpty ? receipt.error : message,
+                rememberForLowRisk: rememberForLowRisk
+            )
+        } catch {
+            agentVM.setAutomationState(
+                AppAgentAutomationState(
+                    status: .failed,
+                    preview: preview,
+                    receipt: nil,
+                    error: error.localizedDescription,
+                    rememberForLowRisk: rememberForLowRisk
+                ),
+                messageID: messageID,
+                action: action
+            )
+        }
+    }
+
+    @MainActor
+    private func updateAutomationExecutionState(
+        messageID: UUID,
+        action: AppAgentAction,
+        preview: AutomationPreview,
+        receipt: AutomationReceipt,
+        error: String?,
+        rememberForLowRisk: Bool
+    ) {
+        let succeeded = receipt.status == "success"
+        agentVM.setAutomationState(
+            AppAgentAutomationState(
+                status: succeeded ? .success : .failed,
+                preview: preview,
+                receipt: receipt,
+                error: error,
+                rememberForLowRisk: rememberForLowRisk
+            ),
+            messageID: messageID,
+            action: action
+        )
+        addNotification(
+            title: "外部动作已执行",
+            message: receipt.summary,
+            level: succeeded ? .success : .error
+        )
     }
 
     private func navigationPage(from target: String?) -> NavigationPage? {
