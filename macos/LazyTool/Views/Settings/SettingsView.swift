@@ -38,6 +38,9 @@ public struct SettingsView: View {
     @State private var loadingModelProviders: Set<String> = []
     @State private var apiError: String?
     @State private var apiNotice: String?
+    @State private var automationPermissions: [AutomationPermissionStatus] = []
+    @State private var automationAudit: [AutomationAuditEntry] = []
+    @State private var automationError: String?
 
     public init(section: SettingsCategory, apiClient: APIClient) {
         self.section = section
@@ -56,6 +59,9 @@ public struct SettingsView: View {
         .task(id: section) {
             if section == .api {
                 await loadProvidersIfNeeded()
+            }
+            if section == .general || section == .notifications {
+                await loadAutomationData()
             }
         }
     }
@@ -102,12 +108,16 @@ public struct SettingsView: View {
     }
 
     private var generalSection: some View {
-        settingsPanel("应用") {
-            settingsRow("开机自启动", detail: "launchd 登录项") {
-                Toggle("", isOn: $launchAtLogin)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
+        VStack(alignment: .leading, spacing: 18) {
+            settingsPanel("应用") {
+                settingsRow("开机自启动", detail: "launchd 登录项") {
+                    Toggle("", isOn: $launchAtLogin)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
             }
+
+            automationPanel
         }
     }
 
@@ -612,6 +622,64 @@ public struct SettingsView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
+    private var automationPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Automation Bridge")
+                    .font(Theme.sectionTitleFont())
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Button {
+                    Task { await loadAutomationData() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let automationError {
+                statusMessage(automationError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+            }
+
+            VStack(spacing: 8) {
+                ForEach(automationPermissions) { permission in
+                    HStack {
+                        Image(systemName: permission.granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(permission.granted ? Theme.success : Theme.warning)
+                        Text(permission.name)
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Text(permission.granted ? "已就绪" : (permission.reason ?? "需要授权"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(10)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                }
+            }
+
+            if !automationAudit.isEmpty {
+                Text("最近外部动作")
+                    .font(Theme.sectionTitleFont())
+                    .foregroundStyle(Theme.textPrimary)
+                ForEach(automationAudit.prefix(6)) { entry in
+                    HStack {
+                        Text(entry.action)
+                            .font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        StatusPill(entry.status, color: entry.status == "success" ? Theme.success : Theme.danger)
+                    }
+                    Text(entry.summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+            }
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
     private var sortedProviders: [LLMProviderInfo] {
         configuredProviders.sorted { providerDisplayName($0.name) < providerDisplayName($1.name) }
     }
@@ -956,6 +1024,17 @@ public struct SettingsView: View {
     private func loadProvidersIfNeeded() async {
         if providers.isEmpty || agentConfig == nil {
             await loadProviders()
+        }
+    }
+
+    @MainActor
+    private func loadAutomationData() async {
+        do {
+            automationPermissions = try await apiClient.fetchAutomationPermissions()
+            automationAudit = try await apiClient.fetchAutomationAudit(limit: 20)
+            automationError = nil
+        } catch {
+            automationError = error.localizedDescription
         }
     }
 
