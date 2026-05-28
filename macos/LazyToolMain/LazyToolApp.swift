@@ -4,6 +4,7 @@ import LazyToolCore
 @main
 struct LazyToolApp: App {
     @State private var appState = AppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         MenuBarExtra("偷懒工具", systemImage: "cpu") {
@@ -18,6 +19,12 @@ struct LazyToolApp: App {
                     Task { await appState.bootstrap() }
                 }
         }
+        .windowStyle(.titleBar)
         .defaultSize(width: 1100, height: 700)
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background {
+                // Keep running in menu bar
+            }
+        }
     }
 }

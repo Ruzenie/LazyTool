@@ -17,4 +17,9 @@ public struct TaskRecord: Codable, Identifiable, Equatable {
     public enum TaskStatus: String, Codable, Equatable {
         case running, success, failed
     }
+
+    public init(id: String, name: String, source: TaskSource, status: TaskStatus, deviceID: String? = nil, output: String? = nil, createdAt: Date = Date(), completedAt: Date? = nil) {
+        self.id = id; self.name = name; self.source = source; self.status = status
+        self.deviceID = deviceID; self.output = output; self.createdAt = createdAt; self.completedAt = completedAt
+    }
 }

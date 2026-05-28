@@ -46,6 +46,13 @@ public final class AppState {
     }
 
     public func bootstrap() async {
+        NotificationManager.shared.requestPermission()
+        NotificationManager.shared.onNotificationTapped = { [weak self] page in
+            if let navPage = NavigationPage(rawValue: page) {
+                self?.currentPage = navPage
+            }
+        }
+
         do {
             try await serverManager.start()
             serverState = .running
@@ -57,6 +64,13 @@ public final class AppState {
             await taskVM.loadTasks()
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
+                if task.status == .failed {
+                    NotificationManager.shared.sendNotification(
+                        title: "任务执行失败",
+                        body: task.name,
+                        userInfo: ["page": "任务历史"]
+                    )
+                }
             }
         } catch {
             serverState = .error
@@ -66,5 +80,9 @@ public final class AppState {
     public func shutdown() {
         wsClient.disconnect()
         serverManager.stop()
+    }
+
+    deinit {
+        shutdown()
     }
 }
