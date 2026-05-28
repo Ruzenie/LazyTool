@@ -3,6 +3,7 @@ import Foundation
 public enum APIClientError: Error, LocalizedError {
     case invalidResponse
     case httpStatus(Int, String)
+    case automationReceipt(AutomationReceipt, String)
 
     public var errorDescription: String? {
         switch self {
@@ -11,6 +12,11 @@ public enum APIClientError: Error, LocalizedError {
         case let .httpStatus(status, message):
             if message.isEmpty {
                 return "HTTP \(status)"
+            }
+            return message
+        case let .automationReceipt(receipt, message):
+            if message.isEmpty {
+                return receipt.error ?? "Automation failed"
             }
             return message
         }
@@ -304,6 +310,23 @@ public struct AutomationPreview: Decodable, Equatable, Identifiable {
         case createdAt = "created_at"
         case expiresAt = "expires_at"
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        action = try container.decode(String.self, forKey: .action)
+        target = try container.decodeIfPresent(String.self, forKey: .target)
+        deviceID = try container.decode(String.self, forKey: .deviceID)
+        risk = try container.decode(String.self, forKey: .risk)
+        permissions = try container.decode([String].self, forKey: .permissions)
+        summary = try container.decode(String.self, forKey: .summary)
+        parameters = try container.decodeIfPresent([String: String].self, forKey: .parameters) ?? [:]
+        requiresConfirmation = try container.decode(Bool.self, forKey: .requiresConfirmation)
+        allowWhitelist = try container.decode(Bool.self, forKey: .allowWhitelist)
+        whitelisted = try container.decode(Bool.self, forKey: .whitelisted)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        expiresAt = try container.decode(Date.self, forKey: .expiresAt)
+    }
 }
 
 public struct AutomationReceipt: Decodable, Equatable, Identifiable {
@@ -345,13 +368,29 @@ public struct AutomationAuditEntry: Decodable, Equatable, Identifiable {
     public let status: String
     public let summary: String
     public let error: String?
+    public let params: [String: String]
     public let createdAt: Date
 
     private enum CodingKeys: String, CodingKey {
-        case id, action, target, risk, status, summary, error
+        case id, action, target, risk, status, summary, error, params
         case previewID = "preview_id"
         case deviceID = "device_id"
         case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        previewID = try container.decode(String.self, forKey: .previewID)
+        action = try container.decode(String.self, forKey: .action)
+        target = try container.decodeIfPresent(String.self, forKey: .target)
+        deviceID = try container.decode(String.self, forKey: .deviceID)
+        risk = try container.decode(String.self, forKey: .risk)
+        status = try container.decode(String.self, forKey: .status)
+        summary = try container.decode(String.self, forKey: .summary)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        params = try container.decodeIfPresent([String: String].self, forKey: .params) ?? [:]
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
 }
 
@@ -361,6 +400,7 @@ private struct AutomationPreviewResponse: Decodable {
 
 private struct AutomationReceiptResponse: Decodable {
     let receipt: AutomationReceipt
+    let error: String?
 }
 
 private struct AutomationPermissionsResponse: Decodable {
@@ -479,7 +519,7 @@ public final class APIClient {
             "confirmed": true,
             "remember_for_low_risk": rememberForLowRisk
         ]
-        let response: AutomationReceiptResponse = try await post("/api/automation/execute", body: body)
+        let response = try await sendAutomationExecute(body: body)
         return response.receipt
     }
 
@@ -550,6 +590,14 @@ public final class APIClient {
         try await send(path, method: "POST", body: body)
     }
 
+    static func decodeAutomationReceiptError(from data: Data, statusCode _: Int) -> APIClientError? {
+        guard let response = try? JSONDecoder.lazyTool.decode(AutomationReceiptResponse.self, from: data) else {
+            return nil
+        }
+        let message = response.error ?? response.receipt.error ?? ""
+        return .automationReceipt(response.receipt, message)
+    }
+
     private func put<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
         try await send(path, method: "PUT", body: body)
     }
@@ -572,6 +620,27 @@ public final class APIClient {
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
         return try decoder.decode(T.self, from: data)
+    }
+
+    private func sendAutomationExecute(body: [String: Any]) async throws -> AutomationReceiptResponse {
+        let url = URL(string: baseURL + "/api/automation/execute")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            if let error = Self.decodeAutomationReceiptError(from: data, statusCode: httpResponse.statusCode) {
+                throw error
+            }
+            let message = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw APIClientError.httpStatus(httpResponse.statusCode, message)
+        }
+        return try decoder.decode(AutomationReceiptResponse.self, from: data)
     }
 
     private func validate(response: URLResponse, data: Data) throws {
