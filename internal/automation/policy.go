@@ -59,6 +59,10 @@ var policies = map[string]ActionPolicy{
 
 func PolicyFor(action string) (ActionPolicy, bool) {
 	policy, ok := policies[action]
+	if !ok {
+		return ActionPolicy{}, false
+	}
+	policy.Permissions = append([]Permission(nil), policy.Permissions...)
 	return policy, ok
 }
 

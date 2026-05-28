@@ -46,6 +46,22 @@ func TestPolicyRejectsUnsupportedAction(t *testing.T) {
 	}
 }
 
+func TestPolicyForCopiesPermissions(t *testing.T) {
+	policy, ok := PolicyFor("browser.open_url")
+	if !ok {
+		t.Fatal("expected policy for browser.open_url")
+	}
+	policy.Permissions[0] = PermissionShell
+
+	nextPolicy, ok := PolicyFor("browser.open_url")
+	if !ok {
+		t.Fatal("expected policy for browser.open_url")
+	}
+	if nextPolicy.Permissions[0] != PermissionAutomation {
+		t.Fatalf("permission[0]: got %s want %s", nextPolicy.Permissions[0], PermissionAutomation)
+	}
+}
+
 func TestHighRiskCannotBeWhitelisted(t *testing.T) {
 	policy := ActionPolicy{Action: "macos.click_submit", Risk: RiskHigh, CanWhitelist: true}
 	if policy.AllowsWhitelist() {
