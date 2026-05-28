@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,7 +142,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 {"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|tasks|settings"},{"type":"open_settings","target":"general|api|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode|script","prompt":"要交给执行器的任务","workdir":""}},{"type":"automation_request","payload":{"capability":"macos.open_app|browser.open_url|dev.run_cli_task|lark.open_search|shortcut.run|macos.read_frontmost_context","target":"目标应用或工具","url":"https://example.com","prompt":"任务内容","query":"搜索关键词","shortcut":"快捷指令名称","device_id":"local-mac"}},{"type":"refresh","target":"devices|tasks"}]}
 
 约束：
-- 只能控制 LazyTool 内部页面和工作流。
+- 只能直接执行 LazyTool 内部页面和工作流；外部动作只能返回 automation_request 预览请求，等待用户确认。
 - 不要编造已经执行的外部操作。
 - 用户想控制外部应用、打开 URL、运行快捷指令、读取当前窗口上下文或驱动开发 CLI 时，用 automation_request。
 - automation_request 只描述 capability 和参数，不要生成脚本，不要声称已经执行。
@@ -682,6 +684,7 @@ func summarizeTasks(tasks []core.TaskResult) string {
 
 func heuristicAgentResponse(message string) AgentChatResponse {
 	lower := strings.ToLower(message)
+	urlValue := firstURL(message)
 	actions := []AgentAction{}
 	addNavigate := func(target string) {
 		actions = append(actions, AgentAction{Type: "navigate", Target: target, Payload: map[string]string{}})
@@ -692,12 +695,12 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 	}
 
 	switch {
-	case containsAny(lower, "打开") && firstURL(message) != "":
+	case containsAny(lower, "打开") && urlValue != "":
 		actions = append(actions, AgentAction{
 			Type: "automation_request",
 			Payload: map[string]string{
 				"capability": "browser.open_url",
-				"url":        firstURL(message),
+				"url":        urlValue,
 				"device_id":  "local-mac",
 			},
 		})
@@ -778,10 +781,17 @@ func containsAny(value string, needles ...string) bool {
 	return false
 }
 
+var firstURLPattern = regexp.MustCompile(`https?://[^\s]*`)
+
 func firstURL(value string) string {
-	for _, field := range strings.Fields(value) {
-		cleaned := strings.Trim(field, "，。,.!?！？\"'")
-		if strings.HasPrefix(cleaned, "http://") || strings.HasPrefix(cleaned, "https://") {
+	for _, candidate := range firstURLPattern.FindAllString(value, -1) {
+		cleaned := strings.TrimRight(candidate, "，。,.!?！？\"'”’)]}>")
+		parsed, err := url.Parse(cleaned)
+		if err != nil {
+			continue
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if (scheme == "http" || scheme == "https") && parsed.Host != "" {
 			return cleaned
 		}
 	}

@@ -45,3 +45,57 @@ func TestHeuristicAgentResponseForOpenURL(t *testing.T) {
 		t.Fatalf("missing browser automation action: %#v", resp.Actions)
 	}
 }
+
+func TestFirstURLExtractsAdjacentURL(t *testing.T) {
+	if got := firstURL("用浏览器打开https://example.com。"); got != "https://example.com" {
+		t.Fatalf("expected adjacent URL, got %q", got)
+	}
+}
+
+func TestFirstURLTrimsTrailingClosingPunctuation(t *testing.T) {
+	if got := firstURL("打开 https://example.com)"); got != "https://example.com" {
+		t.Fatalf("expected trimmed URL, got %q", got)
+	}
+}
+
+func TestFirstURLRejectsMissingHost(t *testing.T) {
+	if got := firstURL("打开 https://"); got != "" {
+		t.Fatalf("expected invalid URL to be rejected, got %q", got)
+	}
+}
+
+func TestHeuristicAgentResponseDoesNotOpenMalformedURL(t *testing.T) {
+	resp := heuristicAgentResponse("打开 https://")
+	if hasBrowserOpenURLAction(resp.Actions) {
+		t.Fatalf("unexpected browser automation action: %#v", resp.Actions)
+	}
+}
+
+func TestHeuristicAgentResponseDoesNotTreatAPISettingsAsURL(t *testing.T) {
+	resp := heuristicAgentResponse("打开 API 设置")
+	if hasBrowserOpenURLAction(resp.Actions) {
+		t.Fatalf("unexpected browser automation action: %#v", resp.Actions)
+	}
+}
+
+func TestHeuristicAgentResponseForOpenFeishu(t *testing.T) {
+	resp := heuristicAgentResponse("打开飞书")
+	for _, action := range resp.Actions {
+		if action.Type == "automation_request" && action.Payload["capability"] == "macos.open_app" {
+			if action.Payload["target"] != "飞书" {
+				t.Fatalf("bad target payload %#v", action.Payload)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing Feishu automation action: %#v", resp.Actions)
+}
+
+func hasBrowserOpenURLAction(actions []AgentAction) bool {
+	for _, action := range actions {
+		if action.Type == "automation_request" && action.Payload["capability"] == "browser.open_url" {
+			return true
+		}
+	}
+	return false
+}
