@@ -49,7 +49,7 @@ func TestBrowserOpenURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runner.commands[0].name != "open" || runner.commands[0].args[0] != "-a" || runner.commands[0].args[2] != "https://example.com" {
+	if len(runner.commands) != 1 || runner.commands[0].name != "open" || len(runner.commands[0].args) != 3 || runner.commands[0].args[0] != "-a" || runner.commands[0].args[1] != "Google Chrome" || runner.commands[0].args[2] != "https://example.com" {
 		t.Fatalf("unexpected commands: %#v", runner.commands)
 	}
 }
