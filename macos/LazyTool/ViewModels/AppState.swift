@@ -347,7 +347,7 @@ public final class AppState {
                 title: "应用驱动 AI 已执行",
                 message: executed.joined(separator: "、"),
                 level: .info,
-                sendSystemNotification: false
+                page: currentPage
             )
         }
     }

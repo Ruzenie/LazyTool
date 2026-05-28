@@ -7,6 +7,8 @@ public struct ExecutionPanel: View {
     @State private var selectedDeviceIDs: Set<String> = []
     @State private var refinedSteps: [String] = []
     @State private var isRefining = false
+    @State private var isExecuting = false
+    @State private var executionError: String?
 
     public init(discussion: Discussion, appState: AppState) {
         self.discussion = discussion; self.appState = appState
@@ -21,7 +23,14 @@ public struct ExecutionPanel: View {
             executionColumn
         }
         .background(Theme.workspace)
-        .onAppear { if let first = discussion.participants.first { selectedAI = first.id } }
+        .onAppear {
+            if let first = discussion.participants.first {
+                selectedAI = first.id
+            }
+            if refinedSteps.isEmpty {
+                refinedSteps = Self.steps(from: discussion.summary)
+            }
+        }
     }
 
     private var summaryColumn: some View {
@@ -133,18 +142,28 @@ public struct ExecutionPanel: View {
                     stepCard(number: 3, title: "确认并执行") {
                         Button { execute() } label: {
                             HStack {
-                                Image(systemName: "checkmark")
-                                Text("一键下发执行")
+                                if isExecuting {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "checkmark")
+                                }
+                                Text(isExecuting ? "下发中" : "一键下发执行")
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.primary)
-                        .disabled(selectedDeviceIDs.isEmpty || refinedSteps.isEmpty)
+                        .disabled(isExecuting || selectedDeviceIDs.isEmpty || refinedSteps.isEmpty)
                         Text("将向 \(selectedDeviceIDs.count) 台设备下发 \(refinedSteps.count) 条指令")
                             .font(Theme.metadataFont())
                             .foregroundStyle(Theme.textTertiary)
+                        if let executionError {
+                            Text(executionError)
+                                .font(Theme.metadataFont())
+                                .foregroundStyle(Theme.danger)
+                        }
                     }
                 }
                 .padding(20)
@@ -179,9 +198,9 @@ public struct ExecutionPanel: View {
     private func refine() {
         isRefining = true
         Task {
-            try await Task.sleep(for: .seconds(1))
+            try await Task.sleep(for: .milliseconds(300))
             await MainActor.run {
-                refinedSteps = ["安装依赖到目标设备", "创建定时任务配置", "配置 API 调用参数", "设置通知推送", "启用失败重试机制"]
+                refinedSteps = Self.steps(from: discussion.summary)
                 isRefining = false
             }
         }
@@ -189,10 +208,70 @@ public struct ExecutionPanel: View {
 
     private func execute() {
         Task {
-            for deviceID in selectedDeviceIDs {
-                _ = try? await appState.apiClient.createTask(prompt: refinedSteps.joined(separator: "\n"), deviceID: deviceID)
+            await MainActor.run {
+                isExecuting = true
+                executionError = nil
             }
-            await MainActor.run { appState.currentPage = .tasks }
+            do {
+                for deviceID in selectedDeviceIDs {
+                    _ = try await appState.apiClient.createTask(
+                        prompt: executionPrompt,
+                        deviceID: deviceID,
+                        executor: "codex"
+                    )
+                }
+                await MainActor.run {
+                    appState.discussionVM.markExecuted(discussion.id)
+                    appState.currentPage = .tasks
+                    appState.addNotification(
+                        title: "讨论结果已下发",
+                        message: "已向 \(selectedDeviceIDs.count) 台设备创建执行任务。",
+                        level: .success,
+                        page: .tasks
+                    )
+                }
+                await appState.taskVM.loadTasks()
+            } catch {
+                await MainActor.run {
+                    executionError = error.localizedDescription
+                    appState.addNotification(
+                        title: "讨论结果下发失败",
+                        message: error.localizedDescription,
+                        level: .error,
+                        page: .discussion
+                    )
+                }
+            }
+            await MainActor.run { isExecuting = false }
         }
+    }
+
+    private var executionPrompt: String {
+        """
+        根据以下讨论结果执行任务。
+
+        讨论主题：
+        \(discussion.topic)
+
+        最终方案：
+        \(discussion.summary ?? "")
+
+        执行步骤：
+        \(refinedSteps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+        """
+    }
+
+    private static func steps(from summary: String?) -> [String] {
+        let lines = (summary ?? "")
+            .split(whereSeparator: \.isNewline)
+            .map { line in
+                line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-*•0123456789.、)） "))
+            }
+            .filter { !$0.isEmpty }
+        if !lines.isEmpty {
+            return Array(lines.prefix(8))
+        }
+        return ["根据讨论共识整理执行任务", "在目标设备上执行方案", "完成后回写任务历史和结果"]
     }
 }

@@ -5,6 +5,7 @@ public struct MainWindowView: View {
     @Bindable public var appState: AppState
     @State private var isNotificationPanelVisible = false
     @State private var listSearchText = ""
+    @State private var pendingAgentSessionDeletion: AppAgentSession?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -32,6 +33,32 @@ public struct MainWindowView: View {
             Theme.workspace
                 .ignoresSafeArea()
         }
+        .confirmationDialog(
+            "删除聊天记录？",
+            isPresented: agentSessionDeletionConfirmation,
+            presenting: pendingAgentSessionDeletion
+        ) { session in
+            Button("删除", role: .destructive) {
+                appState.agentVM.deleteSession(session.id)
+                pendingAgentSessionDeletion = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingAgentSessionDeletion = nil
+            }
+        } message: { session in
+            Text("将删除“\(session.title)”及其中的全部消息。")
+        }
+    }
+
+    private var agentSessionDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingAgentSessionDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingAgentSessionDeletion = nil
+                }
+            }
+        )
     }
 
     private var customTrafficLights: some View {
@@ -179,7 +206,7 @@ public struct MainWindowView: View {
                                         appState.agentVM.renameSession(session.id, title: title)
                                     },
                                     onDelete: {
-                                        appState.agentVM.deleteSession(session.id)
+                                        pendingAgentSessionDeletion = session
                                     }
                                 )
                                 .contentShape(Rectangle())

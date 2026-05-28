@@ -109,6 +109,51 @@ func TestMacAdapterOpenAppOpensBundleIDDirectly(t *testing.T) {
 	}
 }
 
+func TestMacAdapterOpenAppUsesUniqueInstalledAppMatch(t *testing.T) {
+	runner := &scriptedRunner{
+		results: []scriptedCommandResult{
+			{output: "execution error: application not found", err: errors.New("exit status 1")},
+			{output: "Unable to find application named 'WPS'", err: errors.New("exit status 1")},
+			{output: "/Applications/wpsoffice.app\n"},
+			{output: "com.kingsoft.wpsoffice.mac\n"},
+			{},
+		},
+	}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "macos.open_app", Target: "WPS", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runner.commands[len(runner.commands)-1]; got.name != "open" || strings.Join(got.args, " ") != "-b com.kingsoft.wpsoffice.mac" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestMacAdapterOpenAppRequiresConfirmationForMultipleInstalledAppMatches(t *testing.T) {
+	runner := &scriptedRunner{
+		results: []scriptedCommandResult{
+			{output: "execution error: application not found", err: errors.New("exit status 1")},
+			{output: "Unable to find application named 'WPS'", err: errors.New("exit status 1")},
+			{output: "/Applications/WPS Office.app\n/Applications/WPS PDF.app\n"},
+		},
+	}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "macos.open_app", Target: "WPS", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err == nil {
+		t.Fatal("expected ambiguous app error")
+	}
+	if !strings.Contains(err.Error(), "匹配到多个应用") || !strings.Contains(err.Error(), "WPS Office") || !strings.Contains(err.Error(), "WPS PDF") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := runner.commands[len(runner.commands)-1]; got.name == "open" {
+		t.Fatalf("should not open after ambiguous match: %#v", runner.commands)
+	}
+}
+
 func TestCommandAdapterFailureReceiptIncludesRunnerOutput(t *testing.T) {
 	runner := &fakeRunner{output: "stderr detail", err: errors.New("exit status 1")}
 	adapter := NewCommandAdapter(runner)

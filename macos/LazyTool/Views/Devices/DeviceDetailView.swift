@@ -284,6 +284,13 @@ private struct ProcessRow: View {
                     .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
+                if process.isAgent, let workingDir = process.workingDir, !workingDir.isEmpty {
+                    Text("项目目录：\(workingDir)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 Text(process.args.isEmpty ? process.command : process.args)
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.textTertiary)

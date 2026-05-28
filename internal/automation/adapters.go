@@ -3,7 +3,9 @@ package automation
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -200,29 +202,105 @@ func (a *CommandAdapter) openApp(ctx context.Context, target string) (string, er
 	if err == nil {
 		return fmt.Sprintf("已打开或切换到 %s", target), nil
 	}
-	if resolved := a.fuzzyResolveApp(ctx, target); resolved != "" {
-		output2, err2 := a.runner.Run(ctx, "open", "-a", resolved)
-		if err2 == nil {
-			return fmt.Sprintf("已打开或切换到 %s", resolved), nil
+	candidates := a.installedAppMatches(ctx, target)
+	switch len(candidates) {
+	case 0:
+		return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
+	case 1:
+		candidate := candidates[0]
+		if bundleID := a.appBundleID(ctx, candidate.Path); bundleID != "" {
+			_, err2 := a.runner.Run(ctx, "open", "-b", bundleID)
+			if err2 == nil {
+				return fmt.Sprintf("已打开或切换到 %s", candidate.Name), nil
+			}
 		}
-		return fmt.Sprintf("已打开或切换到 %s", resolved), commandError(err2, output2)
+		output2, err2 := a.runner.Run(ctx, "open", candidate.Path)
+		if err2 == nil {
+			return fmt.Sprintf("已打开或切换到 %s", candidate.Name), nil
+		}
+		return fmt.Sprintf("已打开或切换到 %s", candidate.Name), commandError(err2, output2)
+	default:
+		return "", fmt.Errorf("匹配到多个应用，请明确要打开哪一个：%s", summarizeAppCandidates(candidates))
 	}
-	return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
 }
 
-func (a *CommandAdapter) fuzzyResolveApp(ctx context.Context, target string) string {
-	query := fmt.Sprintf("kMDItemKind == 'Application' && kMDItemDisplayName == '*%s*'c", target)
-	output, err := a.runner.Run(ctx, "mdfind", query)
+type appCandidate struct {
+	Name string
+	Path string
+}
+
+func (a *CommandAdapter) installedAppMatches(ctx context.Context, target string) []appCandidate {
+	searchRoots := existingDirs("/Applications")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		searchRoots = append(searchRoots, existingDirs(filepath.Join(home, "Applications"))...)
+	}
+	if len(searchRoots) == 0 {
+		return nil
+	}
+	args := append(searchRoots, "-maxdepth", "3", "-name", "*.app")
+	output, err := a.runner.Run(ctx, "find", args...)
+	if err != nil {
+		return nil
+	}
+	query := normalizeAppName(target)
+	seen := map[string]bool{}
+	candidates := []appCandidate{}
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		path := strings.TrimSpace(line)
+		if path == "" || !strings.HasSuffix(path, ".app") || seen[path] {
+			continue
+		}
+		name := strings.TrimSuffix(filepath.Base(path), ".app")
+		if appNameMatches(query, name) {
+			seen[path] = true
+			candidates = append(candidates, appCandidate{Name: name, Path: path})
+		}
+	}
+	return candidates
+}
+
+func existingDirs(paths ...string) []string {
+	dirs := []string{}
+	for _, path := range paths {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			dirs = append(dirs, path)
+		}
+	}
+	return dirs
+}
+
+func appNameMatches(query, name string) bool {
+	normalized := normalizeAppName(name)
+	return normalized == query ||
+		strings.HasPrefix(normalized, query) ||
+		strings.Contains(normalized, query)
+}
+
+func normalizeAppName(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	replacer := strings.NewReplacer(" ", "", "-", "", "_", "", ".", "")
+	return replacer.Replace(value)
+}
+
+func summarizeAppCandidates(candidates []appCandidate) string {
+	parts := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		parts = append(parts, fmt.Sprintf("%s（%s）", candidate.Name, candidate.Path))
+	}
+	return strings.Join(parts, "、")
+}
+
+func (a *CommandAdapter) appBundleID(ctx context.Context, appPath string) string {
+	infoPath := filepath.Join(appPath, "Contents", "Info.plist")
+	output, err := a.runner.Run(ctx, "plutil", "-extract", "CFBundleIdentifier", "raw", "-o", "-", infoPath)
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasSuffix(line, ".app") {
-			return line
-		}
+	bundleID := strings.TrimSpace(output)
+	if !looksLikeBundleID(bundleID) {
+		return ""
 	}
-	return ""
+	return bundleID
 }
 
 func (a *CommandAdapter) resolveAppBundleID(ctx context.Context, target string) (string, bool) {

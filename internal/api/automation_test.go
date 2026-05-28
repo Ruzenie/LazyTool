@@ -84,6 +84,70 @@ func TestAutomationExecuteHandlerReturnsReceiptWithError(t *testing.T) {
 	}
 }
 
+func TestListTasksReturnsEmptyArray(t *testing.T) {
+	store, err := core.NewStore(t.TempDir() + "/tasks.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	server := &Server{store: store}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
+	rec := httptest.NewRecorder()
+	server.ListTasks(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("expected empty array, got %s", rec.Body.String())
+	}
+}
+
+func TestListTasksReturnsSwiftTaskRecordShape(t *testing.T) {
+	store, err := core.NewStore(t.TempDir() + "/tasks.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.SaveTaskResult(core.TaskResult{
+		TaskID:    "manual-1",
+		Output:    "ok",
+		Status:    "success",
+		CreatedAt: time.Date(2026, 5, 29, 1, 2, 3, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{store: store}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
+	rec := httptest.NewRecorder()
+	server.ListTasks(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var tasks []struct {
+		ID          string  `json:"id"`
+		Name        string  `json:"name"`
+		Source      string  `json:"source"`
+		Status      string  `json:"status"`
+		Output      string  `json:"output"`
+		CreatedAt   string  `json:"createdAt"`
+		CompletedAt *string `json:"completedAt"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tasks); err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task, got %#v", tasks)
+	}
+	if tasks[0].ID != "manual-1" || tasks[0].Name != "manual-1" || tasks[0].Source != "manual" || tasks[0].Status != "success" || tasks[0].Output != "ok" {
+		t.Fatalf("unexpected task shape: %#v", tasks[0])
+	}
+	if tasks[0].CreatedAt == "" || tasks[0].CompletedAt == nil {
+		t.Fatalf("expected task timestamps: %#v", tasks[0])
+	}
+}
+
 func TestQueueTaskRequiresDependencies(t *testing.T) {
 	store, err := core.NewStore(t.TempDir() + "/tasks.db")
 	if err != nil {

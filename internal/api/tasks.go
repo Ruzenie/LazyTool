@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/core"
@@ -23,8 +24,47 @@ func (s *Server) ListTasks(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	tasks := make([]TaskRecordResponse, 0, len(results))
+	for _, result := range results {
+		tasks = append(tasks, taskRecordResponse(result))
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(results)
+	json.NewEncoder(w).Encode(tasks)
+}
+
+type TaskRecordResponse struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Source      string     `json:"source"`
+	Status      string     `json:"status"`
+	DeviceID    string     `json:"deviceID,omitempty"`
+	Output      string     `json:"output,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
+}
+
+func taskRecordResponse(result core.TaskResult) TaskRecordResponse {
+	completedAt := result.CreatedAt
+	return TaskRecordResponse{
+		ID:          result.TaskID,
+		Name:        result.TaskID,
+		Source:      taskSource(result.TaskID),
+		Status:      result.Status,
+		Output:      result.Output,
+		CreatedAt:   result.CreatedAt,
+		CompletedAt: &completedAt,
+	}
+}
+
+func taskSource(taskID string) string {
+	switch {
+	case strings.HasPrefix(taskID, "task-"):
+		return "rule"
+	case strings.HasPrefix(taskID, "discussion-"):
+		return "discussion"
+	default:
+		return "manual"
+	}
 }
 
 func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {

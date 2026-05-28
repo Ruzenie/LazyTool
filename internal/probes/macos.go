@@ -173,12 +173,17 @@ func listMacOSProcesses() ([]RunningProcess, error) {
 		}
 		name := processDisplayName(command, args)
 		kind, isAgent := classifyProcess(name, command, args)
+		workingDir := ""
+		if isAgent {
+			workingDir = processWorkingDir(pid)
+		}
 		processes = append(processes, RunningProcess{
 			PID:           pid,
 			PPID:          ppid,
 			Name:          name,
 			Command:       command,
 			Args:          args,
+			WorkingDir:    workingDir,
 			CPUPercent:    cpu,
 			MemoryPercent: mem,
 			Kind:          kind,
@@ -205,6 +210,27 @@ func listMacOSProcesses() ([]RunningProcess, error) {
 		processes = processes[:agentCount+maxNonAgent]
 	}
 	return processes, nil
+}
+
+func processWorkingDir(pid int) string {
+	out, err := exec.Command("lsof", "-a", "-p", strconv.Itoa(pid), "-d", "cwd", "-Fn").Output()
+	if err != nil {
+		return ""
+	}
+	return parseLsofWorkingDir(string(out))
+}
+
+func parseLsofWorkingDir(output string) string {
+	lines := strings.Split(output, "\n")
+	for index, line := range lines {
+		if strings.TrimSpace(line) == "fcwd" && index+1 < len(lines) {
+			next := strings.TrimSpace(lines[index+1])
+			if strings.HasPrefix(next, "n") {
+				return strings.TrimSpace(strings.TrimPrefix(next, "n"))
+			}
+		}
+	}
+	return ""
 }
 
 func processDisplayName(command, args string) string {

@@ -32,6 +32,8 @@ public final class GoServerManager {
 
     public func start() async throws {
         state = .starting
+        await terminateStaleLazyToolBackends()
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
         proc.arguments = arguments
@@ -79,6 +81,10 @@ public final class GoServerManager {
         let url = URL(string: "http://localhost:\(port)\(healthPath)")!
         let deadline = Date().addingTimeInterval(healthTimeout)
         while Date() < deadline {
+            if let proc = process, !proc.isRunning {
+                state = .error
+                throw ServerError.launchedProcessExited
+            }
             do {
                 let (_, response) = try await URLSession.shared.data(from: url)
                 if let http = response as? HTTPURLResponse, http.statusCode == 200 {
@@ -100,8 +106,77 @@ public final class GoServerManager {
             try? await start()
         }
     }
+
+    private func terminateStaleLazyToolBackends() async {
+        let stalePIDs = Self.listeningPIDs(on: port).filter { pid in
+            guard let commandLine = Self.commandLine(for: pid) else { return false }
+            return Self.shouldTerminatePortOwner(commandLine: commandLine)
+        }
+        guard !stalePIDs.isEmpty else { return }
+
+        for pid in stalePIDs {
+            Self.sendSignal("TERM", to: pid)
+        }
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            let remaining = Self.listeningPIDs(on: port).filter { stalePIDs.contains($0) }
+            if remaining.isEmpty {
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        for pid in stalePIDs {
+            Self.sendSignal("KILL", to: pid)
+        }
+    }
+
+    static func shouldTerminatePortOwner(commandLine: String) -> Bool {
+        let normalized = commandLine.lowercased()
+        return normalized.contains("lazy-tool-server")
+    }
+
+    private static func listeningPIDs(on port: Int) -> [Int] {
+        guard let output = commandOutput(
+            executable: "/usr/sbin/lsof",
+            arguments: ["-tiTCP:\(port)", "-sTCP:LISTEN"]
+        ) else {
+            return []
+        }
+        return output
+            .split(whereSeparator: \.isNewline)
+            .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    private static func commandLine(for pid: Int) -> String? {
+        commandOutput(executable: "/bin/ps", arguments: ["-p", "\(pid)", "-o", "command="])?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func sendSignal(_ signal: String, to pid: Int) {
+        _ = commandOutput(executable: "/bin/kill", arguments: ["-\(signal)", "\(pid)"])
+    }
+
+    private static func commandOutput(executable: String, arguments: [String]) -> String? {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        process.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)
+    }
 }
 
 public enum ServerError: Error {
     case healthCheckTimeout
+    case launchedProcessExited
 }

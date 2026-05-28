@@ -35,4 +35,12 @@ struct GoServerManagerTests {
             #expect(manager.state == .error)
         }
     }
+
+    @Test("Stale LazyTool backend detection only matches LazyTool server")
+    func staleBackendDetectionOnlyMatchesLazyToolServer() {
+        #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/Applications/LazyTool.app/Contents/Resources/lazy-tool-server --config server.yaml") == true)
+        #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/Users/me/code/lazy-tool-server --config server.yaml") == true)
+        #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/usr/bin/python3 -m http.server 8080") == false)
+        #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/Applications/Other.app/Contents/MacOS/server") == false)
+    }
 }

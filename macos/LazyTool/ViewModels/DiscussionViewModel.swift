@@ -123,6 +123,12 @@ public final class DiscussionViewModel {
     }
 
     @MainActor
+    public func markExecuted(_ discussionID: String) {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        discussions[index].status = .executed
+    }
+
+    @MainActor
     private func handleStreamEvent(
         _ event: DiscussionStreamEvent,
         discussionID: String,

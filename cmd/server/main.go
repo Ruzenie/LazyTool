@@ -7,7 +7,9 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -89,7 +91,7 @@ func main() {
 		}
 	}()
 
-	probe := probes.NewMacOSProbe("local-mac", hostname())
+	probe := probes.NewMacOSProbe("local-mac", deviceName())
 	probe.Start(ctx)
 	go func() {
 		for ev := range probe.Subscribe() {
@@ -115,4 +117,30 @@ func main() {
 func hostname() string {
 	h, _ := os.Hostname()
 	return h
+}
+
+func deviceName() string {
+	return chooseDeviceName(
+		macSystemName("ComputerName"),
+		macSystemName("LocalHostName"),
+		hostname(),
+	)
+}
+
+func chooseDeviceName(computerName, localHostName, hostName string) string {
+	for _, candidate := range []string{computerName, localHostName, hostName} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" {
+			return candidate
+		}
+	}
+	return "Mac"
+}
+
+func macSystemName(key string) string {
+	output, err := exec.Command("scutil", "--get", key).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(output))
 }

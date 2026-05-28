@@ -627,7 +627,7 @@ public struct SettingsView: View {
     private var automationPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Automation Bridge")
+                Text("应用控制能力")
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
@@ -644,6 +644,31 @@ public struct SettingsView: View {
             if isLoadingAutomation && automationPermissions.isEmpty && automationAudit.isEmpty {
                 compactLoadingState("加载自动化状态")
             } else {
+                VStack(spacing: 8) {
+                    ForEach(automationCapabilities) { capability in
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: capability.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(capability.isReady ? Theme.success : Theme.warning)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(capability.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(capability.detail)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.textTertiary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Text(capability.isReady ? "可用" : "受限")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(capability.isReady ? Theme.success : Theme.warning)
+                        }
+                        .padding(10)
+                        .background(Theme.raisedBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                    }
+                }
+
                 if automationPermissions.isEmpty {
                     statusMessage("暂无权限状态", color: Theme.textTertiary, icon: "checkmark.circle")
                 } else {
@@ -676,6 +701,29 @@ public struct SettingsView: View {
         }
         .padding(16)
         .feishuPanel()
+    }
+
+    private var automationCapabilities: [AutomationCapability] {
+        let granted = Dictionary(uniqueKeysWithValues: automationPermissions.map { ($0.name, $0.granted) })
+        let canOpenApps = granted["automation", default: false] && granted["shell", default: false]
+        let canReadAndType = canOpenApps && granted["accessibility", default: false]
+        return [
+            AutomationCapability(
+                title: "打开或切换应用",
+                detail: "通过本机服务解析应用并执行 open，可控制豆包、飞书、浏览器等 App。",
+                isReady: canOpenApps
+            ),
+            AutomationCapability(
+                title: "读取前台窗口与应用内操作",
+                detail: "依赖辅助功能权限，可读取前台应用并执行快捷键、搜索等动作。",
+                isReady: canReadAndType
+            ),
+            AutomationCapability(
+                title: "快捷指令与外部命令",
+                detail: "可调用 macOS Shortcuts 和受控命令入口，执行前会展示预览确认。",
+                isReady: granted["shell", default: false]
+            )
+        ]
     }
 
     private var sortedProviders: [LLMProviderInfo] {
@@ -1635,6 +1683,14 @@ private struct DangerButton: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+private struct AutomationCapability: Identifiable {
+    let title: String
+    let detail: String
+    let isReady: Bool
+
+    var id: String { title }
 }
 
 private struct IconActionButton: View {

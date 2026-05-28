@@ -130,6 +130,41 @@ import Testing
     #expect(permission.reason == "disabled")
 }
 
+@Test func taskRecordDecodesBackendListShape() throws {
+    let json = """
+    {
+      "id": "manual-1",
+      "name": "manual-1",
+      "source": "manual",
+      "status": "success",
+      "output": "ok",
+      "createdAt": "2026-05-28T10:00:00Z",
+      "completedAt": "2026-05-28T10:00:00Z"
+    }
+    """.data(using: .utf8)!
+    let task = try JSONDecoder.lazyTool.decode(TaskRecord.self, from: json)
+    #expect(task.id == "manual-1")
+    #expect(task.source == .manual)
+    #expect(task.status == .success)
+    #expect(task.output == "ok")
+}
+
+@Test func taskRecordDecodesExecutorResultShape() throws {
+    let json = """
+    {
+      "TaskID": "task-1",
+      "Output": "done",
+      "Status": "failed"
+    }
+    """.data(using: .utf8)!
+    let task = try JSONDecoder.lazyTool.decode(TaskRecord.self, from: json)
+    #expect(task.id == "task-1")
+    #expect(task.name == "task-1")
+    #expect(task.source == .rule)
+    #expect(task.status == .failed)
+    #expect(task.output == "done")
+}
+
 @Test func automationAuditDecodesParams() throws {
     let json = """
     {

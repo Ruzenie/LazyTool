@@ -105,6 +105,7 @@ public struct Device: Codable, Identifiable, Equatable {
         public let name: String
         public let command: String
         public let args: String
+        public let workingDir: String?
         public let cpuPercent: Double
         public let memoryPercent: Double
         public let kind: String
@@ -116,6 +117,7 @@ public struct Device: Codable, Identifiable, Equatable {
             case name = "Name"
             case command = "Command"
             case args = "Args"
+            case workingDir = "WorkingDir"
             case cpuPercent = "CPUPercent"
             case memoryPercent = "MemoryPercent"
             case kind = "Kind"

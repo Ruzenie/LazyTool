@@ -34,6 +34,7 @@ type RunningProcess struct {
 	Name          string
 	Command       string
 	Args          string
+	WorkingDir    string
 	CPUPercent    float64
 	MemoryPercent float64
 	Kind          string

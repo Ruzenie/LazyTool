@@ -51,3 +51,16 @@ func TestMacOSProbe_DetectsApps(t *testing.T) {
 		t.Fatal("timeout waiting for device event")
 	}
 }
+
+func TestParseLsofWorkingDir(t *testing.T) {
+	output := "p51306\nfcwd\nn/Users/ruzenie/code/偷懒工具\n"
+	if got := parseLsofWorkingDir(output); got != "/Users/ruzenie/code/偷懒工具" {
+		t.Fatalf("working dir %q", got)
+	}
+}
+
+func TestParseLsofWorkingDirReturnsEmptyWhenMissing(t *testing.T) {
+	if got := parseLsofWorkingDir("p1\nftxt\nn/usr/bin/zsh\n"); got != "" {
+		t.Fatalf("working dir %q", got)
+	}
+}
