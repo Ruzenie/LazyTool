@@ -137,6 +137,32 @@ public struct DiscussionRunResponse: Decodable, Equatable {
     }
 }
 
+public struct DiscussionStreamEvent: Decodable, Equatable {
+    public let type: String
+    public let id: String?
+    public let participant: String?
+    public let content: String?
+    public let round: Int?
+    public let consensusReached: Bool?
+    public let consensusScore: Double?
+    public let roundsUsed: Int?
+    public let finalPlan: String?
+    public let message: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case id
+        case participant
+        case content
+        case round
+        case consensusReached = "consensus_reached"
+        case consensusScore = "consensus_score"
+        case roundsUsed = "rounds_used"
+        case finalPlan = "final_plan"
+        case message
+    }
+}
+
 public struct TaskCreationResponse: Decodable, Equatable {
     public let taskID: String
     public let status: String
@@ -289,6 +315,44 @@ public final class APIClient {
             "max_rounds": maxRounds
         ]
         return try await post("/api/discussions", body: body)
+    }
+
+    public func streamDiscussion(
+        topic: String,
+        participants: [[String: String]],
+        maxRounds: Int,
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        let body: [String: Any] = [
+            "topic": topic,
+            "participants": participants,
+            "max_rounds": maxRounds
+        ]
+        let url = URL(string: baseURL + "/api/discussions/stream")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            var message = ""
+            for try await line in bytes.lines {
+                message += line
+            }
+            throw APIClientError.httpStatus(httpResponse.statusCode, message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let event = try decoder.decode(DiscussionStreamEvent.self, from: Data(trimmed.utf8))
+            await onEvent(event)
+        }
     }
 
     public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {

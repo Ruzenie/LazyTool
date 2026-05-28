@@ -7,6 +7,7 @@ public final class DiscussionViewModel {
     public var isCreatingDiscussion = false
     public var isStartingDiscussion = false
     public var errorMessage: String?
+    public var streamingDiscussionIDs: Set<String> = []
     private let apiClient: APIClient
 
     public init(apiClient: APIClient) {
@@ -96,17 +97,90 @@ public final class DiscussionViewModel {
         }
 
         do {
-            let response = try await apiClient.startDiscussion(
+            try await apiClient.streamDiscussion(
                 topic: topic,
                 participants: payload,
                 maxRounds: maxRounds
-            )
-            updateDiscussion(id: discussionID, response: response, participants: participants, maxRounds: maxRounds)
+            ) { [weak self] event in
+                await self?.handleStreamEvent(
+                    event,
+                    discussionID: discussionID,
+                    participants: participants,
+                    maxRounds: maxRounds
+                )
+            }
             isCreatingDiscussion = false
         } catch {
             errorMessage = error.localizedDescription
             updateDiscussionFailure(id: discussionID, message: error.localizedDescription)
             isCreatingDiscussion = false
+        }
+        streamingDiscussionIDs.remove(discussionID)
+    }
+
+    public func isStreaming(_ discussionID: String) -> Bool {
+        streamingDiscussionIDs.contains(discussionID)
+    }
+
+    @MainActor
+    private func handleStreamEvent(
+        _ event: DiscussionStreamEvent,
+        discussionID: String,
+        participants: [Discussion.Participant],
+        maxRounds: Int
+    ) async {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        switch event.type {
+        case "started", "heartbeat":
+            streamingDiscussionIDs.insert(discussionID)
+        case "message":
+            guard let participant = event.participant,
+                  let content = event.content,
+                  let round = event.round else { return }
+            streamingDiscussionIDs.insert(discussionID)
+            discussions[index].currentRound = max(discussions[index].currentRound, round)
+            let participantID = participants.first { $0.name == participant }?.id ?? participants.first?.id ?? ""
+            let message = Discussion.DiscussionMessage(
+                id: "\(discussionID)-round-\(round)-participant-\(participantID)",
+                participantID: participantID,
+                content: "",
+                round: round,
+                timestamp: Date()
+            )
+            discussions[index].messages.append(message)
+            await revealDiscussionMessage(
+                discussionID: discussionID,
+                messageID: message.id,
+                content: content
+            )
+        case "final":
+            discussions[index].status = event.consensusReached == true ? .consensus : .active
+            discussions[index].currentRound = event.roundsUsed ?? discussions[index].currentRound
+            discussions[index].maxRounds = maxRounds
+            discussions[index].consensusScore = event.consensusScore ?? discussions[index].consensusScore
+            discussions[index].summary = event.finalPlan
+            streamingDiscussionIDs.remove(discussionID)
+            isCreatingDiscussion = false
+        case "error":
+            updateDiscussionFailure(id: discussionID, message: event.message ?? "讨论启动失败")
+            streamingDiscussionIDs.remove(discussionID)
+            isCreatingDiscussion = false
+        default:
+            break
+        }
+    }
+
+    @MainActor
+    private func revealDiscussionMessage(discussionID: String, messageID: String, content: String) async {
+        var rendered = ""
+        for character in content {
+            rendered.append(character)
+            guard let discussionIndex = discussions.firstIndex(where: { $0.id == discussionID }),
+                  let messageIndex = discussions[discussionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
+                return
+            }
+            discussions[discussionIndex].messages[messageIndex].content = rendered
+            try? await Task.sleep(nanoseconds: 8_000_000)
         }
     }
 

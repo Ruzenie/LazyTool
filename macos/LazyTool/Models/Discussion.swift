@@ -33,7 +33,7 @@ public struct Discussion: Codable, Identifiable, Equatable {
     public struct DiscussionMessage: Codable, Identifiable, Equatable {
         public let id: String
         public let participantID: String
-        public let content: String
+        public var content: String
         public let round: Int
         public let timestamp: Date
     }

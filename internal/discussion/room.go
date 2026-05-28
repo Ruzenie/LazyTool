@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 type RoomConfig struct {
@@ -27,6 +28,11 @@ type Room struct {
 	llm          LLMClient
 	participants []Participant
 	history      []RoundMessage
+}
+
+type RoomStreamCallbacks struct {
+	OnMessage   func(RoundMessage)
+	OnHeartbeat func()
 }
 
 func NewRoom(config RoomConfig, llm LLMClient) *Room {
@@ -71,9 +77,69 @@ func (r *Room) Run(ctx context.Context, topic string) (RoomResult, error) {
 	}, nil
 }
 
+func (r *Room) RunStream(ctx context.Context, topic string, callbacks RoomStreamCallbacks) (RoomResult, error) {
+	r.history = nil
+
+	for round := 1; round <= r.config.MaxRounds; round++ {
+		messages := r.runRoundWithHeartbeat(ctx, round, topic, callbacks.OnHeartbeat)
+		r.history = append(r.history, messages...)
+		for _, message := range messages {
+			if callbacks.OnMessage != nil {
+				callbacks.OnMessage(message)
+			}
+		}
+
+		lastPositions := r.getLastPositions(round)
+		consensus := r.checkConsensusWithHeartbeat(ctx, lastPositions, callbacks.OnHeartbeat)
+
+		if consensus.Reached {
+			return RoomResult{
+				ConsensusReached: true,
+				ConsensusScore:   consensus.Score,
+				RoundsUsed:       round,
+				FinalPlan:        r.summarize(lastPositions),
+				History:          r.history,
+			}, nil
+		}
+	}
+
+	lastPositions := r.getLastPositions(r.config.MaxRounds)
+	consensus := r.checkConsensusWithHeartbeat(ctx, lastPositions, callbacks.OnHeartbeat)
+
+	return RoomResult{
+		ConsensusReached: false,
+		ConsensusScore:   consensus.Score,
+		RoundsUsed:       r.config.MaxRounds,
+		FinalPlan:        r.summarize(lastPositions),
+		History:          r.history,
+		Divergences:      consensus.Divergence,
+	}, nil
+}
+
 func (r *Room) checkConsensus(ctx context.Context, positions []RoundMessage) ConsensusResult {
 	provider, model := r.consensusJudge()
 	return CheckConsensus(ctx, r.llm, positions, r.config.ConsensusThresh, provider, model)
+}
+
+func (r *Room) checkConsensusWithHeartbeat(ctx context.Context, positions []RoundMessage, onHeartbeat func()) ConsensusResult {
+	done := make(chan ConsensusResult, 1)
+	go func() {
+		done <- r.checkConsensus(ctx, positions)
+	}()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case result := <-done:
+			return result
+		case <-ticker.C:
+			if onHeartbeat != nil {
+				onHeartbeat()
+			}
+		case <-ctx.Done():
+			return ConsensusResult{Score: 0, Reached: false}
+		}
+	}
 }
 
 func (r *Room) consensusJudge() (string, string) {
@@ -86,13 +152,13 @@ func (r *Room) consensusJudge() (string, string) {
 }
 
 func (r *Room) runRound(ctx context.Context, round int, topic string) []RoundMessage {
-	var mu sync.Mutex
-	var messages []RoundMessage
+	participants := append([]Participant(nil), r.participants...)
+	messages := make([]RoundMessage, len(participants))
 	var wg sync.WaitGroup
 
-	for _, p := range r.participants {
+	for index, p := range participants {
 		wg.Add(1)
-		go func(p Participant) {
+		go func(index int, p Participant) {
 			defer wg.Done()
 			prompt := r.buildPrompt(p, round, topic)
 			system := fmt.Sprintf("You are %s (role: %s). %s Keep responses concise.", p.Name, p.Role, p.System)
@@ -100,13 +166,32 @@ func (r *Room) runRound(ctx context.Context, round int, topic string) []RoundMes
 			if err != nil {
 				resp = fmt.Sprintf("[error: %v]", err)
 			}
-			mu.Lock()
-			messages = append(messages, RoundMessage{Participant: p.Name, Content: resp, Round: round})
-			mu.Unlock()
-		}(p)
+			messages[index] = RoundMessage{Participant: p.Name, Content: resp, Round: round}
+		}(index, p)
 	}
 	wg.Wait()
 	return messages
+}
+
+func (r *Room) runRoundWithHeartbeat(ctx context.Context, round int, topic string, onHeartbeat func()) []RoundMessage {
+	done := make(chan []RoundMessage, 1)
+	go func() {
+		done <- r.runRound(ctx, round, topic)
+	}()
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case messages := <-done:
+			return messages
+		case <-ticker.C:
+			if onHeartbeat != nil {
+				onHeartbeat()
+			}
+		case <-ctx.Done():
+			return nil
+		}
+	}
 }
 
 func (r *Room) buildPrompt(p Participant, round int, topic string) string {

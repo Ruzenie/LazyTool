@@ -70,7 +70,7 @@ public struct DiscussionChatView: View {
                         .controlSize(.small)
                         .frame(width: 72, alignment: .trailing)
                 } else {
-                    ProgressView(value: normalizedConsensusScore)
+                    ProgressView(value: progressValue)
                         .tint(consensusColor)
                         .frame(width: 72)
                 }
@@ -90,6 +90,10 @@ public struct DiscussionChatView: View {
         discussion.status == .active && discussion.currentRound == 0 && discussion.messages.isEmpty
     }
 
+    private var isStreaming: Bool {
+        discussion.status == .active && discussion.summary == nil
+    }
+
     private var roundLabel: String {
         if isPreparing {
             return "准备讨论"
@@ -101,7 +105,18 @@ public struct DiscussionChatView: View {
         if isPreparing {
             return "讨论中"
         }
+        if isStreaming {
+            return "输出中"
+        }
         return "\(Int((normalizedConsensusScore * 100).rounded()))%"
+    }
+
+    private var progressValue: Double {
+        if isStreaming {
+            let rounds = max(discussion.maxRounds, 1)
+            return min(0.95, max(0.08, Double(discussion.currentRound) / Double(rounds)))
+        }
+        return normalizedConsensusScore
     }
 
     private var normalizedConsensusScore: Double {
@@ -110,6 +125,9 @@ public struct DiscussionChatView: View {
     }
 
     private var consensusColor: Color {
-        normalizedConsensusScore >= 0.8 ? Theme.success : Theme.primary
+        if isStreaming {
+            return Theme.primary
+        }
+        return normalizedConsensusScore >= 0.8 ? Theme.success : Theme.primary
     }
 }
