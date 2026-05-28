@@ -60,7 +60,7 @@ The spec's v2-v6 route remains documented but is not implemented in this plan.
 - Create: `internal/automation/policy.go`
 - Create: `internal/automation/policy_test.go`
 
-- [ ] **Step 1: Create failing policy tests**
+- [x] **Step 1: Create failing policy tests**
 
 Create `internal/automation/policy_test.go`:
 
@@ -135,7 +135,7 @@ func TestRequiresConfirmation(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run policy tests and verify they fail**
+- [x] **Step 2: Run policy tests and verify they fail**
 
 Run:
 
@@ -145,7 +145,7 @@ go test ./internal/automation -run 'TestPolicy' -count=1
 
 Expected: FAIL because `internal/automation` and the policy types do not exist.
 
-- [ ] **Step 3: Add automation types**
+- [x] **Step 3: Add automation types**
 
 Create `internal/automation/types.go`:
 
@@ -230,7 +230,7 @@ type PermissionStatus struct {
 }
 ```
 
-- [ ] **Step 4: Add policy registry**
+- [x] **Step 4: Add policy registry**
 
 Create `internal/automation/policy.go`:
 
@@ -311,7 +311,7 @@ func SupportedActions() []string {
 }
 ```
 
-- [ ] **Step 5: Run policy tests**
+- [x] **Step 5: Run policy tests**
 
 Run:
 
@@ -321,7 +321,7 @@ go test ./internal/automation -run 'TestPolicy|TestHighRisk|TestRequires' -count
 
 Expected: PASS.
 
-- [ ] **Step 6: Commit domain policy**
+- [x] **Step 6: Commit domain policy**
 
 ```bash
 git add internal/automation/types.go internal/automation/policy.go internal/automation/policy_test.go
@@ -336,7 +336,7 @@ git commit -m "feat: add automation policy model"
 - Create: `internal/automation/store.go`
 - Create: `internal/automation/store_test.go`
 
-- [ ] **Step 1: Create failing store tests**
+- [x] **Step 1: Create failing store tests**
 
 Create `internal/automation/store_test.go`:
 
@@ -429,7 +429,7 @@ func TestAuditAppendPersists(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run store tests and verify they fail**
+- [x] **Step 2: Run store tests and verify they fail**
 
 Run:
 
@@ -439,7 +439,7 @@ go test ./internal/automation -run 'TestStore|TestWhitelist|TestAudit' -count=1
 
 Expected: FAIL because `NewStore` and store methods do not exist.
 
-- [ ] **Step 3: Add store implementation**
+- [x] **Step 3: Add store implementation**
 
 Create `internal/automation/store.go`:
 
@@ -593,7 +593,7 @@ func (s *Store) auditPath() string {
 }
 ```
 
-- [ ] **Step 4: Run store tests**
+- [x] **Step 4: Run store tests**
 
 Run:
 
@@ -603,7 +603,7 @@ go test ./internal/automation -run 'TestStore|TestWhitelist|TestAudit' -count=1
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit store**
+- [x] **Step 5: Commit store**
 
 ```bash
 git add internal/automation/store.go internal/automation/store_test.go
@@ -618,7 +618,7 @@ git commit -m "feat: persist automation previews and audit"
 - Create: `internal/automation/adapters.go`
 - Create: `internal/automation/adapters_test.go`
 
-- [ ] **Step 1: Create failing adapter tests**
+- [x] **Step 1: Create failing adapter tests**
 
 Create `internal/automation/adapters_test.go`:
 
@@ -712,7 +712,7 @@ func TestLarkOpenSearchUsesAppleScript(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run adapter tests and verify they fail**
+- [x] **Step 2: Run adapter tests and verify they fail**
 
 Run:
 
@@ -722,7 +722,7 @@ go test ./internal/automation -run 'TestMacAdapter|TestBrowser|TestShortcut|Test
 
 Expected: FAIL because `NewCommandAdapter` is undefined.
 
-- [ ] **Step 3: Add command adapter implementation**
+- [x] **Step 3: Add command adapter implementation**
 
 Create `internal/automation/adapters.go`:
 
@@ -831,7 +831,7 @@ end tell`, query)
 }
 ```
 
-- [ ] **Step 4: Run adapter tests**
+- [x] **Step 4: Run adapter tests**
 
 Run:
 
@@ -841,7 +841,7 @@ go test ./internal/automation -run 'TestMacAdapter|TestBrowser|TestShortcut|Test
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit command adapters**
+- [x] **Step 5: Commit command adapters**
 
 ```bash
 git add internal/automation/adapters.go internal/automation/adapters_test.go
@@ -857,7 +857,7 @@ git commit -m "feat: add command automation adapters"
 - Create: `internal/automation/bridge_test.go`
 - Modify: `internal/automation/adapters.go`
 
-- [ ] **Step 1: Add bridge tests**
+- [x] **Step 1: Add bridge tests**
 
 Create `internal/automation/bridge_test.go`:
 
@@ -987,7 +987,7 @@ func TestBridgeExecuteSuccessAudits(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run bridge tests and verify they fail**
+- [x] **Step 2: Run bridge tests and verify they fail**
 
 Run:
 
@@ -997,7 +997,7 @@ go test ./internal/automation -run 'TestBridge' -count=1
 
 Expected: FAIL because bridge types do not exist.
 
-- [ ] **Step 3: Add bridge service**
+- [x] **Step 3: Add bridge service**
 
 Create `internal/automation/bridge.go`:
 
@@ -1155,7 +1155,7 @@ func summaryFor(intent Intent) string {
 }
 ```
 
-- [ ] **Step 4: Run bridge tests**
+- [x] **Step 4: Run bridge tests**
 
 Run:
 
@@ -1165,7 +1165,7 @@ go test ./internal/automation -run 'TestBridge' -count=1
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit bridge service**
+- [x] **Step 5: Commit bridge service**
 
 ```bash
 git add internal/automation/bridge.go internal/automation/bridge_test.go
@@ -1181,7 +1181,7 @@ git commit -m "feat: add automation bridge service"
 - Create: `internal/automation/dev_adapter_test.go`
 - Modify: `internal/api/tasks.go` only if a helper is needed to avoid task queuing duplication.
 
-- [ ] **Step 1: Add dev adapter tests**
+- [x] **Step 1: Add dev adapter tests**
 
 Create `internal/automation/dev_adapter_test.go`:
 
@@ -1246,7 +1246,7 @@ func TestFrontmostContextUsesAppleScript(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run tests and verify they fail**
+- [x] **Step 2: Run tests and verify they fail**
 
 Run:
 
@@ -1256,7 +1256,7 @@ go test ./internal/automation -run 'TestDevTask|TestFrontmost' -count=1
 
 Expected: FAIL because `NewDevTaskAdapter` and frontmost handling do not exist.
 
-- [ ] **Step 3: Extend adapters**
+- [x] **Step 3: Extend adapters**
 
 Modify `internal/automation/adapters.go` by adding:
 
@@ -1338,7 +1338,7 @@ end tell`
 	return fmt.Sprintf("前台应用：%s，窗口：%s", appName, windowName), err
 ```
 
-- [ ] **Step 4: Run adapter tests**
+- [x] **Step 4: Run adapter tests**
 
 Run:
 
@@ -1348,7 +1348,7 @@ go test ./internal/automation -run 'TestDevTask|TestFrontmost|TestMacAdapter|Tes
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit dev and context adapters**
+- [x] **Step 5: Commit dev and context adapters**
 
 ```bash
 git add internal/automation/adapters.go internal/automation/dev_adapter_test.go
@@ -1364,7 +1364,7 @@ git commit -m "feat: add automation task and context adapters"
 - Modify: `internal/api/router.go`
 - Modify: `internal/api/tasks.go`
 
-- [ ] **Step 1: Add API handler test skeleton**
+- [x] **Step 1: Add API handler test skeleton**
 
 Create `internal/api/automation_test.go`:
 
@@ -1418,7 +1418,7 @@ func (fakeAutomationAdapter) Execute(rctx context.Context, preview automation.Pr
 }
 ```
 
-- [ ] **Step 2: Run API test and verify it fails**
+- [x] **Step 2: Run API test and verify it fails**
 
 Run:
 
@@ -1428,7 +1428,7 @@ go test ./internal/api -run TestAutomationPreviewHandler -count=1
 
 Expected: FAIL because `automationBridge` and handlers do not exist.
 
-- [ ] **Step 3: Add task queue helper**
+- [x] **Step 3: Add task queue helper**
 
 Modify `internal/api/tasks.go` by extracting task queuing:
 
@@ -1471,7 +1471,7 @@ w.Header().Set("Content-Type", "application/json")
 json.NewEncoder(w).Encode(map[string]string{"task_id": taskID, "status": "queued"})
 ```
 
-- [ ] **Step 4: Add API handlers**
+- [x] **Step 4: Add API handlers**
 
 Create `internal/api/automation.go`:
 
@@ -1567,7 +1567,7 @@ func statusForAutomationError(err error) int {
 }
 ```
 
-- [ ] **Step 5: Wire routes and bridge**
+- [x] **Step 5: Wire routes and bridge**
 
 Modify `internal/api/router.go`:
 
@@ -1629,7 +1629,7 @@ Add imports:
 "path/filepath"
 ```
 
-- [ ] **Step 6: Add permission checker**
+- [x] **Step 6: Add permission checker**
 
 Create `internal/automation/permissions.go`:
 
@@ -1659,7 +1659,7 @@ func (MacPermissionChecker) Granted(permission Permission) bool {
 
 This checker is intentionally permissive for v1 non-screen permissions because macOS will prompt at execution time for Apple Events and Accessibility. A later implementation can replace it with real TCC probes.
 
-- [ ] **Step 7: Run backend tests**
+- [x] **Step 7: Run backend tests**
 
 Run:
 
@@ -1669,7 +1669,7 @@ go test ./...
 
 Expected: PASS.
 
-- [ ] **Step 8: Commit API wiring**
+- [x] **Step 8: Commit API wiring**
 
 ```bash
 git add internal/api/automation.go internal/api/router.go internal/api/tasks.go internal/api/automation_test.go internal/automation/permissions.go
@@ -1684,7 +1684,7 @@ git commit -m "feat: expose automation bridge api"
 - Modify: `internal/api/agent.go`
 - Modify: `macos/LazyTool/Services/APIClient.swift` only if action payload examples need decoding confirmation.
 
-- [ ] **Step 1: Add backend tests for automation action normalization**
+- [x] **Step 1: Add backend tests for automation action normalization**
 
 Create `internal/api/agent_automation_test.go`:
 
@@ -1729,7 +1729,7 @@ func TestHeuristicAgentResponseForOpenURL(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run tests and verify they fail**
+- [x] **Step 2: Run tests and verify they fail**
 
 Run:
 
@@ -1739,7 +1739,7 @@ go test ./internal/api -run 'TestNormalizeAgentActionsAllowsAutomationRequest|Te
 
 Expected: FAIL because `automation_request` is filtered.
 
-- [ ] **Step 3: Update Agent system prompt**
+- [x] **Step 3: Update Agent system prompt**
 
 Modify `internal/api/agent.go` system JSON example to include:
 
@@ -1755,7 +1755,7 @@ Add constraints:
 - 外部应用动作必须等待 LazyTool 展示预览并由用户确认。
 ```
 
-- [ ] **Step 4: Update normalization**
+- [x] **Step 4: Update normalization**
 
 Modify `normalizeAgentActions` switch in `internal/api/agent.go`:
 
@@ -1763,7 +1763,7 @@ Modify `normalizeAgentActions` switch in `internal/api/agent.go`:
 case "navigate", "open_settings", "start_rule", "start_discussion", "confirm_kill_process", "kill_process", "run_executor", "refresh", "automation_request":
 ```
 
-- [ ] **Step 5: Add URL heuristic**
+- [x] **Step 5: Add URL heuristic**
 
 Add helper in `internal/api/agent.go`:
 
@@ -1807,7 +1807,7 @@ case containsAny(lower, "打开飞书", "切到飞书"):
 	})
 ```
 
-- [ ] **Step 6: Run agent tests**
+- [x] **Step 6: Run agent tests**
 
 Run:
 
@@ -1817,7 +1817,7 @@ go test ./internal/api -run 'TestNormalizeAgentActionsAllowsAutomationRequest|Te
 
 Expected: PASS.
 
-- [ ] **Step 7: Commit Agent automation actions**
+- [x] **Step 7: Commit Agent automation actions**
 
 ```bash
 git add internal/api/agent.go internal/api/agent_automation_test.go
@@ -1832,7 +1832,7 @@ git commit -m "feat: let agent request automation previews"
 - Modify: `macos/LazyTool/Services/APIClient.swift`
 - Test: `macos/LazyToolTests/ViewModelTests.swift` or new `macos/LazyToolTests/APIModelTests.swift`
 
-- [ ] **Step 1: Add Swift model decoding tests**
+- [x] **Step 1: Add Swift model decoding tests**
 
 Create `macos/LazyToolTests/AutomationModelTests.swift`:
 
@@ -1887,7 +1887,7 @@ import Testing
 }
 ```
 
-- [ ] **Step 2: Run Swift tests and verify they fail**
+- [x] **Step 2: Run Swift tests and verify they fail**
 
 Run:
 
@@ -1897,7 +1897,7 @@ cd macos && swift test --filter AutomationModelTests
 
 Expected: FAIL because `AutomationPreview`, `AutomationReceipt`, and `JSONDecoder.lazyTool` do not exist.
 
-- [ ] **Step 3: Add shared decoder helper**
+- [x] **Step 3: Add shared decoder helper**
 
 Modify `macos/LazyTool/Services/APIClient.swift` near `APIClient`:
 
@@ -1927,7 +1927,7 @@ Then change `APIClient.init` to use:
 self.decoder = .lazyTool
 ```
 
-- [ ] **Step 4: Add Automation API models**
+- [x] **Step 4: Add Automation API models**
 
 Add to `macos/LazyTool/Services/APIClient.swift`:
 
@@ -2007,7 +2007,7 @@ public struct AutomationAuditEntry: Decodable, Equatable, Identifiable {
 }
 ```
 
-- [ ] **Step 5: Add APIClient methods**
+- [x] **Step 5: Add APIClient methods**
 
 Add to `APIClient`:
 
@@ -2062,7 +2062,7 @@ private struct AutomationAuditResponse: Decodable {
 }
 ```
 
-- [ ] **Step 6: Run Swift tests**
+- [x] **Step 6: Run Swift tests**
 
 Run:
 
@@ -2072,7 +2072,7 @@ cd macos && swift test --filter AutomationModelTests
 
 Expected: PASS.
 
-- [ ] **Step 7: Commit Swift API models**
+- [x] **Step 7: Commit Swift API models**
 
 ```bash
 git add macos/LazyTool/Services/APIClient.swift macos/LazyToolTests/AutomationModelTests.swift
@@ -2088,7 +2088,7 @@ git commit -m "feat: add automation api client models"
 - Modify: `macos/LazyTool/ViewModels/AppState.swift`
 - Modify: `macos/LazyTool/Views/Agent/AgentHomeView.swift`
 
-- [ ] **Step 1: Extend AppAgentViewModel state**
+- [x] **Step 1: Extend AppAgentViewModel state**
 
 Modify `macos/LazyTool/ViewModels/AppAgentViewModel.swift` by adding:
 
@@ -2131,7 +2131,7 @@ public func setAutomationState(_ state: AppAgentAutomationState, messageID: UUID
 
 Do not persist automation state in v1. Receipts are already persisted in backend audit; chat history persistence can include action chips without duplicating receipts.
 
-- [ ] **Step 2: Handle automation_request in AppState**
+- [x] **Step 2: Handle automation_request in AppState**
 
 Modify `macos/LazyTool/ViewModels/AppState.swift` `applyAgentActions` switch:
 
@@ -2193,7 +2193,7 @@ public func executeAutomation(messageID: UUID, action: AppAgentAction, rememberF
 }
 ```
 
-- [ ] **Step 3: Render automation cards in AgentHomeView**
+- [x] **Step 3: Render automation cards in AgentHomeView**
 
 Modify `AgentMessageBubble` signature to accept:
 
@@ -2305,7 +2305,7 @@ private struct AutomationActionCard: View {
 }
 ```
 
-- [ ] **Step 4: Wire AgentHomeView callbacks**
+- [x] **Step 4: Wire AgentHomeView callbacks**
 
 In `AgentHomeView`, pass:
 
@@ -2321,7 +2321,7 @@ onExecuteAutomation: { messageID, action, remember in
 }
 ```
 
-- [ ] **Step 5: Run Swift build**
+- [x] **Step 5: Run Swift build**
 
 Run:
 
@@ -2331,7 +2331,7 @@ cd macos && swift build
 
 Expected: PASS.
 
-- [ ] **Step 6: Commit frontend preview state**
+- [x] **Step 6: Commit frontend preview state**
 
 ```bash
 git add macos/LazyTool/ViewModels/AppAgentViewModel.swift macos/LazyTool/ViewModels/AppState.swift macos/LazyTool/Views/Agent/AgentHomeView.swift
@@ -2347,7 +2347,7 @@ git commit -m "feat: show automation previews in agent chat"
 - Modify: `macos/LazyTool/Views/Settings/SettingsView.swift`
 - Modify: `macos/LazyTool/Services/APIClient.swift` if response wrapper names need adjustment.
 
-- [ ] **Step 1: Add automation section state to SettingsView**
+- [x] **Step 1: Add automation section state to SettingsView**
 
 In `SettingsView`, add state:
 
@@ -2357,7 +2357,7 @@ In `SettingsView`, add state:
 @State private var automationError: String?
 ```
 
-- [ ] **Step 2: Load automation data**
+- [x] **Step 2: Load automation data**
 
 Add:
 
@@ -2376,7 +2376,7 @@ private func loadAutomationData() async {
 
 Call this from the existing settings `.task` or `onAppear` when section is `.general` or `.notifications`. If adding a new settings category is larger than expected, place the Automation panel under `通用设置` for v1.
 
-- [ ] **Step 3: Add Automation panel**
+- [x] **Step 3: Add Automation panel**
 
 Add a `automationPanel` view:
 
@@ -2437,7 +2437,7 @@ private var automationPanel: some View {
 }
 ```
 
-- [ ] **Step 4: Insert panel into General settings**
+- [x] **Step 4: Insert panel into General settings**
 
 In the general settings content, insert:
 
@@ -2453,7 +2453,7 @@ cd macos && swift build
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit settings surface**
+- [x] **Step 5: Commit settings surface**
 
 ```bash
 git add macos/LazyTool/Views/Settings/SettingsView.swift macos/LazyTool/ViewModels/AppState.swift macos/LazyTool/Services/APIClient.swift
