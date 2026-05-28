@@ -11,12 +11,17 @@ public struct MenuBarPanel: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(height: Theme.hairline)
             deviceList
-            Divider()
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(height: Theme.hairline)
             footer
         }
         .frame(width: 320)
+        .background(Theme.panelBackground)
     }
 
     private var header: some View {
@@ -25,8 +30,13 @@ public struct MenuBarPanel: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Button("打开主窗口 →") {
+            Button {
                 openWindow(id: "main")
+            } label: {
+                HStack(spacing: 4) {
+                    Text("打开主窗口")
+                    Image(systemName: "arrow.up.right")
+                }
             }
             .buttonStyle(.plain)
             .font(.system(size: 11))
@@ -34,6 +44,7 @@ public struct MenuBarPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .background(Theme.panelBackground)
     }
 
     private var deviceList: some View {
@@ -57,6 +68,7 @@ public struct MenuBarPanel: View {
                 }
             }
         }
+        .background(Theme.panelBackground)
         .padding(.bottom, 12)
     }
 
@@ -69,6 +81,7 @@ public struct MenuBarPanel: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .background(Theme.workspace)
     }
 }
 
@@ -82,19 +95,21 @@ private struct DeviceRow: View {
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.rowTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                 Text(statusText)
-                    .font(.system(size: 11))
+                    .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
             }
             Spacer()
-            Text(device.isOnline ? "在线" : "离线")
-                .font(.system(size: 11))
-                .foregroundStyle(device.isOnline ? Theme.success : Theme.textTertiary)
+            StatusPill(device.isOnline ? "在线" : "离线", color: device.isOnline ? Theme.success : Theme.textTertiary)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private var statusText: String {

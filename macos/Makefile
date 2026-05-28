@@ -19,9 +19,11 @@ build: build-go-dev
 
 bundle: build
 	mkdir -p $(APP_BUNDLE)/Contents/MacOS
-	mkdir -p $(APP_BUNDLE)/Contents/Resources
+	mkdir -p $(APP_BUNDLE)/Contents/Resources/configs
 	cp .build/arm64-apple-macosx/debug/LazyTool $(APP_BUNDLE)/Contents/MacOS/LazyTool
 	cp $(GO_BIN) $(APP_BUNDLE)/Contents/Resources/lazy-tool-server
+	cp ../configs/server.yaml $(APP_BUNDLE)/Contents/Resources/configs/server.yaml
+	cp ../configs/rules.yaml $(APP_BUNDLE)/Contents/Resources/configs/rules.yaml
 	cp Info.plist $(APP_BUNDLE)/Contents/Info.plist
 
 run: bundle

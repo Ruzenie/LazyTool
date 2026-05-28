@@ -10,21 +10,30 @@ public struct MainWindowView: View {
     public var body: some View {
         HStack(spacing: 0) {
             NavigationSidebar(appState: appState)
-            Divider()
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(width: Theme.hairline)
             listColumn
-            Divider()
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(width: Theme.hairline)
             detailColumn
         }
-        .background(Theme.background)
+        .background(Theme.workspace)
     }
 
     @ViewBuilder
     private var listColumn: some View {
-        ListSidebar(isCollapsed: $appState.isListCollapsed) {
+        ListSidebar(
+            title: currentListTitle,
+            count: currentListCount,
+            isCollapsed: $appState.isListCollapsed,
+            isSearchVisible: appState.currentPage != .settings
+        ) {
             switch appState.currentPage {
             case .devices:
                 ScrollView {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 8) {
                         ForEach(appState.deviceVM.devices) { device in
                             DeviceListItem(
                                 device: device,
@@ -36,11 +45,11 @@ public struct MainWindowView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 10)
                 }
             case .rules:
                 ScrollView {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 8) {
                         ForEach(appState.ruleVM.rules) { rule in
                             RuleListItem(
                                 rule: rule,
@@ -53,11 +62,11 @@ public struct MainWindowView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 10)
                 }
             case .discussion:
                 ScrollView {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 8) {
                         ForEach(appState.discussionVM.discussions) { discussion in
                             DiscussionListItem(
                                 discussion: discussion,
@@ -69,11 +78,11 @@ public struct MainWindowView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 10)
                 }
             case .tasks:
                 ScrollView {
-                    LazyVStack(spacing: 4) {
+                    LazyVStack(spacing: 8) {
                         ForEach(appState.taskVM.filteredTasks) { task in
                             TaskListItem(
                                 task: task,
@@ -85,11 +94,30 @@ public struct MainWindowView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 10)
                 }
             case .settings:
                 EmptyView()
             }
+        }
+    }
+
+    private var currentListTitle: String {
+        appState.currentPage.rawValue
+    }
+
+    private var currentListCount: Int {
+        switch appState.currentPage {
+        case .devices:
+            appState.deviceVM.devices.count
+        case .rules:
+            appState.ruleVM.rules.count
+        case .discussion:
+            appState.discussionVM.discussions.count
+        case .tasks:
+            appState.taskVM.filteredTasks.count
+        case .settings:
+            0
         }
     }
 
@@ -98,11 +126,13 @@ public struct MainWindowView: View {
         switch appState.currentPage {
         case .devices:
             if let device = appState.deviceVM.selectedDevice {
-                DeviceDetailView(device: device)
+                DeviceDetailView(device: device, apiClient: appState.apiClient)
             } else {
-                Text("选择一个设备查看详情")
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                EmptyStateView(
+                    icon: "desktopcomputer",
+                    title: "选择一个设备",
+                    message: "在左侧选择设备后查看实时指标、运行中的应用和进程操作。"
+                )
             }
         case .rules:
             if appState.ruleVM.isCreatingNew {
@@ -110,12 +140,14 @@ public struct MainWindowView: View {
             } else if appState.ruleVM.selectedRule != nil {
                 RuleChatView(viewModel: appState.ruleVM)
             } else {
-                VStack(spacing: 16) {
-                    Text("还没有规则").foregroundStyle(Theme.textTertiary)
-                    Button("创建第一条规则") { appState.ruleVM.startNewRule() }
-                        .buttonStyle(.borderedProminent).tint(Theme.primary)
+                EmptyStateView(
+                    icon: "bolt.fill",
+                    title: "还没有规则",
+                    message: "用自然语言描述自动化任务，系统会帮你生成可确认的规则。",
+                    actionTitle: "创建第一条规则"
+                ) {
+                    appState.ruleVM.startNewRule()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .discussion:
             if let discussion = appState.discussionVM.selectedDiscussion {
@@ -125,17 +157,21 @@ public struct MainWindowView: View {
                     DiscussionChatView(discussion: discussion)
                 }
             } else {
-                Text("选择或创建一个讨论")
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                EmptyStateView(
+                    icon: "bubble.left.and.bubble.right",
+                    title: "选择一个讨论",
+                    message: "在左侧选择讨论后查看协作过程、共识进度和执行方案。"
+                )
             }
         case .tasks:
             if let task = appState.taskVM.selectedTask {
                 TaskDetailView(task: task)
             } else {
-                Text("选择一个任务查看详情")
-                    .foregroundStyle(Theme.textTertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                EmptyStateView(
+                    icon: "clock.arrow.circlepath",
+                    title: "选择一个任务",
+                    message: "在左侧选择任务后查看执行状态、来源和日志输出。"
+                )
             }
         case .settings:
             SettingsView()

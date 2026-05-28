@@ -8,37 +8,57 @@ public struct NavigationSidebar: View {
     }
 
     public var body: some View {
-        VStack(spacing: 4) {
-            ForEach(NavigationPage.allCases, id: \.self) { page in
-                NavItem(
-                    page: page,
-                    isSelected: appState.currentPage == page,
-                    isCollapsed: appState.isNavCollapsed
-                ) {
-                    appState.currentPage = page
+        VStack(spacing: 10) {
+            appIdentity
+            VStack(spacing: 4) {
+                ForEach(NavigationPage.allCases, id: \.self) { page in
+                    NavItem(
+                        page: page,
+                        isSelected: appState.currentPage == page,
+                        isCollapsed: appState.isNavCollapsed
+                    ) {
+                        appState.currentPage = page
+                    }
                 }
             }
             Spacer()
-            collapseButton
+            UtilityIconButton(
+                icon: appState.isNavCollapsed ? "sidebar.right" : "sidebar.left",
+                help: appState.isNavCollapsed ? "展开导航" : "收起导航"
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    appState.isNavCollapsed.toggle()
+                }
+            }
         }
         .padding(.vertical, 12)
-        .padding(.horizontal, appState.isNavCollapsed ? 4 : 8)
+        .padding(.horizontal, appState.isNavCollapsed ? 8 : 10)
         .frame(width: appState.isNavCollapsed ? Theme.navCollapsedWidth : Theme.navExpandedWidth)
-        .background(Color.white)
+        .background(Theme.sidebarBackground)
     }
 
-    private var collapseButton: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                appState.isNavCollapsed.toggle()
-            }
-        } label: {
-            Image(systemName: appState.isNavCollapsed ? "sidebar.right" : "sidebar.left")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textTertiary)
+    private var appIdentity: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
+                .background(Theme.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            if !appState.isNavCollapsed {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("偷懒工具")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("自动化工作台")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer(minLength: 0)
+            }
         }
-        .buttonStyle(.plain)
+        .frame(height: 36)
+        .padding(.horizontal, appState.isNavCollapsed ? 0 : 2)
     }
 }
 
@@ -50,22 +70,26 @@ private struct NavItem: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 Image(systemName: page.icon)
-                    .font(.system(size: 14))
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
                     .frame(width: 20)
                 if !isCollapsed {
                     Text(page.rawValue)
-                        .font(.system(size: 13))
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                         .lineLimit(1)
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
             }
             .padding(.horizontal, isCollapsed ? 10 : 12)
-            .padding(.vertical, 8)
-            .background(isSelected ? Theme.primary.opacity(0.08) : Color.clear)
+            .frame(height: 36)
+            .background(isSelected ? Theme.selectedBackground : Color.clear)
             .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
-            .cornerRadius(6)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.18) : Color.clear, lineWidth: Theme.hairline)
+            }
         }
         .buttonStyle(.plain)
         .help(isCollapsed ? page.rawValue : "")

@@ -6,19 +6,94 @@ public struct TaskDetailView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Text(task.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-                    Spacer()
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                logSection
+            }
+            .padding(24)
+        }
+        .background(Theme.workspace)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: statusIcon)
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(statusColor)
+                .frame(width: 48, height: 48)
+                .background(statusColor.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(task.name)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                HStack(spacing: 6) {
+                    StatusPill(statusLabel, color: statusColor)
+                    StatusPill(sourceLabel, color: Theme.textTertiary)
                 }
-                if let output = task.output {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("执行日志").font(.system(size: 13, weight: .semibold))
-                        Text(output).font(.system(size: 12, design: .monospaced)).padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading).background(Color.black.opacity(0.9)).foregroundStyle(.white).cornerRadius(8)
-                    }
-                }
-            }.padding(24)
-        }.background(Color.white)
+            }
+            Spacer()
+        }
+        .padding(18)
+        .feishuPanel()
+    }
+
+    private var logSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("执行日志")
+                .font(Theme.sectionTitleFont())
+                .foregroundStyle(Theme.textPrimary)
+            if let output = task.output, !output.isEmpty {
+                Text(output)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
+                    .background(Color(hex: 0x1F2329))
+                    .foregroundStyle(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                Text("暂无执行日志")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
+    private var statusIcon: String {
+        switch task.status {
+        case .running: return "arrow.triangle.2.circlepath"
+        case .success: return "checkmark.circle"
+        case .failed: return "xmark.circle"
+        }
+    }
+
+    private var statusColor: Color {
+        switch task.status {
+        case .running: return Theme.primary
+        case .success: return Theme.success
+        case .failed: return Theme.danger
+        }
+    }
+
+    private var statusLabel: String {
+        switch task.status {
+        case .running: return "执行中"
+        case .success: return "成功"
+        case .failed: return "失败"
+        }
+    }
+
+    private var sourceLabel: String {
+        switch task.source {
+        case .rule: return "规则"
+        case .discussion: return "讨论室"
+        case .manual: return "手动"
+        }
     }
 }

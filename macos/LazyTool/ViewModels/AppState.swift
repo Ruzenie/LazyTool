@@ -34,9 +34,31 @@ public final class AppState {
     public let taskVM: TaskViewModel
 
     public init() {
-        let binaryPath = Bundle.main.path(forResource: "lazy-tool-server", ofType: nil)
-            ?? "/Users/ruzenie/code/偷懒工具/macos/LazyTool/Resources/lazy-tool-server"
-        serverManager = GoServerManager(binaryPath: binaryPath)
+        let execURL = Bundle.main.executableURL!
+        let contentsDir = execURL.deletingLastPathComponent().deletingLastPathComponent()
+        let resourceDir = contentsDir.appendingPathComponent("Resources").path
+
+        let binaryPath: String
+        let serverPath = resourceDir + "/lazy-tool-server"
+        if FileManager.default.fileExists(atPath: serverPath) {
+            binaryPath = serverPath
+        } else {
+            binaryPath = "/Users/ruzenie/code/偷懒工具/macos/LazyTool/Resources/lazy-tool-server"
+        }
+
+        let configPath = resourceDir + "/configs/server.yaml"
+        let rulesPath = resourceDir + "/configs/rules.yaml"
+
+        var args: [String] = []
+        if FileManager.default.fileExists(atPath: configPath) {
+            args += ["--config", configPath, "--rules", rulesPath]
+        }
+
+        // Debug: write paths to temp file
+        let debug = "exec: \(execURL.path)\nresource: \(resourceDir)\nbinary: \(binaryPath)\nexists: \(FileManager.default.fileExists(atPath: binaryPath))\nconfig: \(configPath)\nconfigExists: \(FileManager.default.fileExists(atPath: configPath))\nargs: \(args)\n"
+        try? debug.write(toFile: "/tmp/lazytool-debug.txt", atomically: true, encoding: .utf8)
+
+        serverManager = GoServerManager(binaryPath: binaryPath, arguments: args)
         apiClient = APIClient()
         wsClient = WebSocketClient()
         deviceVM = DeviceViewModel(apiClient: apiClient)

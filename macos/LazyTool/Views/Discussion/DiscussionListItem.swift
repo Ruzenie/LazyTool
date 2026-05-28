@@ -11,20 +11,47 @@ public struct DiscussionListItem: View {
 
     public var body: some View {
         if isCollapsed {
-            Image(systemName: statusIcon).font(.system(size: 14)).foregroundStyle(statusColor)
-                .frame(width: 36, height: 36).background(isSelected ? Theme.primary.opacity(0.06) : Color.clear).cornerRadius(6).help(discussion.topic)
+            Image(systemName: statusIcon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(statusColor)
+                .frame(width: 38, height: 38)
+                .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                        .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+                }
+                .help(discussion.topic)
         } else {
             HStack(spacing: 10) {
-                Image(systemName: statusIcon).font(.system(size: 12)).foregroundStyle(statusColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(discussion.topic).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Image(systemName: statusIcon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(statusColor)
+                    .frame(width: 30, height: 30)
+                    .background(statusColor.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(discussion.topic)
+                        .font(Theme.rowTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
                     HStack(spacing: 4) {
-                        Text(statusLabel).font(.system(size: 10, weight: .medium)).foregroundStyle(statusColor).padding(.horizontal, 4).padding(.vertical, 1).background(statusColor.opacity(0.1)).cornerRadius(3)
-                        Text("第 \(discussion.currentRound)/\(discussion.maxRounds) 轮").font(.system(size: 10)).foregroundStyle(Theme.textTertiary)
+                        StatusPill(statusLabel, color: statusColor)
+                        Text("第 \(discussion.currentRound)/\(discussion.maxRounds) 轮")
+                            .font(Theme.metadataFont())
+                            .foregroundStyle(Theme.textTertiary)
                     }
                 }
                 Spacer()
-            }.padding(.horizontal, 12).padding(.vertical, 8).background(isSelected ? Theme.primary.opacity(0.06) : Color.clear).cornerRadius(6)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 62)
+            .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+            }
         }
     }
 

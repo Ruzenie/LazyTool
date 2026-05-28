@@ -15,51 +15,106 @@ public struct ExecutionPanel: View {
     public var body: some View {
         HStack(spacing: 0) {
             summaryColumn
-            Divider()
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(width: Theme.hairline)
             executionColumn
-        }.background(Color.white)
+        }
+        .background(Theme.workspace)
         .onAppear { if let first = discussion.participants.first { selectedAI = first.id } }
     }
 
     private var summaryColumn: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.success)
-                Text("共识已达成").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.success)
-            }
+            StatusPill("共识已达成", color: Theme.success, icon: "checkmark.circle.fill")
+            Text(discussion.topic)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
             if let summary = discussion.summary {
-                Text(summary).font(.system(size: 13)).padding(12).background(Theme.primary.opacity(0.04)).cornerRadius(8)
+                Text(summary)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(12)
+                    .background(Theme.primarySoft.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
             ForEach(discussion.participants) { p in
                 HStack(spacing: 8) {
-                    Circle().fill(Theme.primary.opacity(0.15)).frame(width: 24, height: 24)
-                        .overlay(Text(String(p.name.prefix(1))).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.primary))
-                    Text(p.name).font(.system(size: 12, weight: .medium))
+                    Circle()
+                        .fill(Theme.primarySoft)
+                        .frame(width: 26, height: 26)
+                        .overlay(
+                            Text(String(p.name.prefix(1)))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.primary)
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(p.name)
+                            .font(Theme.rowTitleFont())
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(p.role)
+                            .font(Theme.metadataFont())
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                     Spacer()
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.success)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.success)
                 }
+                .padding(10)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
             Spacer()
-        }.padding(20).frame(width: 300)
+        }
+        .padding(18)
+        .frame(width: 320)
+        .background(Theme.panelBackground)
     }
 
     private var executionColumn: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("执行面板").font(.system(size: 15, weight: .semibold))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("执行面板")
+                        .font(Theme.pageTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("细化方案、选择设备并下发执行")
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                }
                 Spacer()
-            }.padding(20).background(Color.white)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(Theme.panelBackground)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Theme.separator)
+                    .frame(height: Theme.hairline)
+            }
             ScrollView {
                 VStack(spacing: 16) {
                     stepCard(number: 1, title: "指派 AI 细化方案") {
                         if refinedSteps.isEmpty {
-                            Button("开始细化") { refine() }.buttonStyle(.borderedProminent).tint(Theme.primary).font(.system(size: 12))
+                            Button("开始细化") { refine() }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.primary)
+                                .font(.system(size: 12))
+                                .disabled(isRefining)
                         } else {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(refinedSteps.enumerated()), id: \.offset) { idx, step in
-                                    Text("\(idx+1). \(step)").font(.system(size: 12))
+                                    Text("\(idx + 1). \(step)")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textSecondary)
                                 }
-                            }.padding(12).background(Theme.background).cornerRadius(8)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Theme.raisedBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                         }
                     }
                     stepCard(number: 2, title: "选择目标设备") {
@@ -68,32 +123,55 @@ public struct ExecutionPanel: View {
                                 Image(systemName: selectedDeviceIDs.contains(device.id) ? "checkmark.square.fill" : "square")
                                     .foregroundStyle(selectedDeviceIDs.contains(device.id) ? Theme.primary : Theme.border)
                                     .onTapGesture { toggleDevice(device.id) }
-                                Text(device.name).font(.system(size: 12))
+                                Text(device.name)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Theme.textPrimary)
                                 Spacer()
-                                Circle().fill(device.isOnline ? Theme.success : Theme.border).frame(width: 6, height: 6)
+                                StatusPill(device.isOnline ? "在线" : "离线", color: device.isOnline ? Theme.success : Theme.textTertiary)
                             }
+                            .padding(.vertical, 4)
                         }
                     }
                     stepCard(number: 3, title: "确认并执行") {
                         Button { execute() } label: {
-                            HStack { Image(systemName: "checkmark"); Text("一键下发执行") }.frame(maxWidth: .infinity).padding(.vertical, 10)
-                        }.buttonStyle(.borderedProminent).tint(Theme.primary).disabled(selectedDeviceIDs.isEmpty || refinedSteps.isEmpty)
-                        Text("将向 \(selectedDeviceIDs.count) 台设备下发 \(refinedSteps.count) 条指令").font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                            HStack {
+                                Image(systemName: "checkmark")
+                                Text("一键下发执行")
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Theme.primary)
+                        .disabled(selectedDeviceIDs.isEmpty || refinedSteps.isEmpty)
+                        Text("将向 \(selectedDeviceIDs.count) 台设备下发 \(refinedSteps.count) 条指令")
+                            .font(Theme.metadataFont())
+                            .foregroundStyle(Theme.textTertiary)
                     }
-                }.padding(20)
-            }.background(Theme.background)
+                }
+                .padding(20)
+            }
+            .background(Theme.workspace)
         }
     }
 
     private func stepCard<Content: View>(number: Int, title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("\(number)").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 22, height: 22).background(Theme.primary).clipShape(Circle())
-                Text(title).font(.system(size: 13, weight: .semibold))
+                Text("\(number)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(Theme.primary)
+                    .clipShape(Circle())
+                Text(title)
+                    .font(Theme.sectionTitleFont())
+                    .foregroundStyle(Theme.textPrimary)
             }
             content()
-        }.padding(16).background(Color.white).cornerRadius(10).overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
+        }
+        .padding(16)
+        .feishuPanel(cornerRadius: Theme.cardRadius)
     }
 
     private func toggleDevice(_ id: String) {

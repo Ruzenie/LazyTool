@@ -3,9 +3,12 @@ import AppKit
 import LazyToolCore
 
 class AppDelegate: NSObject, NSApplicationDelegate {
+    var onReady: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        onReady?()
     }
 }
 
@@ -23,10 +26,14 @@ struct LazyToolApp: App {
         Window("偷懒工具", id: "main") {
             MainWindowView(appState: appState)
                 .frame(minWidth: 900, minHeight: 600)
-                .onAppear {
-                    Task { await appState.bootstrap() }
-                }
         }
         .defaultSize(width: 1100, height: 700)
+    }
+
+    init() {
+        let state = _appState.wrappedValue
+        _appDelegate.wrappedValue.onReady = {
+            Task { await state.bootstrap() }
+        }
     }
 }

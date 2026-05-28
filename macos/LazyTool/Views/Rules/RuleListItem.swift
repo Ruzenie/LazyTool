@@ -12,23 +12,48 @@ public struct RuleListItem: View {
     public var body: some View {
         if isCollapsed {
             Image(systemName: rule.isEnabled ? "bolt.fill" : "bolt.slash")
-                .font(.system(size: 14))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(rule.isEnabled ? Theme.primary : Theme.textTertiary)
-                .frame(width: 36, height: 36)
-                .background(isSelected ? Theme.primary.opacity(0.06) : Color.clear)
-                .cornerRadius(6)
+                .frame(width: 38, height: 38)
+                .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                        .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+                }
                 .help(rule.name)
         } else {
             HStack(spacing: 10) {
-                Circle().fill(rule.isEnabled ? Theme.success : Theme.border).frame(width: 8, height: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(rule.name).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                    Text(rule.triggerSummary).font(.system(size: 11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                Image(systemName: rule.isEnabled ? "bolt.fill" : "bolt.slash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(rule.isEnabled ? Theme.primary : Theme.textTertiary)
+                    .frame(width: 30, height: 30)
+                    .background(rule.isEnabled ? Theme.primarySoft : Theme.hoverBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(rule.name)
+                        .font(Theme.rowTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(rule.triggerSummary)
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
                 }
                 Spacer()
+                StatusPill(
+                    rule.isEnabled ? "启用" : "停用",
+                    color: rule.isEnabled ? Theme.success : Theme.textTertiary
+                )
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(isSelected ? Theme.primary.opacity(0.06) : Color.clear).cornerRadius(6)
+            .padding(.horizontal, 12)
+            .frame(height: 58)
+            .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+            }
         }
     }
 }

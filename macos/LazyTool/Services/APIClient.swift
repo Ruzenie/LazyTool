@@ -10,7 +10,17 @@ public final class APIClient {
         self.baseURL = baseURL
         self.session = URLSession.shared
         self.decoder = JSONDecoder()
-        self.decoder.dateDecodingStrategy = .iso8601
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let date = formatter.date(from: str) { return date }
+            let basic = ISO8601DateFormatter()
+            basic.formatOptions = [.withInternetDateTime]
+            if let date = basic.date(from: str) { return date }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date: \(str)")
+        }
     }
 
     public func fetchDevices() async throws -> [Device] {
@@ -39,6 +49,11 @@ public final class APIClient {
             "participants": participants
         ]
         let _: EmptyResponse = try await post("/api/discussions", body: body)
+    }
+
+    public func killProcess(pid: Int, force: Bool = false) async throws {
+        let path = "/api/process/\(pid)/kill" + (force ? "?signal=kill" : "")
+        let _: EmptyResponse = try await post(path, body: [:])
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {

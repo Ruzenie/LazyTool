@@ -20,43 +20,55 @@ public struct DeviceListItem: View {
     }
 
     private var expandedView: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(device.isOnline ? Theme.success : Theme.border)
-                .frame(width: 8, height: 8)
+        HStack(spacing: 11) {
             Image(systemName: platformIcon)
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.textSecondary)
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(device.isOnline ? Theme.primary : Theme.textTertiary)
+                .frame(width: 30, height: 30)
+                .background(device.isOnline ? Theme.primarySoft : Theme.hoverBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 4) {
                 Text(device.name)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.rowTitleFont())
                     .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
                 Text(metricsText)
-                    .font(.system(size: 11))
+                    .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
             }
             Spacer()
+            StatusPill(
+                device.isOnline ? "在线" : "离线",
+                color: device.isOnline ? Theme.success : Theme.textTertiary
+            )
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(isSelected ? Theme.primary.opacity(0.06) : Color.clear)
-        .cornerRadius(6)
+        .frame(height: 58)
+        .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     private var collapsedView: some View {
-        VStack(spacing: 4) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: platformIcon)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Theme.textSecondary)
-                Circle()
-                    .fill(device.isOnline ? Theme.success : Theme.border)
-                    .frame(width: 6, height: 6)
-            }
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: platformIcon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(device.isOnline ? Theme.primary : Theme.textTertiary)
+            Circle()
+                .fill(device.isOnline ? Theme.success : Theme.border)
+                .frame(width: 7, height: 7)
         }
-        .frame(width: 36, height: 36)
-        .background(isSelected ? Theme.primary.opacity(0.06) : Color.clear)
-        .cornerRadius(6)
+        .frame(width: 38, height: 38)
+        .background(isSelected ? Theme.selectedBackground : Theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+        }
         .help(device.name)
     }
 

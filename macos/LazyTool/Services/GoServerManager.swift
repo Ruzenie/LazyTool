@@ -35,8 +35,14 @@ public final class GoServerManager {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
         proc.arguments = arguments
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+
+        let binaryDir = URL(fileURLWithPath: binaryPath).deletingLastPathComponent()
+        proc.currentDirectoryURL = binaryDir
+
+        let logPath = "/tmp/lazy-tool-server.log"
+        FileManager.default.createFile(atPath: logPath, contents: nil)
+        proc.standardOutput = FileHandle(forWritingAtPath: logPath)!
+        proc.standardError = FileHandle(forWritingAtPath: logPath)!
 
         do {
             try proc.run()
