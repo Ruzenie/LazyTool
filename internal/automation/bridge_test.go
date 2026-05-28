@@ -98,6 +98,34 @@ func TestBridgeExecuteRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestBridgeExecuteRequiresConfirmationWhenWhitelistRevokedAfterPreview(t *testing.T) {
+	store := NewStore(t.TempDir())
+	key := WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}
+	if err := store.SetWhitelist(key, true); err != nil {
+		t.Fatal(err)
+	}
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.Whitelisted || preview.RequiresConfirmation {
+		t.Fatalf("expected whitelisted preview without confirmation: %#v", preview)
+	}
+	if err := store.SetWhitelist(key, false); err != nil {
+		t.Fatal(err)
+	}
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: false})
+	if !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestBridgeExecuteSuccessAudits(t *testing.T) {
 	store := NewStore(t.TempDir())
 	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{

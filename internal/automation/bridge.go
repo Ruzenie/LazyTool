@@ -97,7 +97,9 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 			return Receipt{}, fmt.Errorf("%w: %s", ErrPermissionRequired, permission)
 		}
 	}
-	if policy.RequiresConfirmation(preview.Whitelisted) && !req.Confirmed {
+	key := WhitelistKey{Action: preview.Action, Target: preview.Target, DeviceID: preview.DeviceID}
+	whitelisted := policy.AllowsWhitelist() && b.store.IsWhitelisted(key)
+	if policy.RequiresConfirmation(whitelisted) && !req.Confirmed {
 		return Receipt{}, ErrConfirmationRequired
 	}
 	adapter, ok := b.adapters[preview.Action]
@@ -134,7 +136,7 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 		return receipt, errors.Join(err, fmt.Errorf("append automation audit: %w", auditErr))
 	}
 	if err == nil && receipt.Status == "success" && req.RememberForLowRisk && policy.AllowsWhitelist() {
-		if whitelistErr := b.store.SetWhitelist(WhitelistKey{Action: preview.Action, Target: preview.Target, DeviceID: preview.DeviceID}, true); whitelistErr != nil {
+		if whitelistErr := b.store.SetWhitelist(key, true); whitelistErr != nil {
 			return receipt, fmt.Errorf("set automation whitelist: %w", whitelistErr)
 		}
 	}
