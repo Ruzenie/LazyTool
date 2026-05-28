@@ -5,14 +5,39 @@ let package = Package(
     name: "LazyTool",
     platforms: [.macOS(.v14)],
     targets: [
+        .target(
+            name: "LazyToolCore",
+            path: "LazyTool",
+            exclude: ["LazyToolApp.swift"]
+        ),
         .executableTarget(
             name: "LazyTool",
-            path: "LazyTool"
+            dependencies: ["LazyToolCore"],
+            path: "LazyToolMain"
         ),
         .testTarget(
             name: "LazyToolTests",
-            dependencies: ["LazyTool"],
-            path: "LazyToolTests"
+            dependencies: ["LazyToolCore"],
+            path: "LazyToolTests",
+            swiftSettings: [
+                .unsafeFlags([
+                    "-F",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
+                ])
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-F",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-framework", "Testing",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker",
+                    "/Library/Developer/CommandLineTools/Library/Developer/Frameworks",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker",
+                    "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+                ])
+            ]
         ),
     ]
 )
