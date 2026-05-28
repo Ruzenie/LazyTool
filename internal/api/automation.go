@@ -46,6 +46,13 @@ func (s *Server) ExecuteAutomation(w http.ResponseWriter, r *http.Request) {
 		RememberForLowRisk: req.RememberForLowRisk,
 	})
 	if err != nil {
+		if receipt.ID != "" {
+			writeJSON(w, statusForAutomationError(err), map[string]any{
+				"receipt": receipt,
+				"error":   err.Error(),
+			})
+			return
+		}
 		http.Error(w, err.Error(), statusForAutomationError(err))
 		return
 	}

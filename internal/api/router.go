@@ -97,10 +97,14 @@ func (s *Server) Router() *chi.Mux {
 
 func userAutomationDirectory() string {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return "."
+	if err == nil {
+		return filepath.Join(home, "Library", "Application Support", "LazyTool")
 	}
-	return filepath.Join(home, "Library", "Application Support", "LazyTool")
+	configDir, err := os.UserConfigDir()
+	if err == nil {
+		return filepath.Join(configDir, "LazyTool")
+	}
+	return filepath.Join(os.TempDir(), "LazyTool")
 }
 
 func (s *Server) forwardEvents() {
