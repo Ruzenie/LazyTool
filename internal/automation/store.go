@@ -1,0 +1,147 @@
+package automation
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+type WhitelistKey struct {
+	Action   string `json:"action"`
+	Target   string `json:"target"`
+	DeviceID string `json:"device_id"`
+}
+
+type Store struct {
+	mu        sync.Mutex
+	dir       string
+	previews  map[string]Preview
+	whitelist map[WhitelistKey]bool
+}
+
+func NewStore(dir string) *Store {
+	store := &Store{
+		dir:       dir,
+		previews:  map[string]Preview{},
+		whitelist: map[WhitelistKey]bool{},
+	}
+	_ = os.MkdirAll(dir, 0o755)
+	store.loadWhitelist()
+	return store
+}
+
+func (s *Store) SavePreview(preview Preview) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.previews[preview.ID] = preview
+}
+
+func (s *Store) GetPreview(id string) (Preview, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	preview, ok := s.previews[id]
+	if !ok {
+		return Preview{}, false
+	}
+	if !preview.ExpiresAt.IsZero() && time.Now().After(preview.ExpiresAt) {
+		delete(s.previews, id)
+		return Preview{}, false
+	}
+	return preview, true
+}
+
+func (s *Store) IsWhitelisted(key WhitelistKey) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.whitelist[key]
+}
+
+func (s *Store) SetWhitelist(key WhitelistKey, enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if enabled {
+		s.whitelist[key] = true
+	} else {
+		delete(s.whitelist, key)
+	}
+	return s.saveWhitelistLocked()
+}
+
+func (s *Store) AppendAudit(entry AuditEntry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, _ := s.readAuditLocked()
+	entries = append([]AuditEntry{entry}, entries...)
+	if len(entries) > 500 {
+		entries = entries[:500]
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.auditPath(), data, 0o644)
+}
+
+func (s *Store) ListAudit(limit int) ([]AuditEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := s.readAuditLocked()
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(entries) > limit {
+		return entries[:limit], nil
+	}
+	return entries, nil
+}
+
+func (s *Store) loadWhitelist() {
+	data, err := os.ReadFile(s.whitelistPath())
+	if err != nil {
+		return
+	}
+	var keys []WhitelistKey
+	if json.Unmarshal(data, &keys) != nil {
+		return
+	}
+	for _, key := range keys {
+		s.whitelist[key] = true
+	}
+}
+
+func (s *Store) saveWhitelistLocked() error {
+	keys := make([]WhitelistKey, 0, len(s.whitelist))
+	for key := range s.whitelist {
+		keys = append(keys, key)
+	}
+	data, err := json.MarshalIndent(keys, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.whitelistPath(), data, 0o644)
+}
+
+func (s *Store) readAuditLocked() ([]AuditEntry, error) {
+	data, err := os.ReadFile(s.auditPath())
+	if os.IsNotExist(err) {
+		return []AuditEntry{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []AuditEntry
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (s *Store) whitelistPath() string {
+	return filepath.Join(s.dir, "automation_whitelist.json")
+}
+
+func (s *Store) auditPath() string {
+	return filepath.Join(s.dir, "automation_audit.json")
+}
