@@ -3,12 +3,9 @@ import AppKit
 import LazyToolCore
 
 class AppDelegate: NSObject, NSApplicationDelegate {
-    var onReady: (() -> Void)?
-
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .aqua)
-        onReady?()
         showMainWindowSoon()
     }
 
@@ -61,6 +58,7 @@ struct LazyToolApp: App {
                 .frame(minWidth: 900, minHeight: 600)
                 .ignoresSafeArea(.container, edges: .top)
                 .toolbar(.hidden, for: .windowToolbar)
+                .task { await appState.bootstrapIfNeeded() }
                 .background(MainWindowConfigurator())
         }
         .defaultSize(width: 1100, height: 700)
@@ -69,13 +67,6 @@ struct LazyToolApp: App {
             MenuBarPanel(appState: appState)
         }
         .menuBarExtraStyle(.window)
-    }
-
-    init() {
-        let state = _appState.wrappedValue
-        _appDelegate.wrappedValue.onReady = {
-            Task { await state.bootstrap() }
-        }
     }
 }
 

@@ -25,13 +25,13 @@ public struct ListSidebar<Content: View>: View {
         VStack(spacing: 0) {
             if !isCollapsed {
                 header
-                    .padding(.top, Theme.titlebarInsetHeight - 18)
+                    .padding(.top, Theme.titlebarInsetHeight - 14)
             } else {
                 Color.clear
                     .frame(height: Theme.titlebarInsetHeight)
             }
             content()
-                .padding(.horizontal, isCollapsed ? 8 : 10)
+                .padding(.horizontal, 8)
             Spacer(minLength: 0)
             collapseButton
         }
@@ -40,7 +40,7 @@ public struct ListSidebar<Content: View>: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(title)
                     .font(Theme.pageTitleFont())
@@ -60,7 +60,7 @@ public struct ListSidebar<Content: View>: View {
                     Spacer()
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 30)
+                .frame(height: 28)
                 .background(Theme.panelBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
@@ -69,9 +69,9 @@ public struct ListSidebar<Content: View>: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 
     private var collapseButton: some View {

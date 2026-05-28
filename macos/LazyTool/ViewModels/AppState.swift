@@ -90,6 +90,7 @@ public final class AppState {
     public var serverState: ServerState = .idle
     public var selectedSettingsCategory: SettingsCategory = .general
     public var notifications: [AppNotificationItem] = []
+    private var hasStartedBootstrap = false
 
     public var unreadNotificationCount: Int {
         notifications.filter { !$0.isRead }.count
@@ -135,6 +136,12 @@ public final class AppState {
         ruleVM = RuleViewModel(apiClient: apiClient)
         discussionVM = DiscussionViewModel(apiClient: apiClient)
         taskVM = TaskViewModel(apiClient: apiClient)
+    }
+
+    public func bootstrapIfNeeded() async {
+        guard !hasStartedBootstrap else { return }
+        hasStartedBootstrap = true
+        await bootstrap()
     }
 
     public func bootstrap() async {

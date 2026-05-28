@@ -24,8 +24,8 @@ public struct NavigationSidebar: View {
             Spacer()
         }
         .padding(.top, Theme.titlebarInsetHeight)
-        .padding(.bottom, 16)
-        .padding(.horizontal, 14)
+        .padding(.bottom, 14)
+        .padding(.horizontal, 12)
         .frame(width: Theme.navExpandedWidth)
         .background(Theme.sidebarBackground)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -38,11 +38,11 @@ public struct NavigationSidebar: View {
     private var appIdentity: some View {
         HStack {
             Text("LazyTool")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(Theme.textPrimary)
             Spacer(minLength: 0)
         }
-        .frame(height: 36)
+        .frame(height: 34)
         .padding(.horizontal, 2)
     }
 }
@@ -66,8 +66,8 @@ private struct NavItem: View {
                     Spacer(minLength: 0)
                 }
             }
-            .padding(.horizontal, isCollapsed ? 10 : 12)
-            .frame(height: 36)
+            .padding(.horizontal, isCollapsed ? 10 : 11)
+            .frame(height: 34)
             .background(isSelected ? Theme.selectedBackground : Color.clear)
             .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))

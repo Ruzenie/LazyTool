@@ -11,22 +11,22 @@ public struct MainWindowView: View {
 
     public var body: some View {
         ZStack {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 NavigationSidebar(appState: appState)
                 listColumn
                 detailColumn
                     .padding(.top, Theme.titlebarInsetHeight)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.leading, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
+            .padding(.leading, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 14)
             customTrafficLights
             chromeButton
             if isNotificationPanelVisible {
                 notificationPanel
-                    .padding(.top, 58)
-                    .padding(.trailing, 22)
+                    .padding(.top, 52)
+                    .padding(.trailing, 18)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -43,8 +43,8 @@ public struct MainWindowView: View {
             WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 30)
-        .padding(.leading, 34)
+        .padding(.top, 26)
+        .padding(.leading, 30)
     }
 
     private var chromeButton: some View {
@@ -74,20 +74,26 @@ public struct MainWindowView: View {
         .buttonStyle(.plain)
         .help("通知")
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.top, 26)
-        .padding(.trailing, 22)
+        .padding(.top, 22)
+        .padding(.trailing, 18)
     }
 
     private func closeWindow() {
-        NSApplication.shared.keyWindow?.performClose(nil)
+        activeWindow?.performClose(nil)
     }
 
     private func minimizeWindow() {
-        NSApplication.shared.keyWindow?.miniaturize(nil)
+        activeWindow?.miniaturize(nil)
     }
 
     private func zoomWindow() {
-        NSApplication.shared.keyWindow?.zoom(nil)
+        activeWindow?.zoom(nil)
+    }
+
+    private var activeWindow: NSWindow? {
+        NSApplication.shared.keyWindow
+            ?? NSApplication.shared.mainWindow
+            ?? NSApplication.shared.windows.first { $0.canBecomeMain }
     }
 
     private var notificationPanel: some View {
