@@ -19,6 +19,15 @@ func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
 	if actions[0].Type != "automation_request" {
 		t.Fatalf("bad type %s", actions[0].Type)
 	}
+	if actions[0].Payload["capability"] != "browser.open_url" {
+		t.Fatalf("bad capability payload %#v", actions[0].Payload)
+	}
+	if actions[0].Payload["url"] != "https://example.com" {
+		t.Fatalf("bad url payload %#v", actions[0].Payload)
+	}
+	if actions[0].Payload["target"] != "Google Chrome" {
+		t.Fatalf("bad target payload %#v", actions[0].Payload)
+	}
 }
 
 func TestHeuristicAgentResponseForOpenURL(t *testing.T) {
