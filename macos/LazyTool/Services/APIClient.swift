@@ -179,6 +179,12 @@ public struct AppAgentAction: Codable, Equatable, Identifiable {
         case payload
     }
 
+    public init(type: String, target: String? = nil, payload: [String: String] = [:]) {
+        self.type = type
+        self.target = target
+        self.payload = payload
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decode(String.self, forKey: .type)

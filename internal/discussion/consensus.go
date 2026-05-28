@@ -13,13 +13,13 @@ type ConsensusResult struct {
 	Divergence []string
 }
 
-func CheckConsensus(ctx context.Context, llm LLMClient, positions []RoundMessage, threshold float64) ConsensusResult {
+func CheckConsensus(ctx context.Context, llm LLMClient, positions []RoundMessage, threshold float64, judgeProvider string, judgeModel string) ConsensusResult {
 	if len(positions) < 2 {
 		return ConsensusResult{Score: 1.0, Reached: true}
 	}
 
 	prompt := buildConsensusPrompt(positions)
-	resp, err := llm.Chat(ctx, "claude", "claude-haiku-4-5-20251001", consensusSystemPrompt, prompt, 200)
+	resp, err := llm.Chat(ctx, judgeProvider, judgeModel, consensusSystemPrompt, prompt, 200)
 	if err != nil {
 		return ConsensusResult{Score: 0, Reached: false}
 	}

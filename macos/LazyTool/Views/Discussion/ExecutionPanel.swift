@@ -32,9 +32,7 @@ public struct ExecutionPanel: View {
                 .foregroundStyle(Theme.textPrimary)
                 .lineLimit(2)
             if let summary = discussion.summary {
-                Text(summary)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
+                MarkdownText(summary, color: Theme.textSecondary)
                     .padding(12)
                     .background(Theme.primarySoft.opacity(0.65))
                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))

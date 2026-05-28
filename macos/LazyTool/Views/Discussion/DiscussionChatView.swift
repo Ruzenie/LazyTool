@@ -29,9 +29,7 @@ public struct DiscussionChatView: View {
                                         StatusPill(role, color: Theme.textTertiary)
                                     }
                                 }
-                                Text(msg.content)
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Theme.textPrimary)
+                                MarkdownText(msg.content)
                                     .padding(12)
                                     .background(Theme.cardBackground)
                                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
@@ -58,18 +56,24 @@ public struct DiscussionChatView: View {
                     .font(Theme.pageTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
-                Text("\(discussion.participants.count) 位参与者 · 第 \(discussion.currentRound)/\(discussion.maxRounds) 轮")
+                Text("\(discussion.participants.count) 位参与者 · \(roundLabel)")
                     .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 4) {
-                Text("\(Int(discussion.consensusScore * 100))%")
+                Text(progressLabel)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(consensusColor)
-                ProgressView(value: discussion.consensusScore)
-                    .tint(consensusColor)
-                    .frame(width: 72)
+                if isPreparing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(width: 72, alignment: .trailing)
+                } else {
+                    ProgressView(value: normalizedConsensusScore)
+                        .tint(consensusColor)
+                        .frame(width: 72)
+                }
             }
         }
         .padding(.horizontal, 20)
@@ -82,7 +86,30 @@ public struct DiscussionChatView: View {
         }
     }
 
+    private var isPreparing: Bool {
+        discussion.status == .active && discussion.currentRound == 0 && discussion.messages.isEmpty
+    }
+
+    private var roundLabel: String {
+        if isPreparing {
+            return "准备讨论"
+        }
+        return "第 \(discussion.currentRound)/\(discussion.maxRounds) 轮"
+    }
+
+    private var progressLabel: String {
+        if isPreparing {
+            return "讨论中"
+        }
+        return "\(Int((normalizedConsensusScore * 100).rounded()))%"
+    }
+
+    private var normalizedConsensusScore: Double {
+        let score = discussion.consensusScore > 1 ? discussion.consensusScore / 100 : discussion.consensusScore
+        return min(1, max(0, score))
+    }
+
     private var consensusColor: Color {
-        discussion.consensusScore >= 0.8 ? Theme.success : Theme.primary
+        normalizedConsensusScore >= 0.8 ? Theme.success : Theme.primary
     }
 }

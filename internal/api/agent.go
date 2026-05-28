@@ -111,10 +111,16 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	knowledge := s.agentKnowledge()
+	if response, ok := s.localProcessControlResponse(req.Message); ok {
+		response.Knowledge = knowledge
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
 	response, ok := s.llmAgentResponse(r.Context(), req, knowledge)
 	if !ok {
 		response = heuristicAgentResponse(req.Message)
 	}
+	response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
 	response.Knowledge = knowledge
 	writeJSON(w, http.StatusOK, response)
 }
@@ -131,7 +137,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	system := `你是 LazyTool 的应用驱动 AI。你的任务是理解用户意图，并返回可以驱动整个应用的结构化动作。
 
 必须只返回 JSON，不要 Markdown，不要解释 JSON 外的内容。格式：
-{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|tasks|settings"},{"type":"open_settings","target":"general|api|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion"},{"type":"kill_process","payload":{"pid":"1234","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode|script","prompt":"要交给执行器的任务","workdir":""}},{"type":"refresh","target":"devices|tasks"}]}
+{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|tasks|settings"},{"type":"open_settings","target":"general|api|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode|script","prompt":"要交给执行器的任务","workdir":""}},{"type":"refresh","target":"devices|tasks"}]}
 
 约束：
 - 只能控制 LazyTool 内部页面和工作流。
@@ -140,8 +146,8 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 - 用户想自动化或创建规则时，用 navigate rules + start_rule。
 - 用户想看设备或状态时，用 navigate devices + refresh devices。
 - 用户想看任务历史时，用 navigate tasks + refresh tasks。
-- 用户想讨论方案时，用 navigate discussion + start_discussion。
-- 只有用户明确要求终止/杀死进程时，才可以返回 kill_process；必须使用已知 PID。
+- 用户想讨论方案，或明确说创建/新建/开始/发起讨论时，用 navigate discussion + start_discussion；start_discussion 必须在 payload.topic 填入从用户输入提炼出的讨论主题。
+- 只有用户明确要求终止/杀死进程时，才可以返回 confirm_kill_process；必须使用已知 PID，并等待用户点击确认。
 - 用户明确要求调用 Codex、Claude Code、OpenCode 或脚本执行时，用 run_executor；不要替用户编造执行结果。
 - 如果只是闲聊或问题不明确，可以不返回 actions。`
 
@@ -249,11 +255,100 @@ func normalizeAgentActions(actions []AgentAction) []AgentAction {
 			action.Payload = map[string]string{}
 		}
 		switch action.Type {
-		case "navigate", "open_settings", "start_rule", "start_discussion", "kill_process", "run_executor", "refresh":
+		case "navigate", "open_settings", "start_rule", "start_discussion", "confirm_kill_process", "kill_process", "run_executor", "refresh":
+			if action.Type == "kill_process" {
+				action.Type = "confirm_kill_process"
+			}
 			cleaned = append(cleaned, action)
 		}
 	}
 	return cleaned
+}
+
+func ensureAgentIntentActions(message string, actions []AgentAction) []AgentAction {
+	actions = normalizeAgentActions(actions)
+	lower := strings.ToLower(message)
+	wantsDiscussion := containsAny(lower, "讨论", "共识", "评审", "头脑风暴") ||
+		(containsAny(lower, "方案") && containsAny(lower, "创建", "新建", "开始", "发起", "讨论"))
+	wantsCreateDiscussion := wantsDiscussion && containsAny(lower, "创建", "新建", "开始", "发起", "建一个", "开一个", "讨论一下", "讨论下")
+	hasStartDiscussion := hasAction(actions, "start_discussion", "")
+	if wantsCreateDiscussion && !hasAction(actions, "navigate", "discussion") {
+		actions = append([]AgentAction{{Type: "navigate", Target: "discussion", Payload: map[string]string{}}}, actions...)
+	}
+	if wantsCreateDiscussion && !hasStartDiscussion {
+		actions = append(actions, AgentAction{Type: "start_discussion", Payload: map[string]string{}})
+		hasStartDiscussion = true
+	}
+	if !hasStartDiscussion {
+		return actions
+	}
+	for index := range actions {
+		if actions[index].Type != "start_discussion" {
+			continue
+		}
+		if actions[index].Payload == nil {
+			actions[index].Payload = map[string]string{}
+		}
+		if strings.TrimSpace(actions[index].Payload["topic"]) == "" {
+			actions[index].Payload["topic"] = inferDiscussionTopic(message)
+		}
+		if strings.TrimSpace(actions[index].Payload["max_rounds"]) == "" {
+			actions[index].Payload["max_rounds"] = inferDiscussionMaxRounds(message)
+		}
+	}
+	return normalizeAgentActions(actions)
+}
+
+func hasAction(actions []AgentAction, actionType string, target string) bool {
+	for _, action := range actions {
+		if action.Type != actionType {
+			continue
+		}
+		if target == "" || action.Target == target {
+			return true
+		}
+	}
+	return false
+}
+
+func inferDiscussionTopic(message string) string {
+	topic := strings.TrimSpace(message)
+	replacers := []string{
+		"帮我", "请", "麻烦", "创建一个讨论", "新建一个讨论", "发起一个讨论", "开始一个讨论",
+		"创建讨论", "新建讨论", "发起讨论", "开始讨论", "开一个讨论", "建一个讨论",
+		"讨论一下", "讨论下", "讨论",
+	}
+	for _, old := range replacers {
+		topic = strings.ReplaceAll(topic, old, "")
+	}
+	topic = strings.Trim(topic, " ：:，,。.!！?？\n\t")
+	if topic == "" {
+		return "新讨论"
+	}
+	if len([]rune(topic)) > 80 {
+		runes := []rune(topic)
+		return string(runes[:80])
+	}
+	return topic
+}
+
+func inferDiscussionMaxRounds(message string) string {
+	for _, field := range strings.FieldsFunc(message, func(r rune) bool {
+		return r < '0' || r > '9'
+	}) {
+		rounds, err := strconv.Atoi(field)
+		if err != nil {
+			continue
+		}
+		if rounds < 2 {
+			return "2"
+		}
+		if rounds > 8 {
+			return "8"
+		}
+		return strconv.Itoa(rounds)
+	}
+	return "3"
 }
 
 func (s *Server) agentKnowledge() []AgentKnowledgeItem {
@@ -314,6 +409,13 @@ func summarizeDevices(devices []core.Device) string {
 				agents = append(agents, fmt.Sprintf("%s(pid:%d)", process.Name, process.PID))
 			}
 		}
+		apps := []string{}
+		for _, app := range meta.Apps {
+			if len(apps) >= 24 {
+				break
+			}
+			apps = append(apps, fmt.Sprintf("%s(pid:%d)", app.Name, app.PID))
+		}
 		frontApp := ""
 		for _, app := range meta.Apps {
 			if app.IsFront {
@@ -325,7 +427,241 @@ func summarizeDevices(devices []core.Device) string {
 		if len(agents) > 0 {
 			agentText = "，AI进程:" + strings.Join(agents, "、")
 		}
-		parts = append(parts, fmt.Sprintf("%s(%s%s，应用:%d，进程:%d%s)", device.Name, device.Status, frontApp, len(meta.Apps), len(meta.Processes), agentText))
+		appText := ""
+		if len(apps) > 0 {
+			appText = "，可关闭应用:" + strings.Join(apps, "、")
+		}
+		parts = append(parts, fmt.Sprintf("%s[%s](%s%s，应用:%d，进程:%d%s%s)", device.Name, device.ID, device.Status, frontApp, len(meta.Apps), len(meta.Processes), appText, agentText))
+	}
+	return strings.Join(parts, "、")
+}
+
+type processControlCandidate struct {
+	DeviceID   string
+	DeviceName string
+	Name       string
+	BundleID   string
+	PID        int
+	Kind       string
+	Command    string
+	Args       string
+	Score      int
+}
+
+func (s *Server) localProcessControlResponse(message string) (AgentChatResponse, bool) {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if !containsAny(lower, "关闭", "关掉", "退出", "杀死", "终止", "结束进程", "强杀", "close", "quit", "kill") {
+		return AgentChatResponse{}, false
+	}
+
+	devices, err := s.store.ListDevices()
+	if err != nil || len(devices) == 0 {
+		return AgentChatResponse{}, false
+	}
+
+	force := "false"
+	if containsAny(lower, "强制", "强杀", "force", "kill -9") {
+		force = "true"
+	}
+
+	if pid := extractPID(lower); pid > 0 {
+		if candidate, ok := findCandidateByPID(devices, pid); ok {
+			return confirmKillResponse(candidate, force), true
+		}
+		return AgentChatResponse{
+			Message: fmt.Sprintf("当前设备列表中没有找到 PID %d。你可以先刷新设备监控后再试。", pid),
+			Actions: []AgentAction{
+				{Type: "navigate", Target: "devices", Payload: map[string]string{}},
+				{Type: "refresh", Target: "devices", Payload: map[string]string{}},
+			},
+		}, true
+	}
+
+	query := processControlQuery(message)
+	if query == "" {
+		return AgentChatResponse{}, false
+	}
+	candidates := findProcessControlCandidates(devices, query)
+	if len(candidates) == 0 {
+		return AgentChatResponse{
+			Message: fmt.Sprintf("当前设备列表中未找到名称包含“%s”的进程或应用。你可以提供进程名或 PID，我来帮你终止。", query),
+			Actions: []AgentAction{
+				{Type: "navigate", Target: "devices", Payload: map[string]string{}},
+				{Type: "refresh", Target: "devices", Payload: map[string]string{}},
+			},
+		}, true
+	}
+
+	deviceIDs := map[string]bool{}
+	for _, candidate := range candidates {
+		deviceIDs[candidate.DeviceID] = true
+	}
+	if len(deviceIDs) > 1 {
+		return AgentChatResponse{
+			Message: fmt.Sprintf("我在多个设备上都找到了“%s”。请指定设备名或直接给 PID：%s。", query, summarizeProcessCandidates(candidates, 6)),
+			Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+		}, true
+	}
+
+	topScore := candidates[0].Score
+	top := []processControlCandidate{}
+	for _, candidate := range candidates {
+		if candidate.Score == topScore {
+			top = append(top, candidate)
+		}
+	}
+	if len(top) > 1 {
+		return AgentChatResponse{
+			Message: fmt.Sprintf("我找到了多个匹配“%s”的进程，请指定要关闭哪一个：%s。", query, summarizeProcessCandidates(top, 6)),
+			Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+		}, true
+	}
+
+	return confirmKillResponse(candidates[0], force), true
+}
+
+func confirmKillResponse(candidate processControlCandidate, force string) AgentChatResponse {
+	return AgentChatResponse{
+		Message: fmt.Sprintf("找到 %s（PID %d，设备 %s）。确认要关闭吗？", candidate.Name, candidate.PID, candidate.DeviceName),
+		Actions: []AgentAction{
+			{
+				Type: "confirm_kill_process",
+				Payload: map[string]string{
+					"pid":       strconv.Itoa(candidate.PID),
+					"name":      candidate.Name,
+					"device_id": candidate.DeviceID,
+					"device":    candidate.DeviceName,
+					"force":     force,
+				},
+			},
+		},
+	}
+}
+
+func processControlQuery(message string) string {
+	replacements := []string{"关闭", "关掉", "退出", "杀死", "终止", "结束进程", "强制", "强杀", "close", "quit", "kill", "帮我", "请", "一下"}
+	query := strings.TrimSpace(message)
+	for _, item := range replacements {
+		query = strings.ReplaceAll(query, item, " ")
+		query = strings.ReplaceAll(query, strings.ToUpper(item), " ")
+	}
+	query = strings.Trim(query, " \t\r\n，。,.!?！？“”\"'")
+	return strings.Join(strings.Fields(query), " ")
+}
+
+func findCandidateByPID(devices []core.Device, pid int) (processControlCandidate, bool) {
+	for _, candidate := range allProcessControlCandidates(devices) {
+		if candidate.PID == pid {
+			return candidate, true
+		}
+	}
+	return processControlCandidate{}, false
+}
+
+func findProcessControlCandidates(devices []core.Device, query string) []processControlCandidate {
+	query = strings.ToLower(strings.TrimSpace(query))
+	candidates := []processControlCandidate{}
+	for _, candidate := range allProcessControlCandidates(devices) {
+		score := processCandidateScore(candidate, query)
+		if score == 0 {
+			continue
+		}
+		candidate.Score = score
+		candidates = append(candidates, candidate)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].Score != candidates[j].Score {
+			return candidates[i].Score > candidates[j].Score
+		}
+		if candidates[i].Kind != candidates[j].Kind {
+			return candidates[i].Kind == "app"
+		}
+		return candidates[i].Name < candidates[j].Name
+	})
+	return candidates
+}
+
+func allProcessControlCandidates(devices []core.Device) []processControlCandidate {
+	candidates := []processControlCandidate{}
+	for _, device := range devices {
+		var meta struct {
+			Apps []struct {
+				BundleID string
+				Name     string
+				PID      int
+			}
+			Processes []struct {
+				Name    string
+				Command string
+				Args    string
+				PID     int
+				Kind    string
+			}
+		}
+		_ = json.Unmarshal([]byte(device.Meta), &meta)
+		for _, app := range meta.Apps {
+			if app.PID <= 1 || strings.TrimSpace(app.Name) == "" {
+				continue
+			}
+			candidates = append(candidates, processControlCandidate{
+				DeviceID:   device.ID,
+				DeviceName: device.Name,
+				Name:       app.Name,
+				BundleID:   app.BundleID,
+				PID:        app.PID,
+				Kind:       "app",
+			})
+		}
+		for _, process := range meta.Processes {
+			if process.PID <= 1 || strings.TrimSpace(process.Name) == "" {
+				continue
+			}
+			candidates = append(candidates, processControlCandidate{
+				DeviceID:   device.ID,
+				DeviceName: device.Name,
+				Name:       process.Name,
+				PID:        process.PID,
+				Kind:       process.Kind,
+				Command:    process.Command,
+				Args:       process.Args,
+			})
+		}
+	}
+	return candidates
+}
+
+func processCandidateScore(candidate processControlCandidate, query string) int {
+	name := strings.ToLower(candidate.Name)
+	bundleID := strings.ToLower(candidate.BundleID)
+	command := strings.ToLower(candidate.Command)
+	args := strings.ToLower(candidate.Args)
+	switch {
+	case name == query:
+		return 100
+	case strings.Contains(name, query):
+		return 90
+	case strings.Contains(query, name) && name != "":
+		return 80
+	case bundleID == query:
+		return 78
+	case strings.Contains(bundleID, query):
+		return 72
+	case strings.Contains(command, query):
+		return 55
+	case strings.Contains(args, query):
+		return 45
+	default:
+		return 0
+	}
+}
+
+func summarizeProcessCandidates(candidates []processControlCandidate, limit int) string {
+	parts := []string{}
+	for index, candidate := range candidates {
+		if index >= limit {
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s(pid:%d, %s)", candidate.Name, candidate.PID, candidate.DeviceName))
 	}
 	return strings.Join(parts, "、")
 }
@@ -365,7 +701,7 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 			if containsAny(lower, "强制", "强杀", "force", "kill -9") {
 				force = "true"
 			}
-			actions = append(actions, AgentAction{Type: "kill_process", Payload: map[string]string{"pid": strconv.Itoa(pid), "force": force}})
+			actions = append(actions, AgentAction{Type: "confirm_kill_process", Payload: map[string]string{"pid": strconv.Itoa(pid), "force": force}})
 		} else {
 			addNavigate("devices")
 		}
@@ -393,12 +729,15 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 	case containsAny(lower, "任务", "历史", "执行记录"):
 		addNavigate("tasks")
 		actions = append(actions, AgentAction{Type: "refresh", Target: "tasks", Payload: map[string]string{}})
+	case containsAny(lower, "讨论", "方案", "共识"):
+		addNavigate("discussion")
+		actions = append(actions, AgentAction{Type: "start_discussion", Payload: map[string]string{
+			"topic":      inferDiscussionTopic(message),
+			"max_rounds": inferDiscussionMaxRounds(message),
+		}})
 	case containsAny(lower, "规则", "自动化", "懒人", "帮我做", "创建"):
 		addNavigate("rules")
 		actions = append(actions, AgentAction{Type: "start_rule", Payload: map[string]string{}})
-	case containsAny(lower, "讨论", "方案", "共识"):
-		addNavigate("discussion")
-		actions = append(actions, AgentAction{Type: "start_discussion", Payload: map[string]string{}})
 	default:
 		addNavigate("home")
 	}

@@ -5,12 +5,14 @@ public struct ListSidebar<Content: View>: View {
     public let count: Int
     public let isSearchVisible: Bool
     @Binding public var isCollapsed: Bool
+    @Binding public var searchText: String
     @ViewBuilder public let content: () -> Content
 
     public init(
         title: String,
         count: Int,
         isCollapsed: Binding<Bool>,
+        searchText: Binding<String>,
         isSearchVisible: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -18,6 +20,7 @@ public struct ListSidebar<Content: View>: View {
         self.count = count
         self.isSearchVisible = isSearchVisible
         self._isCollapsed = isCollapsed
+        self._searchText = searchText
         self.content = content
     }
 
@@ -54,9 +57,21 @@ public struct ListSidebar<Content: View>: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
-                    Text("搜索")
+                    TextField("搜索", text: $searchText)
+                        .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.textTertiary)
+                        .foregroundStyle(Theme.textPrimary)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空搜索")
+                    }
                     Spacer()
                 }
                 .padding(.horizontal, 10)

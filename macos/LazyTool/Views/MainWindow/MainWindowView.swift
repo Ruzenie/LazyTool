@@ -4,6 +4,7 @@ import AppKit
 public struct MainWindowView: View {
     @Bindable public var appState: AppState
     @State private var isNotificationPanelVisible = false
+    @State private var listSearchText = ""
 
     public init(appState: AppState) {
         self.appState = appState
@@ -159,6 +160,7 @@ public struct MainWindowView: View {
             title: currentListTitle,
             count: currentListCount,
             isCollapsed: $appState.isListCollapsed,
+            searchText: $listSearchText,
             isSearchVisible: appState.currentPage != .settings
         ) {
             switch appState.currentPage {
@@ -167,12 +169,15 @@ public struct MainWindowView: View {
                     agentSessionCreateButton
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            ForEach(appState.agentVM.sessions) { session in
+                            ForEach(filteredAgentSessions) { session in
                                 AgentSessionListItem(
                                     session: session,
                                     isSelected: appState.agentVM.selectedSessionID == session.id,
                                     isCollapsed: appState.isListCollapsed,
-                                    canDelete: appState.agentVM.sessions.count > 1,
+                                    canDelete: true,
+                                    onRename: { title in
+                                        appState.agentVM.renameSession(session.id, title: title)
+                                    },
                                     onDelete: {
                                         appState.agentVM.deleteSession(session.id)
                                     }
@@ -189,7 +194,7 @@ public struct MainWindowView: View {
             case .devices:
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(appState.deviceVM.devices) { device in
+                        ForEach(filteredDevices) { device in
                             DeviceListItem(
                                 device: device,
                                 isSelected: appState.deviceVM.selectedDeviceID == device.id,
@@ -206,7 +211,7 @@ public struct MainWindowView: View {
             case .rules:
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(appState.ruleVM.rules) { rule in
+                        ForEach(filteredRules) { rule in
                             RuleListItem(
                                 rule: rule,
                                 isSelected: appState.ruleVM.selectedRuleID == rule.id,
@@ -226,7 +231,7 @@ public struct MainWindowView: View {
                     discussionCreateButton
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            ForEach(appState.discussionVM.discussions) { discussion in
+                            ForEach(filteredDiscussions) { discussion in
                                 DiscussionListItem(
                                     discussion: discussion,
                                     isSelected: appState.discussionVM.selectedDiscussionID == discussion.id,
@@ -245,7 +250,7 @@ public struct MainWindowView: View {
             case .tasks:
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(appState.taskVM.filteredTasks) { task in
+                        ForEach(filteredTasks) { task in
                             TaskListItem(
                                 task: task,
                                 isSelected: appState.taskVM.selectedTaskID == task.id,
@@ -262,7 +267,7 @@ public struct MainWindowView: View {
             case .settings:
                 ScrollView {
                     LazyVStack(spacing: 8) {
-                        ForEach(SettingsCategory.allCases) { category in
+                        ForEach(filteredSettingsCategories) { category in
                             SettingsCategoryListItem(
                                 category: category,
                                 isSelected: appState.selectedSettingsCategory == category,
@@ -277,6 +282,9 @@ public struct MainWindowView: View {
                     .padding(.vertical, 10)
                 }
             }
+        }
+        .onChange(of: appState.currentPage) { _, _ in
+            listSearchText = ""
         }
     }
 
@@ -322,17 +330,71 @@ public struct MainWindowView: View {
     private var currentListCount: Int {
         switch appState.currentPage {
         case .home:
-            appState.agentVM.sessions.count
+            filteredAgentSessions.count
         case .devices:
-            appState.deviceVM.devices.count
+            filteredDevices.count
         case .rules:
-            appState.ruleVM.rules.count
+            filteredRules.count
         case .discussion:
-            appState.discussionVM.discussions.count
+            filteredDiscussions.count
         case .tasks:
-            appState.taskVM.filteredTasks.count
+            filteredTasks.count
         case .settings:
-            SettingsCategory.allCases.count
+            filteredSettingsCategories.count
+        }
+    }
+
+    private var filteredAgentSessions: [AppAgentSession] {
+        appState.agentVM.sessions.filter { session in
+            matches([session.title] + session.messages.map(\.content))
+        }
+    }
+
+    private var filteredDevices: [Device] {
+        appState.deviceVM.devices.filter { device in
+            let appValues = device.apps.flatMap { [$0.name, $0.bundleID, "\($0.pid)"] }
+            let processValues = device.processes.flatMap { [$0.name, $0.command, $0.args, "\($0.pid)"] }
+            return matches([device.name, device.platform] + appValues + processValues)
+        }
+    }
+
+    private var filteredRules: [Rule] {
+        appState.ruleVM.rules.filter { rule in
+            matches([rule.name, rule.triggerSummary, rule.actionSummary])
+        }
+    }
+
+    private var filteredDiscussions: [Discussion] {
+        appState.discussionVM.discussions.filter { discussion in
+            let participantValues = discussion.participants.flatMap { [$0.name, $0.role, $0.model ?? "", $0.provider ?? ""] }
+            let messageValues = discussion.messages.map(\.content)
+            return matches([discussion.topic, discussion.summary ?? ""] + participantValues + messageValues)
+        }
+    }
+
+    private var filteredTasks: [TaskRecord] {
+        appState.taskVM.filteredTasks.filter { task in
+            matches([
+                task.name,
+                task.status.rawValue,
+                task.source.rawValue,
+                task.deviceID ?? "",
+                task.output ?? ""
+            ])
+        }
+    }
+
+    private var filteredSettingsCategories: [SettingsCategory] {
+        SettingsCategory.allCases.filter { category in
+            matches([category.rawValue, category.summary])
+        }
+    }
+
+    private func matches(_ values: [String]) -> Bool {
+        let query = listSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        return values.contains { value in
+            value.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -493,7 +555,10 @@ private struct AgentSessionListItem: View {
     let isSelected: Bool
     let isCollapsed: Bool
     let canDelete: Bool
+    let onRename: (String) -> Void
     let onDelete: () -> Void
+    @State private var isRenaming = false
+    @State private var draftTitle = ""
 
     var body: some View {
         if isCollapsed {
@@ -518,16 +583,50 @@ private struct AgentSessionListItem: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(session.title)
-                        .font(Theme.rowTitleFont())
-                        .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
-                        .lineLimit(1)
+                    if isRenaming {
+                        TextField("会话名称", text: $draftTitle)
+                            .textFieldStyle(.plain)
+                            .font(Theme.rowTitleFont())
+                            .foregroundStyle(Theme.textPrimary)
+                            .onSubmit(commitRename)
+                    } else {
+                        Text(session.title)
+                            .font(Theme.rowTitleFont())
+                            .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                            .lineLimit(1)
+                    }
                     Text(session.messages.isEmpty ? "空会话" : "\(session.messages.count) 条消息")
                         .font(Theme.metadataFont())
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                if !isRenaming {
+                    Button {
+                        draftTitle = session.title
+                        isRenaming = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.hoverBackground.opacity(0.8))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("重命名")
+                } else {
+                    Button(action: commitRename) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.primary)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.primarySoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("保存名称")
+                }
                 if canDelete {
                     Button(action: onDelete) {
                         Image(systemName: "trash")
@@ -550,6 +649,11 @@ private struct AgentSessionListItem: View {
                     .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
             }
         }
+    }
+
+    private func commitRename() {
+        onRename(draftTitle)
+        isRenaming = false
     }
 }
 

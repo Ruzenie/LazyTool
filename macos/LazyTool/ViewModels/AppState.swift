@@ -129,8 +129,17 @@ public final class AppState {
             binaryPath = "/Users/ruzenie/code/偷懒工具/macos/LazyTool/Resources/lazy-tool-server"
         }
 
-        let configPath = resourceDir + "/configs/server.yaml"
-        let rulesPath = resourceDir + "/configs/rules.yaml"
+        let bundledConfigPath = resourceDir + "/configs/server.yaml"
+        let bundledRulesPath = resourceDir + "/configs/rules.yaml"
+        let userConfigDir = Self.userConfigDirectory()
+        let configPath = userConfigDir.appendingPathComponent("server.yaml").path
+        let rulesPath = userConfigDir.appendingPathComponent("rules.yaml").path
+        Self.prepareUserConfig(
+            bundledConfigPath: bundledConfigPath,
+            bundledRulesPath: bundledRulesPath,
+            configPath: configPath,
+            rulesPath: rulesPath
+        )
 
         var args: [String] = []
         if FileManager.default.fileExists(atPath: configPath) {
@@ -255,8 +264,17 @@ public final class AppState {
                 executed.append("进入规则创建")
             case "start_discussion":
                 currentPage = .discussion
-                discussionVM.startNewDiscussion()
-                executed.append("进入新建讨论")
+                let topic = action.payload["topic"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if topic.isEmpty {
+                    discussionVM.startNewDiscussion()
+                    executed.append("进入新建讨论")
+                } else {
+                    let maxRounds = Self.agentActionInt(action.payload["max_rounds"], defaultValue: 3, min: 2, max: 8)
+                    Task {
+                        await discussionVM.createDefaultDiscussion(topic: topic, maxRounds: maxRounds)
+                    }
+                    executed.append("创建讨论")
+                }
             case "kill_process":
                 if let pidText = action.payload["pid"], let pid = Int(pidText) {
                     let force = action.payload["force"] == "true"
@@ -366,6 +384,13 @@ public final class AppState {
         }
     }
 
+    private static func agentActionInt(_ value: String?, defaultValue: Int, min: Int, max: Int) -> Int {
+        guard let value, let parsed = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return defaultValue
+        }
+        return Swift.max(min, Swift.min(max, parsed))
+    }
+
     public func shutdown() {
         wsClient.disconnect()
         serverManager.stop()
@@ -373,5 +398,30 @@ public final class AppState {
 
     deinit {
         shutdown()
+    }
+
+    private static func userConfigDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool/configs", isDirectory: true)
+    }
+
+    private static func prepareUserConfig(
+        bundledConfigPath: String,
+        bundledRulesPath: String,
+        configPath: String,
+        rulesPath: String
+    ) {
+        let fileManager = FileManager.default
+        let configURL = URL(fileURLWithPath: configPath)
+        try? fileManager.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !fileManager.fileExists(atPath: configPath),
+           fileManager.fileExists(atPath: bundledConfigPath) {
+            try? fileManager.copyItem(atPath: bundledConfigPath, toPath: configPath)
+        }
+        if !fileManager.fileExists(atPath: rulesPath),
+           fileManager.fileExists(atPath: bundledRulesPath) {
+            try? fileManager.copyItem(atPath: bundledRulesPath, toPath: rulesPath)
+        }
     }
 }

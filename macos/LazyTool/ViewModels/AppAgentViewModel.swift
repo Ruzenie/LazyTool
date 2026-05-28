@@ -49,10 +49,17 @@ public struct AppAgentSession: Identifiable, Equatable, Codable {
     }
 }
 
+public enum AppAgentActionDecision: String, Codable {
+    case pending
+    case confirmed
+    case cancelled
+}
+
 @Observable
 public final class AppAgentViewModel {
     public var sessions: [AppAgentSession] = []
     public var selectedSessionID: String?
+    public var actionDecisions: [String: AppAgentActionDecision] = [:]
     public var isSending = false
     public var isLoadingConfig = false
     public var errorMessage: String?
@@ -65,13 +72,8 @@ public final class AppAgentViewModel {
     public init(apiClient: APIClient) {
         self.apiClient = apiClient
         self.sessions = Self.loadPersistedSessions()
-        if sessions.isEmpty {
-            let session = AppAgentSession()
-            self.sessions = [session]
-            self.selectedSessionID = session.id
-        } else {
-            self.selectedSessionID = sessions.first?.id
-        }
+        self.actionDecisions = Self.loadPersistedActionDecisions()
+        self.selectedSessionID = nil
     }
 
     public var selectedSession: AppAgentSession? {
@@ -84,11 +86,8 @@ public final class AppAgentViewModel {
     }
 
     public func startNewSession() {
-        let session = AppAgentSession()
-        sessions.insert(session, at: 0)
-        selectedSessionID = session.id
+        selectedSessionID = nil
         errorMessage = nil
-        persistSessions()
     }
 
     public func selectSession(_ id: String) {
@@ -99,15 +98,35 @@ public final class AppAgentViewModel {
 
     public func deleteSession(_ id: String) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let messageIDs = Set(sessions[index].messages.map { $0.id.uuidString })
         sessions.remove(at: index)
-        if sessions.isEmpty {
-            startNewSession()
-            return
+        actionDecisions = actionDecisions.filter { key, _ in
+            guard let messageID = key.split(separator: "|").first else { return true }
+            return !messageIDs.contains(String(messageID))
         }
         if selectedSessionID == id {
-            selectedSessionID = sessions[min(index, sessions.count - 1)].id
+            selectedSessionID = nil
         }
         persistSessions()
+        persistActionDecisions()
+    }
+
+    public func renameSession(_ id: String, title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[index].title = trimmed
+        sessions[index].updatedAt = Date()
+        persistSessions()
+    }
+
+    public func actionDecision(messageID: UUID, action: AppAgentAction) -> AppAgentActionDecision {
+        actionDecisions[actionDecisionKey(messageID: messageID, action: action)] ?? .pending
+    }
+
+    public func setActionDecision(_ decision: AppAgentActionDecision, messageID: UUID, action: AppAgentAction) {
+        actionDecisions[actionDecisionKey(messageID: messageID, action: action)] = decision
+        persistActionDecisions()
     }
 
     @MainActor
@@ -186,13 +205,9 @@ public final class AppAgentViewModel {
            let index = sessions.firstIndex(where: { $0.id == selectedSessionID }) {
             return index
         }
-        if sessions.isEmpty {
-            let session = AppAgentSession()
-            sessions.insert(session, at: 0)
-            selectedSessionID = session.id
-            return 0
-        }
-        selectedSessionID = sessions[0].id
+        let session = AppAgentSession()
+        sessions.insert(session, at: 0)
+        selectedSessionID = session.id
         return 0
     }
 
@@ -205,8 +220,7 @@ public final class AppAgentViewModel {
 
     private func updateSessionTitleIfNeeded(at index: Int, prompt: String) {
         guard sessions.indices.contains(index), sessions[index].title == "新会话" else { return }
-        let compact = prompt.replacingOccurrences(of: "\n", with: " ")
-        sessions[index].title = String(compact.prefix(24))
+        sessions[index].title = Self.sessionTitle(from: prompt)
         persistSessions()
     }
 
@@ -242,10 +256,44 @@ public final class AppAgentViewModel {
         try? data.write(to: Self.sessionsURL, options: .atomic)
     }
 
+    private static func loadPersistedActionDecisions() -> [String: AppAgentActionDecision] {
+        guard let data = try? Data(contentsOf: actionDecisionsURL) else { return [:] }
+        return (try? JSONDecoder().decode([String: AppAgentActionDecision].self, from: data)) ?? [:]
+    }
+
+    private func persistActionDecisions() {
+        guard let data = try? JSONEncoder().encode(actionDecisions) else { return }
+        let directory = Self.actionDecisionsURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: Self.actionDecisionsURL, options: .atomic)
+    }
+
     private static var sessionsURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("LazyTool", isDirectory: true)
             .appendingPathComponent("agent_sessions.json")
+    }
+
+    private static var actionDecisionsURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool", isDirectory: true)
+            .appendingPathComponent("agent_action_decisions.json")
+    }
+
+    private func actionDecisionKey(messageID: UUID, action: AppAgentAction) -> String {
+        "\(messageID.uuidString)|\(action.id)"
+    }
+
+    private static func sessionTitle(from prompt: String) -> String {
+        let compact = prompt
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !compact.isEmpty else { return "新会话" }
+        if compact.count > 18 {
+            return String(compact.prefix(18)) + "..."
+        }
+        return compact
     }
 }

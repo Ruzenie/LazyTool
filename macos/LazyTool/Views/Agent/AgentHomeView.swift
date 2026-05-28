@@ -67,8 +67,21 @@ public struct AgentHomeView: View {
                         emptyState
                     }
                     ForEach(appState.agentVM.messages) { message in
-                        AgentMessageBubble(message: message)
+                        AgentMessageBubble(
+                            message: message,
+                            decision: { action in
+                                appState.agentVM.actionDecision(messageID: message.id, action: action)
+                            },
+                            onConfirmKill: confirmKillProcess,
+                            onCancelAction: { action in
+                                appState.agentVM.setActionDecision(.cancelled, messageID: message.id, action: action)
+                            }
+                        )
                             .id(message.id)
+                    }
+                    if isAwaitingAssistantResponse {
+                        AgentThinkingBubble()
+                            .id(AgentThinkingBubble.viewID)
                     }
                 }
                 .frame(maxWidth: 820)
@@ -79,11 +92,10 @@ public struct AgentHomeView: View {
             }
             .scrollIndicators(.hidden)
             .onChange(of: appState.agentVM.messages.count) { _, _ in
-                if let lastID = appState.agentVM.messages.last?.id {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        proxy.scrollTo(lastID, anchor: .bottom)
-                    }
-                }
+                scrollToLatest(proxy)
+            }
+            .onChange(of: appState.agentVM.isSending) { _, _ in
+                scrollToLatest(proxy)
             }
         }
     }
@@ -145,6 +157,10 @@ public struct AgentHomeView: View {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !appState.agentVM.isSending
     }
 
+    private var isAwaitingAssistantResponse: Bool {
+        appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user
+    }
+
     private var providerStatus: String {
         if let provider = appState.agentVM.lastProvider {
             return "由 \(provider) 驱动"
@@ -155,20 +171,108 @@ public struct AgentHomeView: View {
         return "应用知识与本地动作"
     }
 
+    private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            if isAwaitingAssistantResponse {
+                proxy.scrollTo(AgentThinkingBubble.viewID, anchor: .bottom)
+            } else if let lastID = appState.agentVM.messages.last?.id {
+                proxy.scrollTo(lastID, anchor: .bottom)
+            }
+        }
+    }
+
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
         draft = ""
         Task {
             if let response = await appState.agentVM.send(text) {
-                appState.applyAgentActions(response.actions)
+                appState.applyAgentActions(response.actions.filter { !$0.needsUserConfirmation })
             }
         }
+    }
+
+    private func confirmKillProcess(messageID: UUID, action: AppAgentAction) {
+        appState.agentVM.setActionDecision(.confirmed, messageID: messageID, action: action)
+        let killAction = AppAgentAction(
+            type: "kill_process",
+            payload: action.payload
+        )
+        appState.applyAgentActions([killAction])
+    }
+}
+
+private struct AgentThinkingBubble: View {
+    static let viewID = "agent-thinking-indicator"
+
+    @State private var isBreathing = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 26, height: 26)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            HStack(spacing: 9) {
+                ThinkingDots()
+                Text("思考中")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Theme.primary.opacity(isBreathing ? 0.22 : 0.08), lineWidth: Theme.hairline)
+            }
+            .shadow(
+                color: Theme.primary.opacity(isBreathing ? 0.08 : 0.02),
+                radius: isBreathing ? 16 : 8,
+                x: 0,
+                y: 8
+            )
+            .onAppear {
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                    isBreathing = true
+                }
+            }
+
+            Spacer(minLength: 80)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+}
+
+private struct ThinkingDots: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.16)) { timeline in
+            let activeIndex = Int(timeline.date.timeIntervalSinceReferenceDate * 4) % 3
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { index in
+                    Circle()
+                        .fill(Theme.primary.opacity(index == activeIndex ? 1 : 0.32))
+                        .frame(width: 5, height: 5)
+                        .offset(y: index == activeIndex ? -2 : 1)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: activeIndex)
+                }
+            }
+            .frame(width: 28, height: 12)
+        }
+        .frame(width: 28, height: 12)
     }
 }
 
 private struct AgentMessageBubble: View {
     let message: AppAgentMessage
+    let decision: (AppAgentAction) -> AppAgentActionDecision
+    let onConfirmKill: (UUID, AppAgentAction) -> Void
+    let onCancelAction: (AppAgentAction) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -191,7 +295,13 @@ private struct AgentMessageBubble: View {
                 if !message.actions.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(message.actions) { action in
-                            AgentActionChip(action: action)
+                            AgentActionChip(
+                                messageID: message.id,
+                                action: action,
+                                decision: decision(action),
+                                onConfirmKill: onConfirmKill,
+                                onCancelAction: onCancelAction
+                            )
                         }
                     }
                 }
@@ -214,20 +324,71 @@ private struct AgentMessageBubble: View {
 }
 
 private struct AgentActionChip: View {
+    let messageID: UUID
     let action: AppAgentAction
+    let decision: AppAgentActionDecision
+    let onConfirmKill: (UUID, AppAgentAction) -> Void
+    let onCancelAction: (AppAgentAction) -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .semibold))
-            Text(label)
+        if action.needsUserConfirmation {
+            confirmationControl
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Theme.primary)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(Theme.primarySoft.opacity(0.78))
+            .clipShape(Capsule())
+        }
+    }
+
+    private var confirmationControl: some View {
+        HStack(spacing: 6) {
+            Image(systemName: decision.icon)
+                .font(.system(size: 10, weight: .semibold))
+            Text(decision == .pending ? confirmLabel : decision.label)
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
+
+            if decision == .pending {
+                Button {
+                    onConfirmKill(messageID, action)
+                } label: {
+                    Text("确定")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Theme.danger)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    onCancelAction(action)
+                } label: {
+                    Text("取消")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Theme.hoverBackground)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .foregroundStyle(Theme.primary)
+        .foregroundStyle(decision.color)
         .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(Theme.primarySoft.opacity(0.78))
+        .frame(height: 30)
+        .background(decision.color.opacity(0.08))
         .clipShape(Capsule())
     }
 
@@ -237,6 +398,7 @@ private struct AgentActionChip: View {
         case "open_settings": return "gearshape"
         case "start_rule": return "bolt"
         case "start_discussion": return "plus.bubble"
+        case "confirm_kill_process": return "xmark.octagon"
         case "kill_process": return "xmark.octagon"
         case "run_executor": return "terminal"
         case "refresh": return "arrow.clockwise"
@@ -250,10 +412,49 @@ private struct AgentActionChip: View {
         case "open_settings": return "设置 \(action.target ?? "")"
         case "start_rule": return "创建规则"
         case "start_discussion": return "新建讨论"
+        case "confirm_kill_process": return confirmLabel
         case "kill_process": return "终止 PID \(action.payload["pid"] ?? "")"
         case "run_executor": return "派发 \(action.payload["executor"] ?? "")"
         case "refresh": return "刷新 \(action.target ?? "")"
         default: return action.type
         }
+    }
+
+    private var confirmLabel: String {
+        let name = action.payload["name"] ?? "进程"
+        let pid = action.payload["pid"] ?? ""
+        return "关闭 \(name)" + (pid.isEmpty ? "" : " PID \(pid)")
+    }
+}
+
+private extension AppAgentActionDecision {
+    var label: String {
+        switch self {
+        case .pending: return ""
+        case .confirmed: return "已关闭"
+        case .cancelled: return "已取消"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .pending: return "xmark.octagon"
+        case .confirmed: return "checkmark.circle.fill"
+        case .cancelled: return "minus.circle"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .pending: return Theme.danger
+        case .confirmed: return Theme.success
+        case .cancelled: return Theme.textTertiary
+        }
+    }
+}
+
+private extension AppAgentAction {
+    var needsUserConfirmation: Bool {
+        type == "confirm_kill_process" || type == "kill_process"
     }
 }

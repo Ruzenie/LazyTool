@@ -45,7 +45,7 @@ func (r *Room) Run(ctx context.Context, topic string) (RoomResult, error) {
 		r.history = append(r.history, messages...)
 
 		lastPositions := r.getLastPositions(round)
-		consensus := CheckConsensus(ctx, r.llm, lastPositions, r.config.ConsensusThresh)
+		consensus := r.checkConsensus(ctx, lastPositions)
 
 		if consensus.Reached {
 			return RoomResult{
@@ -59,7 +59,7 @@ func (r *Room) Run(ctx context.Context, topic string) (RoomResult, error) {
 	}
 
 	lastPositions := r.getLastPositions(r.config.MaxRounds)
-	consensus := CheckConsensus(ctx, r.llm, lastPositions, r.config.ConsensusThresh)
+	consensus := r.checkConsensus(ctx, lastPositions)
 
 	return RoomResult{
 		ConsensusReached: false,
@@ -69,6 +69,20 @@ func (r *Room) Run(ctx context.Context, topic string) (RoomResult, error) {
 		History:          r.history,
 		Divergences:      consensus.Divergence,
 	}, nil
+}
+
+func (r *Room) checkConsensus(ctx context.Context, positions []RoundMessage) ConsensusResult {
+	provider, model := r.consensusJudge()
+	return CheckConsensus(ctx, r.llm, positions, r.config.ConsensusThresh, provider, model)
+}
+
+func (r *Room) consensusJudge() (string, string) {
+	for _, participant := range r.participants {
+		if strings.TrimSpace(participant.Provider) != "" {
+			return participant.Provider, participant.Model
+		}
+	}
+	return "", ""
 }
 
 func (r *Room) runRound(ctx context.Context, round int, topic string) []RoundMessage {
