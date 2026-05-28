@@ -263,6 +263,114 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let provider: String?
 }
 
+public extension JSONDecoder {
+    static var lazyTool: JSONDecoder {
+        let decoder = JSONDecoder()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let str = try container.decode(String.self)
+            if let date = formatter.date(from: str) { return date }
+            let basic = ISO8601DateFormatter()
+            basic.formatOptions = [.withInternetDateTime]
+            if let date = basic.date(from: str) { return date }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date: \(str)")
+        }
+        return decoder
+    }
+}
+
+public struct AutomationPreview: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let action: String
+    public let target: String?
+    public let deviceID: String
+    public let risk: String
+    public let permissions: [String]
+    public let summary: String
+    public let parameters: [String: String]
+    public let requiresConfirmation: Bool
+    public let allowWhitelist: Bool
+    public let whitelisted: Bool
+    public let createdAt: Date
+    public let expiresAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, target, risk, permissions, summary, parameters, whitelisted
+        case deviceID = "device_id"
+        case requiresConfirmation = "requires_confirmation"
+        case allowWhitelist = "allow_whitelist"
+        case createdAt = "created_at"
+        case expiresAt = "expires_at"
+    }
+}
+
+public struct AutomationReceipt: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let previewID: String
+    public let status: String
+    public let action: String
+    public let target: String?
+    public let deviceID: String
+    public let summary: String
+    public let durationMS: Int
+    public let risk: String
+    public let error: String?
+    public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, status, action, target, summary, risk, error
+        case previewID = "preview_id"
+        case deviceID = "device_id"
+        case durationMS = "duration_ms"
+        case createdAt = "created_at"
+    }
+}
+
+public struct AutomationPermissionStatus: Decodable, Equatable, Identifiable {
+    public let name: String
+    public let granted: Bool
+    public let reason: String?
+    public var id: String { name }
+}
+
+public struct AutomationAuditEntry: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let previewID: String
+    public let action: String
+    public let target: String?
+    public let deviceID: String
+    public let risk: String
+    public let status: String
+    public let summary: String
+    public let error: String?
+    public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, action, target, risk, status, summary, error
+        case previewID = "preview_id"
+        case deviceID = "device_id"
+        case createdAt = "created_at"
+    }
+}
+
+private struct AutomationPreviewResponse: Decodable {
+    let preview: AutomationPreview
+}
+
+private struct AutomationReceiptResponse: Decodable {
+    let receipt: AutomationReceipt
+}
+
+private struct AutomationPermissionsResponse: Decodable {
+    let permissions: [AutomationPermissionStatus]
+}
+
+private struct AutomationAuditResponse: Decodable {
+    let audit: [AutomationAuditEntry]
+}
+
 @Observable
 public final class APIClient {
     public let baseURL: String
@@ -272,18 +380,7 @@ public final class APIClient {
     public init(baseURL: String = "http://localhost:8080") {
         self.baseURL = baseURL
         self.session = URLSession.shared
-        self.decoder = JSONDecoder()
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        self.decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let str = try container.decode(String.self)
-            if let date = formatter.date(from: str) { return date }
-            let basic = ISO8601DateFormatter()
-            basic.formatOptions = [.withInternetDateTime]
-            if let date = basic.date(from: str) { return date }
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid date: \(str)")
-        }
+        self.decoder = .lazyTool
     }
 
     public func fetchDevices() async throws -> [Device] {
@@ -361,6 +458,39 @@ public final class APIClient {
             "history": history.map(\.body)
         ]
         return try await post("/api/agent/chat", body: body)
+    }
+
+    public func createAutomationPreview(from action: AppAgentAction) async throws -> AutomationPreview {
+        let body: [String: Any] = [
+            "intent": [
+                "capability": action.payload["capability"] ?? "",
+                "target": action.payload["target"] ?? "",
+                "device_id": action.payload["device_id"] ?? "local-mac",
+                "parameters": action.payload
+            ]
+        ]
+        let response: AutomationPreviewResponse = try await post("/api/automation/preview", body: body)
+        return response.preview
+    }
+
+    public func executeAutomation(previewID: String, rememberForLowRisk: Bool) async throws -> AutomationReceipt {
+        let body: [String: Any] = [
+            "preview_id": previewID,
+            "confirmed": true,
+            "remember_for_low_risk": rememberForLowRisk
+        ]
+        let response: AutomationReceiptResponse = try await post("/api/automation/execute", body: body)
+        return response.receipt
+    }
+
+    public func fetchAutomationPermissions() async throws -> [AutomationPermissionStatus] {
+        let response: AutomationPermissionsResponse = try await get("/api/automation/permissions")
+        return response.permissions
+    }
+
+    public func fetchAutomationAudit(limit: Int = 50) async throws -> [AutomationAuditEntry] {
+        let response: AutomationAuditResponse = try await get("/api/automation/audit?limit=\(limit)")
+        return response.audit
     }
 
     public func fetchAgentConfig() async throws -> AppAgentConfig {
