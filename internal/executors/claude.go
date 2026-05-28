@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"os/exec"
+	"sync"
 	"time"
 )
 
 type ClaudeExecutor struct {
 	model  string
+	mu     sync.Mutex
 	status ExecutorStatus
 }
 
@@ -21,11 +23,21 @@ func NewClaudeExecutor(model string) *ClaudeExecutor {
 
 func (e *ClaudeExecutor) Name() string           { return "claude-code" }
 func (e *ClaudeExecutor) Capabilities() []string { return []string{"code-gen", "refactor", "analysis"} }
-func (e *ClaudeExecutor) Status() ExecutorStatus { return e.status }
+func (e *ClaudeExecutor) Status() ExecutorStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status
+}
 
 func (e *ClaudeExecutor) Execute(ctx context.Context, task Task) (Result, error) {
+	e.mu.Lock()
 	e.status = StatusBusy
-	defer func() { e.status = StatusReady }()
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.status = StatusReady
+		e.mu.Unlock()
+	}()
 
 	timeout := task.Timeout
 	if timeout == 0 {

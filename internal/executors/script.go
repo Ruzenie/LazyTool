@@ -7,10 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
 type ScriptExecutor struct {
+	mu     sync.Mutex
 	status ExecutorStatus
 }
 
@@ -20,11 +22,21 @@ func NewScriptExecutor() *ScriptExecutor {
 
 func (e *ScriptExecutor) Name() string           { return "script" }
 func (e *ScriptExecutor) Capabilities() []string { return []string{"shell", "python", "node"} }
-func (e *ScriptExecutor) Status() ExecutorStatus { return e.status }
+func (e *ScriptExecutor) Status() ExecutorStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status
+}
 
 func (e *ScriptExecutor) Execute(ctx context.Context, task Task) (Result, error) {
+	e.mu.Lock()
 	e.status = StatusBusy
-	defer func() { e.status = StatusReady }()
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.status = StatusReady
+		e.mu.Unlock()
+	}()
 
 	timeout := task.Timeout
 	if timeout == 0 {
@@ -68,8 +80,9 @@ func (e *ScriptExecutor) Execute(ctx context.Context, task Task) (Result, error)
 	return result, nil
 }
 
-func buildEnv(ctx map[string]any) []string {
-	env := os.Environ()
+var cachedPath string
+
+func init() {
 	path := os.Getenv("PATH")
 	if path == "" {
 		path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
@@ -77,7 +90,12 @@ func buildEnv(ctx map[string]any) []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		path = home + "/.opencode/bin:" + home + "/.local/bin:" + path
 	}
-	env = append(env, "PATH="+path)
+	cachedPath = path
+}
+
+func buildEnv(ctx map[string]any) []string {
+	env := os.Environ()
+	env = append(env, "PATH="+cachedPath)
 	for k, v := range ctx {
 		env = append(env, fmt.Sprintf("LAZY_%s=%v", strings.ToUpper(k), v))
 	}

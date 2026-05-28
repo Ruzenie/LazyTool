@@ -101,7 +101,8 @@ func migrate(db *sqlx.DB) error {
 		status TEXT NOT NULL,
 		duration INTEGER,
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-	);`
+	);
+	CREATE INDEX IF NOT EXISTS idx_task_results_created_at ON task_results(created_at DESC);`
 	_, err := db.Exec(schema)
 	return err
 }

@@ -194,8 +194,15 @@ func listMacOSProcesses() ([]RunningProcess, error) {
 		right := processes[j].CPUPercent + processes[j].MemoryPercent
 		return left > right
 	})
-	if len(processes) > 180 {
-		processes = processes[:180]
+	const maxNonAgent = 50
+	agentCount := 0
+	for _, p := range processes {
+		if p.IsAgent {
+			agentCount++
+		}
+	}
+	if len(processes) > agentCount+maxNonAgent {
+		processes = processes[:agentCount+maxNonAgent]
 	}
 	return processes, nil
 }

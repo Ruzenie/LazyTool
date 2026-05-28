@@ -18,40 +18,50 @@ type WSMessage struct {
 	Data any    `json:"data"`
 }
 
+type wsConn struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
 type WSHub struct {
 	mu      sync.RWMutex
-	clients map[*websocket.Conn]bool
+	clients map[*wsConn]bool
 }
 
 func NewWSHub() *WSHub {
-	return &WSHub{clients: make(map[*websocket.Conn]bool)}
+	return &WSHub{clients: make(map[*wsConn]bool)}
 }
 
-func (h *WSHub) Add(conn *websocket.Conn) {
+func (h *WSHub) Add(conn *websocket.Conn) *wsConn {
+	wc := &wsConn{conn: conn}
 	h.mu.Lock()
-	h.clients[conn] = true
+	h.clients[wc] = true
 	h.mu.Unlock()
+	return wc
 }
 
-func (h *WSHub) Remove(conn *websocket.Conn) {
+func (h *WSHub) Remove(wc *wsConn) {
 	h.mu.Lock()
-	delete(h.clients, conn)
+	delete(h.clients, wc)
 	h.mu.Unlock()
-	conn.Close()
+	wc.conn.Close()
 }
 
 func (h *WSHub) Broadcast(msg WSMessage) {
 	data, _ := json.Marshal(msg)
 	h.mu.RLock()
-	var failed []*websocket.Conn
-	for conn := range h.clients {
-		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-			failed = append(failed, conn)
+	var failed []*wsConn
+	for wc := range h.clients {
+		wc.mu.Lock()
+		err := wc.conn.WriteMessage(websocket.TextMessage, data)
+		wc.mu.Unlock()
+		if err != nil {
+			failed = append(failed, wc)
 		}
 	}
 	h.mu.RUnlock()
-	for _, conn := range failed {
-		h.Remove(conn)
+	for _, wc := range failed {
+		h.Remove(wc)
 	}
 }
 
@@ -61,8 +71,8 @@ func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ws upgrade: %v", err)
 		return
 	}
-	s.hub.Add(conn)
-	defer s.hub.Remove(conn)
+	wc := s.hub.Add(conn)
+	defer s.hub.Remove(wc)
 
 	for {
 		_, _, err := conn.ReadMessage()

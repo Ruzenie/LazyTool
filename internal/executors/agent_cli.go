@@ -5,6 +5,7 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -12,6 +13,7 @@ type AgentCLIExecutor struct {
 	name         string
 	capabilities []string
 	buildArgs    func(Task) []string
+	mu           sync.Mutex
 	status       ExecutorStatus
 }
 
@@ -47,11 +49,21 @@ func NewOpenCodeExecutor() *AgentCLIExecutor {
 
 func (e *AgentCLIExecutor) Name() string           { return e.name }
 func (e *AgentCLIExecutor) Capabilities() []string { return e.capabilities }
-func (e *AgentCLIExecutor) Status() ExecutorStatus { return e.status }
+func (e *AgentCLIExecutor) Status() ExecutorStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status
+}
 
 func (e *AgentCLIExecutor) Execute(ctx context.Context, task Task) (Result, error) {
+	e.mu.Lock()
 	e.status = StatusBusy
-	defer func() { e.status = StatusReady }()
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.status = StatusReady
+		e.mu.Unlock()
+	}()
 
 	timeout := task.Timeout
 	if timeout == 0 {

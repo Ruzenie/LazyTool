@@ -14,12 +14,13 @@ import (
 )
 
 type Scheduler struct {
-	bus       *EventBus
-	store     *Store
-	engine    *rules.Engine
-	execMgr   *executors.Manager
-	notifiers map[string]notify.Notifier
-	eventCh   <-chan Event
+	bus          *EventBus
+	store        *Store
+	engine       *rules.Engine
+	execMgr      *executors.Manager
+	notifiers    map[string]notify.Notifier
+	eventCh      <-chan Event
+	lastTriggered map[string]bool
 }
 
 func NewScheduler(
@@ -30,12 +31,13 @@ func NewScheduler(
 	notifiers map[string]notify.Notifier,
 ) *Scheduler {
 	return &Scheduler{
-		bus:       bus,
-		store:     store,
-		engine:    engine,
-		execMgr:   execMgr,
-		notifiers: notifiers,
-		eventCh:   bus.Subscribe("device.update"),
+		bus:           bus,
+		store:         store,
+		engine:        engine,
+		execMgr:       execMgr,
+		notifiers:     notifiers,
+		eventCh:       bus.Subscribe("device.update"),
+		lastTriggered: make(map[string]bool),
 	}
 }
 
@@ -69,7 +71,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 
 func (s *Scheduler) processRules(ctx context.Context, ev probes.DeviceEvent) {
 	triggered := s.engine.Evaluate(ev)
+	currentSet := make(map[string]bool, len(triggered))
 	for _, tr := range triggered {
+		currentSet[tr.Name] = true
+	}
+	for _, tr := range triggered {
+		if s.lastTriggered[tr.Name] {
+			continue
+		}
 		for _, action := range tr.Actions {
 			if action.Execute != nil {
 				go s.executeTask(ctx, action.Execute, ev)
@@ -79,6 +88,7 @@ func (s *Scheduler) processRules(ctx context.Context, ev probes.DeviceEvent) {
 			}
 		}
 	}
+	s.lastTriggered = currentSet
 }
 
 func (s *Scheduler) executeTask(ctx context.Context, exec *rules.ExecuteAction, ev probes.DeviceEvent) {

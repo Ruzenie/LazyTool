@@ -33,7 +33,14 @@ type MultiLLMClient struct {
 func NewMultiLLMClient(providers map[string]config.Provider) *MultiLLMClient {
 	return &MultiLLMClient{
 		providers: providers,
-		client:    &http.Client{Timeout: 60 * time.Second},
+		client: &http.Client{
+			Timeout: 60 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        20,
+				MaxIdleConnsPerHost: 5,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 	}
 }
 
