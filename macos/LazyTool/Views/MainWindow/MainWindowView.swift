@@ -22,13 +22,10 @@ public struct MainWindowView: View {
             .padding(.top, 14)
             .padding(.bottom, 14)
             customTrafficLights
-            chromeButton
             if isNotificationPanelVisible {
-                notificationPanel
-                    .padding(.top, 52)
-                    .padding(.trailing, 18)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                notificationDismissOverlay
             }
+            notificationChrome
         }
         .background {
             Theme.workspace
@@ -47,6 +44,32 @@ public struct MainWindowView: View {
         .padding(.leading, 30)
     }
 
+    private var notificationChrome: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            chromeButton
+            if isNotificationPanelVisible {
+                notificationPanel
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .padding(.top, 22)
+        .padding(.trailing, 18)
+        .zIndex(10)
+    }
+
+    private var notificationDismissOverlay: some View {
+        Color.black.opacity(0.001)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isNotificationPanelVisible = false
+                }
+            }
+            .zIndex(9)
+    }
+
     private var chromeButton: some View {
         Button {
             withAnimation(.easeInOut(duration: 0.16)) {
@@ -61,8 +84,9 @@ public struct MainWindowView: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: 34, height: 34)
-                    .background(Theme.panelBackground.opacity(0.72))
+                    .background(Theme.panelBackground.opacity(0.94))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
                 if appState.unreadNotificationCount > 0 {
                     Circle()
                         .fill(Theme.danger)
@@ -73,9 +97,6 @@ public struct MainWindowView: View {
         }
         .buttonStyle(.plain)
         .help("通知")
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.top, 22)
-        .padding(.trailing, 18)
     }
 
     private func closeWindow() {
@@ -141,6 +162,30 @@ public struct MainWindowView: View {
             isSearchVisible: appState.currentPage != .settings
         ) {
             switch appState.currentPage {
+            case .home:
+                VStack(spacing: 8) {
+                    agentSessionCreateButton
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(appState.agentVM.sessions) { session in
+                                AgentSessionListItem(
+                                    session: session,
+                                    isSelected: appState.agentVM.selectedSessionID == session.id,
+                                    isCollapsed: appState.isListCollapsed,
+                                    canDelete: appState.agentVM.sessions.count > 1,
+                                    onDelete: {
+                                        appState.agentVM.deleteSession(session.id)
+                                    }
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.agentVM.selectSession(session.id)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                }
             case .devices:
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -150,6 +195,7 @@ public struct MainWindowView: View {
                                 isSelected: appState.deviceVM.selectedDeviceID == device.id,
                                 isCollapsed: appState.isListCollapsed
                             )
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 appState.deviceVM.selectedDeviceID = device.id
                             }
@@ -166,6 +212,7 @@ public struct MainWindowView: View {
                                 isSelected: appState.ruleVM.selectedRuleID == rule.id,
                                 isCollapsed: appState.isListCollapsed
                             )
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 appState.ruleVM.selectedRuleID = rule.id
                                 appState.ruleVM.isCreatingNew = false
@@ -175,20 +222,25 @@ public struct MainWindowView: View {
                     .padding(.vertical, 10)
                 }
             case .discussion:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(appState.discussionVM.discussions) { discussion in
-                            DiscussionListItem(
-                                discussion: discussion,
-                                isSelected: appState.discussionVM.selectedDiscussionID == discussion.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .onTapGesture {
-                                appState.discussionVM.selectedDiscussionID = discussion.id
+                VStack(spacing: 8) {
+                    discussionCreateButton
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(appState.discussionVM.discussions) { discussion in
+                                DiscussionListItem(
+                                    discussion: discussion,
+                                    isSelected: appState.discussionVM.selectedDiscussionID == discussion.id,
+                                    isCollapsed: appState.isListCollapsed
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.discussionVM.isCreatingDiscussion = false
+                                    appState.discussionVM.selectedDiscussionID = discussion.id
+                                }
                             }
                         }
+                        .padding(.vertical, 10)
                     }
-                    .padding(.vertical, 10)
                 }
             case .tasks:
                 ScrollView {
@@ -199,6 +251,7 @@ public struct MainWindowView: View {
                                 isSelected: appState.taskVM.selectedTaskID == task.id,
                                 isCollapsed: appState.isListCollapsed
                             )
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 appState.taskVM.selectedTaskID = task.id
                             }
@@ -215,6 +268,7 @@ public struct MainWindowView: View {
                                 isSelected: appState.selectedSettingsCategory == category,
                                 isCollapsed: appState.isListCollapsed
                             )
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 appState.selectedSettingsCategory = category
                             }
@@ -226,12 +280,49 @@ public struct MainWindowView: View {
         }
     }
 
+    private var discussionCreateButton: some View {
+        Button {
+            appState.discussionVM.startNewDiscussion()
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "plus.bubble")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus.bubble")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建讨论")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .padding(.top, 8)
+        .help("新建讨论")
+    }
+
     private var currentListTitle: String {
-        appState.currentPage.rawValue
+        if appState.currentPage == .home {
+            return "会话"
+        }
+        return appState.currentPage.rawValue
     }
 
     private var currentListCount: Int {
         switch appState.currentPage {
+        case .home:
+            appState.agentVM.sessions.count
         case .devices:
             appState.deviceVM.devices.count
         case .rules:
@@ -245,9 +336,44 @@ public struct MainWindowView: View {
         }
     }
 
+    private var agentSessionCreateButton: some View {
+        Button {
+            appState.agentVM.startNewSession()
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建会话")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .padding(.top, 8)
+        .help("新建会话")
+    }
+
     @ViewBuilder
     private var detailColumn: some View {
         switch appState.currentPage {
+        case .home:
+            AgentHomeView(appState: appState)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .devices:
             if let device = appState.deviceVM.selectedDevice {
                 DeviceDetailView(device: device, apiClient: appState.apiClient)
@@ -274,7 +400,15 @@ public struct MainWindowView: View {
                 }
             }
         case .discussion:
-            if let discussion = appState.discussionVM.selectedDiscussion {
+            if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
+                NewDiscussionView(
+                    viewModel: appState.discussionVM,
+                    apiClient: appState.apiClient
+                ) {
+                    appState.currentPage = .settings
+                    appState.selectedSettingsCategory = .api
+                }
+            } else if let discussion = appState.discussionVM.selectedDiscussion {
                 if discussion.status == .consensus || discussion.status == .executed {
                     ExecutionPanel(discussion: discussion, appState: appState)
                 } else {
@@ -284,8 +418,11 @@ public struct MainWindowView: View {
                 EmptyStateView(
                     icon: "bubble.left.and.bubble.right",
                     title: "选择一个讨论",
-                    message: "在左侧选择讨论后查看协作过程、共识进度和执行方案。"
-                )
+                    message: "在左侧选择讨论后查看协作过程、共识进度和执行方案。",
+                    actionTitle: "新建讨论"
+                ) {
+                    appState.discussionVM.startNewDiscussion()
+                }
             }
         case .tasks:
             if let task = appState.taskVM.selectedTask {
@@ -348,6 +485,71 @@ private struct NotificationRow: View {
         .padding(10)
         .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+}
+
+private struct AgentSessionListItem: View {
+    let session: AppAgentSession
+    let isSelected: Bool
+    let isCollapsed: Bool
+    let canDelete: Bool
+    let onDelete: () -> Void
+
+    var body: some View {
+        if isCollapsed {
+            Image(systemName: session.messages.isEmpty ? "message" : "message.fill")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+                .frame(width: 38, height: 38)
+                .background(isSelected ? Theme.selectedBackground : Theme.panelBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                        .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+                }
+                .help(session.title)
+        } else {
+            HStack(spacing: 10) {
+                Image(systemName: session.messages.isEmpty ? "message" : "message.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+                    .frame(width: 30, height: 30)
+                    .background(isSelected ? Theme.primarySoft : Theme.hoverBackground.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(session.title)
+                        .font(Theme.rowTitleFont())
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(session.messages.isEmpty ? "空会话" : "\(session.messages.count) 条消息")
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if canDelete {
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.hoverBackground.opacity(0.8))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除会话")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 56)
+            .background(isSelected ? Theme.selectedBackground : Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
     }
 }
 

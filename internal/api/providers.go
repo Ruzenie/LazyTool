@@ -38,6 +38,12 @@ type UpsertProviderRequest struct {
 	Models       []string `json:"models"`
 }
 
+type ProbeProviderModelsRequest struct {
+	APIKey   string `json:"api_key"`
+	BaseURL  string `json:"base_url"`
+	Protocol string `json:"protocol"`
+}
+
 var providerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 
 func (s *Server) ListProviderProtocols(w http.ResponseWriter, r *http.Request) {
@@ -75,8 +81,10 @@ func (s *Server) ListProviders(w http.ResponseWriter, r *http.Request) {
 	}
 
 	names := make([]string, 0, len(s.cfg.Providers))
-	for name := range s.cfg.Providers {
-		names = append(names, name)
+	for name, provider := range s.cfg.Providers {
+		if providerConfigured(provider) {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 
@@ -85,6 +93,44 @@ func (s *Server) ListProviders(w http.ResponseWriter, r *http.Request) {
 		providers = append(providers, providerResponse(name, s.cfg.Providers[name]))
 	}
 	writeJSON(w, http.StatusOK, providers)
+}
+
+func (s *Server) ProbeProviderModels(w http.ResponseWriter, r *http.Request) {
+	var req ProbeProviderModelsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	apiKey := strings.TrimSpace(req.APIKey)
+	if apiKey == "" {
+		http.Error(w, "api_key is required", http.StatusBadRequest)
+		return
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if baseURL == "" {
+		http.Error(w, "base_url is required", http.StatusBadRequest)
+		return
+	}
+	protocol := config.NormalizeProtocol(req.Protocol)
+	if !isSupportedProtocol(protocol) {
+		http.Error(w, "unsupported protocol", http.StatusBadRequest)
+		return
+	}
+
+	client := discussion.NewMultiLLMClient(map[string]config.Provider{
+		"probe": {
+			APIKey:   apiKey,
+			BaseURL:  baseURL,
+			Protocol: protocol,
+		},
+	})
+	models, err := client.ListModels(r.Context(), "probe")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"provider": "probe", "models": cleanModels(models)})
 }
 
 func (s *Server) CreateProvider(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +295,10 @@ func providerResponse(name string, provider config.Provider) ProviderConfigRespo
 		Models:           cleanModels(provider.Models),
 		Available:        provider.APIKey != "",
 	}
+}
+
+func providerConfigured(provider config.Provider) bool {
+	return strings.TrimSpace(provider.APIKey) != ""
 }
 
 func cleanModels(models []string) []string {

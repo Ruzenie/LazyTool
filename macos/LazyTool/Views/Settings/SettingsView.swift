@@ -16,6 +16,9 @@ public struct SettingsView: View {
     @State private var providerProtocols: [ProviderProtocolInfo] = Self.defaultProtocols
     @State private var providerModels: [String: [String]] = [:]
     @State private var selectedProviderName: String?
+    @State private var agentConfig: AppAgentConfig?
+    @State private var agentProviderName = ""
+    @State private var agentModel = ""
     @State private var isCreatingProvider = false
     @State private var selectedPresetID = "custom"
     @State private var providerName = ""
@@ -27,8 +30,11 @@ public struct SettingsView: View {
     @State private var providerModelsText = ""
     @State private var showModelList = false
     @State private var isLoadingProviders = false
+    @State private var isLoadingAgentConfig = false
     @State private var isSavingProvider = false
+    @State private var isSavingAgentConfig = false
     @State private var isDeletingProvider = false
+    @State private var isProbingModels = false
     @State private var loadingModelProviders: Set<String> = []
     @State private var apiError: String?
     @State private var apiNotice: String?
@@ -106,21 +112,27 @@ public struct SettingsView: View {
     }
 
     private var apiSection: some View {
-        settingsPanel("模型提供商") {
-            apiToolbar
-
-            if let apiError {
-                statusMessage(apiError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+        VStack(alignment: .leading, spacing: 18) {
+            settingsPanel("应用驱动 AI") {
+                agentConfigBlock
             }
 
-            if let apiNotice {
-                statusMessage(apiNotice, color: Theme.success, icon: "checkmark.circle.fill")
-            }
+            settingsPanel("模型提供商") {
+                apiToolbar
 
-            if isCreatingProvider {
-                createProviderWizard
-            } else {
-                providerDashboard
+                if let apiError {
+                    statusMessage(apiError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+                }
+
+                if let apiNotice {
+                    statusMessage(apiNotice, color: Theme.success, icon: "checkmark.circle.fill")
+                }
+
+                if isCreatingProvider {
+                    createProviderWizard
+                } else {
+                    providerDashboard
+                }
             }
         }
     }
@@ -203,7 +215,7 @@ public struct SettingsView: View {
                 Text(isCreatingProvider ? "新增供应商" : "已配置供应商")
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
-                Text(isCreatingProvider ? "先选择预设，再填写名称、Key 和模型。" : "点击供应商可编辑，新增时可从预设快速开始。")
+                Text(isCreatingProvider ? "选择预设标签只会填充协议和请求地址，模型由你手动输入或探测后选择。" : "这里只显示已经配置 Key 的供应商。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -221,6 +233,110 @@ public struct SettingsView: View {
                 }
                 .disabled(isLoadingProviders)
             }
+        }
+    }
+
+    private var agentConfigBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("专用模型")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("只影响首页的应用驱动 AI；未配置时使用本地动作。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                StatusPill(agentConfig?.ready == true ? "已启用" : "未启用", color: agentConfig?.ready == true ? Theme.success : Theme.textTertiary, icon: agentConfig?.ready == true ? "checkmark.circle.fill" : "minus.circle")
+                IconActionButton(icon: "arrow.clockwise", help: "刷新 Agent 配置", isLoading: isLoadingAgentConfig) {
+                    Task { await loadAgentConfig() }
+                }
+                .disabled(isLoadingAgentConfig)
+            }
+
+            if isLoadingAgentConfig && agentConfig == nil {
+                loadingState
+            } else if configuredProviders.isEmpty {
+                statusMessage("先在下面新增一个可用的模型供应商，再给应用驱动 AI 单独选择 provider 和模型。", color: Theme.textTertiary, icon: "network.slash")
+            } else {
+                agentProviderChooser
+
+                if !agentProviderName.isEmpty && selectedAgentProvider == nil {
+                    statusMessage("当前 Agent provider 不可用，请重新选择。", color: Theme.warning, icon: "exclamationmark.triangle.fill")
+                }
+
+                StyledTextInput(
+                    title: "模型",
+                    help: "专用于应用驱动 AI，手动输入或先拉取模型后选择",
+                    placeholder: "model-id",
+                    text: $agentModel
+                )
+
+                if !agentModelChoices.isEmpty {
+                    agentModelChoiceGrid(agentModelChoices)
+                }
+
+                agentConfigActions
+            }
+        }
+    }
+
+    private var agentProviderChooser: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Provider")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                Text("仅显示已配置 Key 的供应商")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(sortedProviders) { provider in
+                    AgentProviderOptionButton(
+                        title: providerDisplayName(provider.name),
+                        subtitle: provider.defaultModel,
+                        isSelected: agentProviderName == provider.name
+                    ) {
+                        selectAgentProvider(provider)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var agentConfigActions: some View {
+        HStack(spacing: 8) {
+            if let selectedAgentProvider {
+                GhostButton(
+                    title: loadingModelProviders.contains(selectedAgentProvider.name) ? "拉取中" : "拉取模型",
+                    icon: "antenna.radiowaves.left.and.right"
+                ) {
+                    Task { await loadModels(for: selectedAgentProvider) }
+                }
+                .disabled(!selectedAgentProvider.available || loadingModelProviders.contains(selectedAgentProvider.name))
+            }
+            Spacer()
+            GhostButton(title: "停用", icon: "pause") {
+                Task { await clearAgentConfig() }
+            }
+            .disabled(isSavingAgentConfig || isLoadingAgentConfig || !hasAgentConfigDraft)
+
+            PrimaryActionButton(title: isSavingAgentConfig ? "保存中" : "保存", icon: "checkmark") {
+                Task { await saveAgentConfig() }
+            }
+            .disabled(!canSaveAgentConfig || isSavingAgentConfig || isLoadingAgentConfig)
         }
     }
 
@@ -256,21 +372,21 @@ public struct SettingsView: View {
     }
 
     private var presetChooser: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("预设供应商")
+                Text("配置标签")
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                Text("自定义配置需手动填写必要字段")
+                Text("预设 / 自定义")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.textTertiary)
             }
 
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 136, maximum: 190), spacing: 12, alignment: .leading)],
+                columns: [GridItem(.adaptive(minimum: 96, maximum: 170), spacing: 8, alignment: .leading)],
                 alignment: .leading,
-                spacing: 12
+                spacing: 8
             ) {
                 ForEach(Self.providerPresets) { preset in
                     ProviderPresetChip(
@@ -282,13 +398,9 @@ public struct SettingsView: View {
                 }
             }
         }
-        .padding(14)
-        .background(Theme.raisedBackground)
+        .padding(12)
+        .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
     }
 
     private func editProviderForm(provider: LLMProviderInfo) -> some View {
@@ -297,19 +409,14 @@ public struct SettingsView: View {
 
     private func providerForm(mode: ProviderFormMode, provider: LLMProviderInfo?) -> some View {
         let isCreate = mode == .create
-        let isPreset = isCreate && selectedPresetID != "custom"
 
         return VStack(alignment: .leading, spacing: 12) {
             formHeader(mode: mode, provider: provider)
 
-            if let selectedPreset, isPreset {
-                presetSummary(selectedPreset)
-            }
-
             StyledTextInput(
                 title: "名称",
                 help: "保存后作为 provider id",
-                placeholder: "my-provider",
+                placeholder: providerNamePlaceholder,
                 text: $providerName,
                 isDisabled: !isCreate
             )
@@ -332,20 +439,18 @@ public struct SettingsView: View {
 
             StyledTextInput(
                 title: "默认模型",
-                help: "任务和讨论室默认使用的模型",
+                help: "手动输入，或用模型探针后从结果中选择",
                 placeholder: "model-id",
                 text: $providerDefaultModel
             )
 
-            if !isPreset {
-                protocolSelector
-                StyledTextInput(
-                    title: "请求地址",
-                    help: "Base URL，不要以 / 结尾",
-                    placeholder: "https://api.example.com/v1",
-                    text: $providerBaseURL
-                )
-            }
+            protocolSelector
+            StyledTextInput(
+                title: "请求地址",
+                help: "Base URL，不要以 / 结尾",
+                placeholder: "https://api.example.com/v1",
+                text: $providerBaseURL
+            )
 
             modelListBlock(mode: mode, provider: provider)
 
@@ -366,7 +471,7 @@ public struct SettingsView: View {
                 Text(mode == .create ? "连接信息" : "编辑 \(providerDisplayName(provider?.name ?? ""))")
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
-                Text(mode == .create ? "预设已填好协议和请求地址。" : "可更新 Key、模型、协议和请求地址。")
+                Text(mode == .create ? "填写名称、Key 和模型；预设标签只负责协议和请求地址。" : "可更新 Key、模型、协议和请求地址。")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.textTertiary)
             }
@@ -427,12 +532,17 @@ public struct SettingsView: View {
                     Text("模型列表")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
-                    Text("可选。留空时自动使用默认模型。")
+                    Text("探测后可点击模型填入默认模型，也可以手动维护列表。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                if mode == .edit, let provider {
+                if mode == .create {
+                    GhostButton(title: isProbingModels ? "探测中" : "模型探针", icon: "antenna.radiowaves.left.and.right") {
+                        Task { await probeModels() }
+                    }
+                    .disabled(!canProbeModels || isProbingModels)
+                } else if let provider {
                     IconActionButton(
                         icon: "arrow.clockwise",
                         help: "从 provider 拉取模型",
@@ -445,6 +555,10 @@ public struct SettingsView: View {
                 GhostButton(title: showModelList ? "收起" : "展开", icon: showModelList ? "chevron.up" : "chevron.down") {
                     showModelList.toggle()
                 }
+            }
+
+            if !formModelChoices.isEmpty {
+                modelChoiceGrid(formModelChoices)
             }
 
             if showModelList {
@@ -499,28 +613,73 @@ public struct SettingsView: View {
     }
 
     private var sortedProviders: [LLMProviderInfo] {
-        providers.sorted { providerDisplayName($0.name) < providerDisplayName($1.name) }
+        configuredProviders.sorted { providerDisplayName($0.name) < providerDisplayName($1.name) }
+    }
+
+    private var configuredProviders: [LLMProviderInfo] {
+        providers.filter(\.apiKeyConfigured)
     }
 
     private var selectedProvider: LLMProviderInfo? {
         guard let selectedProviderName else { return nil }
-        return providers.first { $0.name == selectedProviderName }
+        return configuredProviders.first { $0.name == selectedProviderName }
+    }
+
+    private var selectedAgentProvider: LLMProviderInfo? {
+        configuredProviders.first { $0.name == agentProviderName }
     }
 
     private var selectedPreset: ProviderPreset? {
         Self.providerPresets.first { $0.id == selectedPresetID }
     }
 
+    private var canSaveAgentConfig: Bool {
+        selectedAgentProvider != nil &&
+            !agentModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasAgentConfigDraft: Bool {
+        !agentProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            !agentModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            agentConfig?.ready == true
+    }
+
+    private var agentModelChoices: [String] {
+        guard let provider = selectedAgentProvider else { return [] }
+        return knownModels(for: provider)
+    }
+
     private var canSaveProvider: Bool {
-        !providerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        let hasRequiredKey = isCreatingProvider
+            ? !providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            : (selectedProvider?.apiKeyConfigured == true || !providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || clearProviderAPIKey)
+        return !providerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !providerDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !providerProtocol.isEmpty &&
+            hasRequiredKey
+    }
+
+    private var canProbeModels: Bool {
+        !providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !providerProtocol.isEmpty
+    }
+
+    private var formModelChoices: [String] {
+        parseModelsText()
+    }
+
+    private var providerNamePlaceholder: String {
+        if let selectedPreset, selectedPreset.id != "custom" {
+            return "\(selectedPreset.name)-main"
+        }
+        return "my-provider"
     }
 
     private var apiKeyHelpText: String {
         if isCreatingProvider {
-            return selectedPresetID == "custom" ? "自定义配置可先留空" : "预设只需要填写 Key"
+            return "保存前需要填写 Key；模型探针也会使用它"
         }
         return selectedProvider?.apiKeyConfigured == true ? "留空保持现有 Key" : "当前未配置"
     }
@@ -597,14 +756,20 @@ public struct SettingsView: View {
 
                 Spacer()
 
-                IconActionButton(
-                    icon: "arrow.clockwise",
-                    help: "刷新模型",
-                    isLoading: loadingModelProviders.contains(provider.name)
-                ) {
-                    Task { await loadModels(for: provider) }
+                HStack(spacing: 8) {
+                    IconActionButton(
+                        icon: "arrow.clockwise",
+                        help: "刷新模型",
+                        isLoading: loadingModelProviders.contains(provider.name)
+                    ) {
+                        Task { await loadModels(for: provider) }
+                    }
+                    .disabled(!provider.available || loadingModelProviders.contains(provider.name))
+
+                    GhostButton(title: "编辑", icon: "pencil") {
+                        selectProvider(provider)
+                    }
                 }
-                .disabled(!provider.available || loadingModelProviders.contains(provider.name))
             }
 
             HStack(spacing: 10) {
@@ -626,10 +791,6 @@ public struct SettingsView: View {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(isSelected ? Theme.primary.opacity(0.16) : Theme.separator, lineWidth: Theme.hairline)
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            selectProvider(provider)
-        }
     }
 
     private func providerMetric(_ title: String, value: String) -> some View {
@@ -648,6 +809,40 @@ public struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func modelChoiceGrid(_ models: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(models, id: \.self) { model in
+                ModelChoiceButton(
+                    title: model,
+                    isSelected: providerDefaultModel == model
+                ) {
+                    providerDefaultModel = model
+                }
+            }
+        }
+    }
+
+    private func agentModelChoiceGrid(_ models: [String]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], alignment: .leading, spacing: 8) {
+            ForEach(models, id: \.self) { model in
+                ModelChoiceButton(
+                    title: model,
+                    isSelected: agentModel == model
+                ) {
+                    agentModel = model
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     private func statusMessage(_ message: String, color: Color, icon: String) -> some View {
@@ -695,11 +890,11 @@ public struct SettingsView: View {
 
     private func selectPreset(_ preset: ProviderPreset) {
         selectedPresetID = preset.id
-        providerName = preset.name
+        providerName = ""
         providerBaseURL = preset.baseURL
-        providerDefaultModel = preset.defaultModel
+        providerDefaultModel = ""
         providerProtocol = preset.protocol
-        providerModelsText = preset.models.joined(separator: "\n")
+        providerModelsText = ""
         clearProviderAPIKey = false
         showModelList = false
     }
@@ -720,22 +915,37 @@ public struct SettingsView: View {
         apiNotice = nil
     }
 
-    private func cancelEditing() {
-        isCreatingProvider = false
-        if let selectedProvider {
-            selectProvider(selectedProvider)
-        } else if let first = sortedProviders.first {
-            selectProvider(first)
-        } else {
-            selectedProviderName = nil
+    private func selectAgentProvider(_ provider: LLMProviderInfo) {
+        if agentProviderName != provider.name {
+            agentModel = ""
         }
+        agentProviderName = provider.name
+        apiError = nil
+        apiNotice = nil
     }
 
-    private func modelsFromText() -> [String] {
-        let models = providerModelsText
+    private func applyAgentConfig(_ config: AppAgentConfig) {
+        agentConfig = config
+        agentProviderName = config.provider
+        agentModel = config.model
+    }
+
+    private func cancelEditing() {
+        isCreatingProvider = false
+        selectedProviderName = nil
+        clearProviderAPIKey = false
+        showModelList = false
+    }
+
+    private func parseModelsText() -> [String] {
+        providerModelsText
             .components(separatedBy: CharacterSet(charactersIn: ",\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    private func modelsFromText() -> [String] {
+        let models = parseModelsText()
         if models.isEmpty {
             return [providerDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }
         }
@@ -744,7 +954,7 @@ public struct SettingsView: View {
 
     @MainActor
     private func loadProvidersIfNeeded() async {
-        if providers.isEmpty {
+        if providers.isEmpty || agentConfig == nil {
             await loadProviders()
         }
     }
@@ -765,14 +975,32 @@ public struct SettingsView: View {
         do {
             providers = try await apiClient.fetchProviders()
             providerModels = Dictionary(uniqueKeysWithValues: providers.map { ($0.name, $0.models) })
+            await loadAgentConfig(clearMessages: false)
             if isCreatingProvider {
                 return
             }
-            if let selectedProviderName, let provider = providers.first(where: { $0.name == selectedProviderName }) {
+            if let selectedProviderName, let provider = configuredProviders.first(where: { $0.name == selectedProviderName }) {
                 selectProvider(provider)
-            } else if let provider = sortedProviders.first {
-                selectProvider(provider)
+            } else {
+                selectedProviderName = nil
             }
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadAgentConfig(clearMessages: Bool = true) async {
+        isLoadingAgentConfig = true
+        if clearMessages {
+            apiError = nil
+            apiNotice = nil
+        }
+        defer { isLoadingAgentConfig = false }
+
+        do {
+            let config = try await apiClient.fetchAgentConfig()
+            applyAgentConfig(config)
         } catch {
             apiError = error.localizedDescription
         }
@@ -792,6 +1020,29 @@ public struct SettingsView: View {
                 providerModelsText = models.joined(separator: "\n")
                 showModelList = true
             }
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func probeModels() async {
+        isProbingModels = true
+        apiError = nil
+        apiNotice = nil
+        defer { isProbingModels = false }
+
+        let payload = ProviderModelProbePayload(
+            apiKey: providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            protocol: providerProtocol
+        )
+
+        do {
+            let models = try await apiClient.probeModels(payload)
+            providerModelsText = models.joined(separator: "\n")
+            showModelList = true
+            apiNotice = models.isEmpty ? "未探测到模型，请手动输入模型 ID。" : "已探测到 \(models.count) 个模型，请选择默认模型。"
         } catch {
             apiError = error.localizedDescription
         }
@@ -822,8 +1073,48 @@ public struct SettingsView: View {
                 : try await apiClient.updateProvider(payload)
             apiNotice = "已保存 \(saved.name)"
             isCreatingProvider = false
-            selectedProviderName = saved.name
+            selectedProviderName = nil
             await loadProviders()
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func saveAgentConfig() async {
+        guard canSaveAgentConfig else { return }
+        isSavingAgentConfig = true
+        apiError = nil
+        apiNotice = nil
+        defer { isSavingAgentConfig = false }
+
+        let payload = AppAgentConfigPayload(
+            provider: agentProviderName.trimmingCharacters(in: .whitespacesAndNewlines),
+            model: agentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+
+        do {
+            let saved = try await apiClient.updateAgentConfig(payload)
+            applyAgentConfig(saved)
+            apiNotice = "已保存应用驱动 AI 配置"
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func clearAgentConfig() async {
+        isSavingAgentConfig = true
+        apiError = nil
+        apiNotice = nil
+        defer { isSavingAgentConfig = false }
+
+        do {
+            let saved = try await apiClient.updateAgentConfig(
+                AppAgentConfigPayload(provider: "", model: "")
+            )
+            applyAgentConfig(saved)
+            apiNotice = "已停用应用驱动 AI 专用模型"
         } catch {
             apiError = error.localizedDescription
         }
@@ -871,24 +1162,22 @@ public struct SettingsView: View {
     ]
 
     private static let providerPresets: [ProviderPreset] = [
-        ProviderPreset(id: "custom", name: "", title: "自定义配置", baseURL: "", protocol: "openai_chat_completions", defaultModel: "", models: [], badge: nil),
-        ProviderPreset(id: "claude", name: "claude", title: "Claude Official", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic_messages", defaultModel: "claude-sonnet-4-6", models: ["claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"], badge: "第三方", isFeatured: true),
-        ProviderPreset(id: "siliconflow", name: "siliconflow", title: "SiliconFlow", baseURL: "https://api.siliconflow.cn/v1", protocol: "openai_chat_completions", defaultModel: "deepseek-ai/DeepSeek-V3", models: ["deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-Coder-480B-A35B-Instruct"], badge: nil, isFeatured: true),
-        ProviderPreset(id: "openrouter", name: "openrouter", title: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", protocol: "openai_chat_completions", defaultModel: "anthropic/claude-sonnet-4.5", models: ["anthropic/claude-sonnet-4.5", "openai/gpt-4o"], badge: nil),
-        ProviderPreset(id: "gemini", name: "gemini", title: "Gemini Native", baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "gemini_generate_content", defaultModel: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"], badge: nil),
-        ProviderPreset(id: "deepseek", name: "deepseek", title: "DeepSeek", baseURL: "https://api.deepseek.com", protocol: "openai_chat_completions", defaultModel: "deepseek-chat", models: ["deepseek-chat", "deepseek-reasoner"], badge: nil),
-        ProviderPreset(id: "glm", name: "glm", title: "Zhipu GLM", baseURL: "https://open.bigmodel.cn/api/paas/v4", protocol: "openai_chat_completions", defaultModel: "glm-4-plus", models: ["glm-4-plus", "glm-4-flash", "glm-4-long"], badge: nil),
-        ProviderPreset(id: "kimi", name: "kimi", title: "Kimi", baseURL: "https://api.moonshot.cn/v1", protocol: "openai_chat_completions", defaultModel: "moonshot-v1-auto", models: ["moonshot-v1-auto", "moonshot-v1-32k", "moonshot-v1-128k"], badge: nil),
-        ProviderPreset(id: "kimi-coding", name: "kimi-coding", title: "Kimi For Coding", baseURL: "https://api.kimi.com/coding", protocol: "openai_chat_completions", defaultModel: "kimi-coding", models: ["kimi-coding"], badge: nil),
-        ProviderPreset(id: "mimo", name: "mimo", title: "Xiaomi MiMo", baseURL: "https://api.xiaomimimo.com/anthropic", protocol: "anthropic_messages", defaultModel: "MiMo-Coding", models: ["MiMo-Coding"], badge: nil),
-        ProviderPreset(id: "modelscope", name: "modelscope", title: "ModelScope", baseURL: "https://api-inference.modelscope.cn/v1", protocol: "openai_chat_completions", defaultModel: "Qwen/Qwen3-Coder-480B-A35B-Instruct", models: ["Qwen/Qwen3-Coder-480B-A35B-Instruct"], badge: nil, isFeatured: true),
-        ProviderPreset(id: "aihubmix", name: "aihubmix", title: "AiHubMix", baseURL: "https://aihubmix.com/v1", protocol: "openai_chat_completions", defaultModel: "gpt-4o", models: ["gpt-4o", "claude-3-5-sonnet"], badge: nil),
-        ProviderPreset(id: "dmxapi", name: "dmxapi", title: "DMXAPI", baseURL: "https://www.dmxapi.com/v1", protocol: "openai_chat_completions", defaultModel: "gpt-4o", models: ["gpt-4o", "claude-3-5-sonnet"], badge: nil, isFeatured: true),
-        ProviderPreset(id: "therouter", name: "therouter", title: "TheRouter", baseURL: "https://api.therouter.ai/v1", protocol: "openai_chat_completions", defaultModel: "anthropic/claude-sonnet-4.5", models: ["anthropic/claude-sonnet-4.5"], badge: nil),
-        ProviderPreset(id: "novita", name: "novita", title: "Novita AI", baseURL: "https://api.novita.ai/v3/openai", protocol: "openai_chat_completions", defaultModel: "meta-llama/llama-3.1-8b-instruct", models: ["meta-llama/llama-3.1-8b-instruct"], badge: nil),
-        ProviderPreset(id: "nvidia", name: "nvidia", title: "Nvidia", baseURL: "https://integrate.api.nvidia.com/v1", protocol: "openai_chat_completions", defaultModel: "nvidia/llama-3.1-nemotron-70b-instruct", models: ["nvidia/llama-3.1-nemotron-70b-instruct"], badge: nil),
-        ProviderPreset(id: "minimax", name: "minimax", title: "MiniMax", baseURL: "https://api.minimax.chat/v1", protocol: "openai_chat_completions", defaultModel: "MiniMax-Text-01", models: ["MiniMax-Text-01"], badge: nil, isFeatured: true),
-        ProviderPreset(id: "aws-bedrock-key", name: "aws-bedrock", title: "AWS Bedrock (API Key)", baseURL: "https://bedrock-runtime.us-east-1.amazonaws.com", protocol: "openai_chat_completions", defaultModel: "anthropic.claude-3-5-sonnet-20241022-v2:0", models: ["anthropic.claude-3-5-sonnet-20241022-v2:0"], badge: nil),
+        ProviderPreset(id: "custom", name: "", title: "自定义配置", baseURL: "", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "openai", name: "openai", title: "OpenAI Official", baseURL: "https://api.openai.com/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "claude", name: "claude", title: "Claude Official", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic_messages", badge: nil),
+        ProviderPreset(id: "gemini", name: "gemini", title: "Gemini Native", baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "gemini_generate_content", badge: nil),
+        ProviderPreset(id: "deepseek", name: "deepseek", title: "DeepSeek", baseURL: "https://api.deepseek.com", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "glm", name: "glm", title: "Zhipu GLM", baseURL: "https://open.bigmodel.cn/api/paas/v4", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "kimi", name: "kimi", title: "Kimi / Moonshot", baseURL: "https://api.moonshot.ai/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "siliconflow", name: "siliconflow", title: "SiliconFlow", baseURL: "https://api.siliconflow.cn/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "modelscope", name: "modelscope", title: "ModelScope", baseURL: "https://api-inference.modelscope.cn/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "openrouter", name: "openrouter", title: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "aihubmix", name: "aihubmix", title: "AiHubMix", baseURL: "https://aihubmix.com/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "dmxapi", name: "dmxapi", title: "DMXAPI", baseURL: "https://www.dmxapi.com/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "therouter", name: "therouter", title: "TheRouter", baseURL: "https://api.therouter.ai/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "novita", name: "novita", title: "Novita AI", baseURL: "https://api.novita.ai/openai/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "nvidia", name: "nvidia", title: "Nvidia", baseURL: "https://integrate.api.nvidia.com/v1", protocol: "openai_chat_completions", badge: nil),
+        ProviderPreset(id: "minimax", name: "minimax", title: "MiniMax", baseURL: "https://api.minimax.io/v1", protocol: "openai_chat_completions", badge: nil),
     ]
 }
 
@@ -903,10 +1192,7 @@ private struct ProviderPreset: Identifiable {
     let title: String
     let baseURL: String
     let `protocol`: String
-    let defaultModel: String
-    let models: [String]
     let badge: String?
-    var isFeatured = false
 }
 
 private struct ProviderPresetChip: View {
@@ -916,44 +1202,25 @@ private struct ProviderPresetChip: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if preset.id == "custom" {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 Text(preset.title)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(isSelected ? .white : Theme.textSecondary)
-            .padding(.horizontal, 14)
-            .frame(height: 48)
-            .background(isSelected ? Theme.primary : Theme.hoverBackground.opacity(0.72))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(alignment: .topTrailing) {
-                if preset.isFeatured {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 20)
-                        .background(Theme.warning)
-                        .clipShape(Capsule())
-                        .offset(x: 8, y: -8)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                if let badge = preset.badge {
-                    Text(badge)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.black.opacity(0.7))
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .offset(x: 10, y: 10)
-                }
+            .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(isSelected ? Theme.primarySoft : Theme.hoverBackground.opacity(0.68))
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
             }
         }
         .buttonStyle(.plain)
@@ -1119,6 +1386,79 @@ private struct ProtocolOptionButton: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct AgentProviderOptionButton: View {
+    let title: String
+    let subtitle: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(subtitle.isEmpty ? "未设置默认模型" : subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(isSelected ? Theme.primarySoft : Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ModelChoiceButton: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+            }
+            .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(isSelected ? Theme.primarySoft : Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(title)
     }
 }
 

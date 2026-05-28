@@ -12,6 +12,7 @@ import (
 type Config struct {
 	Server     ServerConfig            `yaml:"server"`
 	Providers  map[string]Provider     `yaml:"providers"`
+	Agent      AgentConfig             `yaml:"agent"`
 	Discussion DiscussionConfig        `yaml:"discussion"`
 	Notify     map[string]NotifyConfig `yaml:"notify"`
 }
@@ -27,6 +28,11 @@ type Provider struct {
 	DefaultModel string   `yaml:"default_model"`
 	Protocol     string   `yaml:"protocol"`
 	Models       []string `yaml:"models"`
+}
+
+type AgentConfig struct {
+	Provider string `yaml:"provider"`
+	Model    string `yaml:"model"`
 }
 
 type DiscussionConfig struct {
@@ -125,7 +131,7 @@ func applyDefaults(cfg *Config) {
 			Models:       []string{"deepseek-chat", "deepseek-reasoner"},
 		},
 		"kimi": {
-			BaseURL:      "https://api.moonshot.cn/v1",
+			BaseURL:      "https://api.moonshot.ai/v1",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "moonshot-v1-auto",
 			Models:       []string{"moonshot-v1-auto", "moonshot-v1-32k", "moonshot-v1-128k"},

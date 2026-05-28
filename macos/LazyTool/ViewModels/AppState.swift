@@ -1,6 +1,7 @@
 import SwiftUI
 
 public enum NavigationPage: String, CaseIterable {
+    case home = "首页"
     case devices = "设备监控"
     case rules = "规则管理"
     case discussion = "讨论室"
@@ -9,6 +10,7 @@ public enum NavigationPage: String, CaseIterable {
 
     public var icon: String {
         switch self {
+        case .home: return "sparkles"
         case .devices: return "desktopcomputer"
         case .rules: return "list.bullet.rectangle"
         case .discussion: return "bubble.left.and.bubble.right"
@@ -71,6 +73,15 @@ public enum AppNotificationLevel {
         case .error: return Theme.danger
         }
     }
+
+    public var notificationCategory: String {
+        switch self {
+        case .info: return "info"
+        case .success: return "success"
+        case .warning: return "warning"
+        case .error: return "error"
+        }
+    }
 }
 
 public struct AppNotificationItem: Identifiable {
@@ -84,7 +95,7 @@ public struct AppNotificationItem: Identifiable {
 
 @Observable
 public final class AppState {
-    public var currentPage: NavigationPage = .devices
+    public var currentPage: NavigationPage = .home
     public var isNavCollapsed = false
     public var isListCollapsed = false
     public var serverState: ServerState = .idle
@@ -103,6 +114,7 @@ public final class AppState {
     public let ruleVM: RuleViewModel
     public let discussionVM: DiscussionViewModel
     public let taskVM: TaskViewModel
+    public let agentVM: AppAgentViewModel
 
     public init() {
         let execURL = Bundle.main.executableURL!
@@ -136,6 +148,7 @@ public final class AppState {
         ruleVM = RuleViewModel(apiClient: apiClient)
         discussionVM = DiscussionViewModel(apiClient: apiClient)
         taskVM = TaskViewModel(apiClient: apiClient)
+        agentVM = AppAgentViewModel(apiClient: apiClient)
     }
 
     public func bootstrapIfNeeded() async {
@@ -165,11 +178,11 @@ public final class AppState {
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
                 if task.status == .failed {
-                    self?.addNotification(title: "任务执行失败", message: task.name, level: .error)
-                    NotificationManager.shared.sendNotification(
+                    self?.addNotification(
                         title: "任务执行失败",
-                        body: task.name,
-                        userInfo: ["page": "任务历史"]
+                        message: task.name,
+                        level: .error,
+                        page: .tasks
                     )
                 }
             }
@@ -179,7 +192,13 @@ public final class AppState {
         }
     }
 
-    public func addNotification(title: String, message: String, level: AppNotificationLevel = .info) {
+    public func addNotification(
+        title: String,
+        message: String,
+        level: AppNotificationLevel = .info,
+        page: NavigationPage? = nil,
+        sendSystemNotification: Bool = true
+    ) {
         notifications.insert(
             AppNotificationItem(
                 title: title,
@@ -193,11 +212,157 @@ public final class AppState {
         if notifications.count > 50 {
             notifications.removeLast(notifications.count - 50)
         }
+        if sendSystemNotification {
+            var userInfo: [String: String] = [:]
+            if let page {
+                userInfo["page"] = page.rawValue
+            }
+            NotificationManager.shared.sendNotification(
+                title: title,
+                body: message,
+                category: level.notificationCategory,
+                userInfo: userInfo
+            )
+        }
     }
 
     public func markNotificationsRead() {
         for index in notifications.indices {
             notifications[index].isRead = true
+        }
+    }
+
+    @MainActor
+    public func applyAgentActions(_ actions: [AppAgentAction]) {
+        guard !actions.isEmpty else { return }
+        var executed: [String] = []
+        for action in actions {
+            switch action.type {
+            case "navigate":
+                if let page = navigationPage(from: action.target) {
+                    currentPage = page
+                    executed.append("打开\(page.rawValue)")
+                }
+            case "open_settings":
+                currentPage = .settings
+                if let category = settingsCategory(from: action.target) {
+                    selectedSettingsCategory = category
+                    executed.append("打开\(category.rawValue)")
+                }
+            case "start_rule":
+                currentPage = .rules
+                ruleVM.startNewRule()
+                executed.append("进入规则创建")
+            case "start_discussion":
+                currentPage = .discussion
+                discussionVM.startNewDiscussion()
+                executed.append("进入新建讨论")
+            case "kill_process":
+                if let pidText = action.payload["pid"], let pid = Int(pidText) {
+                    let force = action.payload["force"] == "true"
+                    Task {
+                        do {
+                            try await apiClient.killProcess(pid: pid, force: force)
+                            await deviceVM.loadDevices()
+                            addNotification(
+                                title: "已发送进程终止",
+                                message: "PID \(pid)",
+                                level: .warning,
+                                page: .devices
+                            )
+                        } catch {
+                            addNotification(
+                                title: "进程终止失败",
+                                message: error.localizedDescription,
+                                level: .error,
+                                page: .devices
+                            )
+                        }
+                    }
+                    executed.append("终止 PID \(pid)")
+                }
+            case "run_executor":
+                let executor = action.payload["executor"] ?? "codex"
+                let prompt = action.payload["prompt"] ?? ""
+                let workdir = action.payload["workdir"] ?? ""
+                if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Task {
+                        do {
+                            let queued = try await apiClient.createTask(
+                                prompt: prompt,
+                                deviceID: nil,
+                                executor: executor,
+                                workdir: workdir
+                            )
+                            currentPage = .tasks
+                            await taskVM.loadTasks()
+                            addNotification(
+                                title: "已派发给 \(executor)",
+                                message: queued.taskID,
+                                level: .info,
+                                page: .tasks
+                            )
+                        } catch {
+                            addNotification(
+                                title: "\(executor) 派发失败",
+                                message: error.localizedDescription,
+                                level: .error,
+                                page: .tasks
+                            )
+                        }
+                    }
+                    executed.append("派发给 \(executor)")
+                }
+            case "refresh":
+                refreshAgentTarget(action.target)
+                if let target = action.target {
+                    executed.append("刷新\(target)")
+                }
+            default:
+                break
+            }
+        }
+        if !executed.isEmpty {
+            addNotification(
+                title: "应用驱动 AI 已执行",
+                message: executed.joined(separator: "、"),
+                level: .info,
+                sendSystemNotification: false
+            )
+        }
+    }
+
+    private func navigationPage(from target: String?) -> NavigationPage? {
+        switch target?.lowercased() {
+        case .some("home"): return .home
+        case .some("devices"): return .devices
+        case .some("rules"): return .rules
+        case .some("discussion"): return .discussion
+        case .some("tasks"): return .tasks
+        case .some("settings"): return .settings
+        default: return nil
+        }
+    }
+
+    private func settingsCategory(from target: String?) -> SettingsCategory? {
+        switch target?.lowercased() {
+        case .some("general"): return .general
+        case .some("api"): return .api
+        case .some("backend"): return .backend
+        case .some("notifications"): return .notifications
+        case .some("about"): return .about
+        default: return nil
+        }
+    }
+
+    private func refreshAgentTarget(_ target: String?) {
+        switch target?.lowercased() {
+        case .some("devices"):
+            Task { await deviceVM.loadDevices() }
+        case .some("tasks"):
+            Task { await taskVM.loadTasks() }
+        default:
+            break
         }
     }
 

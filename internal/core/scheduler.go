@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -49,11 +50,16 @@ func (s *Scheduler) Start(ctx context.Context) {
 			if !ok {
 				continue
 			}
+			meta, _ := json.Marshal(map[string]any{
+				"Apps":      devEvent.Apps,
+				"Processes": devEvent.Processes,
+			})
 			s.store.SaveDevice(Device{
 				ID:       devEvent.DeviceID,
 				Name:     devEvent.DeviceName,
 				Platform: devEvent.Platform,
 				Status:   "online",
+				Meta:     string(meta),
 				LastSeen: devEvent.Timestamp,
 			})
 			s.processRules(ctx, devEvent)

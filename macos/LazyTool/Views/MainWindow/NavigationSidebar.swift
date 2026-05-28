@@ -67,10 +67,12 @@ private struct NavItem: View {
                 }
             }
             .padding(.horizontal, isCollapsed ? 10 : 11)
+            .frame(maxWidth: .infinity, alignment: isCollapsed ? .center : .leading)
             .frame(height: 34)
             .background(isSelected ? Theme.selectedBackground : Color.clear)
             .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .contentShape(Rectangle())
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(isSelected ? Theme.primary.opacity(0.18) : Color.clear, lineWidth: Theme.hairline)

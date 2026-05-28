@@ -17,6 +17,7 @@ type DeviceEvent struct {
 	DeviceName string
 	Platform   string
 	Apps       []RunningApp
+	Processes  []RunningProcess
 	Timestamp  time.Time
 }
 
@@ -25,4 +26,16 @@ type RunningApp struct {
 	Name     string
 	PID      int
 	IsFront  bool
+}
+
+type RunningProcess struct {
+	PID           int
+	PPID          int
+	Name          string
+	Command       string
+	Args          string
+	CPUPercent    float64
+	MemoryPercent float64
+	Kind          string
+	IsAgent       bool
 }

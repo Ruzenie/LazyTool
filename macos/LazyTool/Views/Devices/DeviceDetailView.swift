@@ -15,6 +15,7 @@ public struct DeviceDetailView: View {
                 headerSection
                 metricsSection
                 appsSection
+                processesSection
             }
             .padding(24)
         }
@@ -100,6 +101,64 @@ public struct DeviceDetailView: View {
         }
         .padding(16)
         .feishuPanel()
+    }
+
+    private var processesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("进程 (\(device.processes.count))")
+                    .font(Theme.sectionTitleFont())
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                if !agentProcesses.isEmpty {
+                    StatusPill("AI Agent \(agentProcesses.count)", color: Theme.primary, icon: "sparkles")
+                }
+            }
+
+            if device.processes.isEmpty {
+                Text("暂无进程数据")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity, minHeight: 88)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                if !agentProcesses.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Agent 进程")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                        ForEach(agentProcesses) { process in
+                            ProcessRow(process: process, apiClient: apiClient)
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("资源占用")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                    ForEach(topProcesses) { process in
+                        ProcessRow(process: process, apiClient: apiClient)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
+    private var agentProcesses: [Device.RunningProcess] {
+        device.processes.filter(\.isAgent)
+    }
+
+    private var topProcesses: [Device.RunningProcess] {
+        Array(
+            device.processes
+                .filter { !$0.isAgent }
+                .sorted { ($0.cpuPercent + $0.memoryPercent) > ($1.cpuPercent + $1.memoryPercent) }
+                .prefix(40)
+        )
     }
 
     private var platformIcon: String {
@@ -193,5 +252,80 @@ private struct AppRow: View {
             try? await apiClient.killProcess(pid: app.pid, force: force)
             killing = false
         }
+    }
+}
+
+private struct ProcessRow: View {
+    let process: Device.RunningProcess
+    let apiClient: APIClient
+    @State private var showConfirm = false
+    @State private var killing = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: process.isAgent ? "sparkles" : "terminal")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(process.isAgent ? Theme.primary : Theme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(process.isAgent ? Theme.primarySoft : Theme.hoverBackground.opacity(0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(process.name)
+                        .font(Theme.rowTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    if process.isAgent {
+                        StatusPill("Agent", color: Theme.primary)
+                    }
+                }
+                Text("PID: \(process.pid) · CPU \(formatPercent(process.cpuPercent)) · MEM \(formatPercent(process.memoryPercent))")
+                    .font(Theme.metadataFont())
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                Text(process.args.isEmpty ? process.command : process.args)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                showConfirm = true
+            } label: {
+                Image(systemName: "xmark.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.danger.opacity(0.75))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(killing)
+            .confirmationDialog("确定要终止 \(process.name)？", isPresented: $showConfirm) {
+                Button("终止 (SIGTERM)", role: .destructive) { killProcess(force: false) }
+                Button("强制终止 (SIGKILL)", role: .destructive) { killProcess(force: true) }
+                Button("取消", role: .cancel) {}
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private func killProcess(force: Bool) {
+        killing = true
+        Task {
+            try? await apiClient.killProcess(pid: process.pid, force: force)
+            killing = false
+        }
+    }
+
+    private func formatPercent(_ value: Double) -> String {
+        String(format: "%.1f%%", value)
     }
 }

@@ -88,9 +88,147 @@ public struct ProviderConfigPayload {
     }
 }
 
+public struct ProviderModelProbePayload {
+    public let apiKey: String
+    public let baseURL: String
+    public let `protocol`: String
+
+    public init(apiKey: String, baseURL: String, protocol: String) {
+        self.apiKey = apiKey
+        self.baseURL = baseURL
+        self.protocol = `protocol`
+    }
+
+    var body: [String: Any] {
+        [
+            "api_key": apiKey,
+            "base_url": baseURL,
+            "protocol": `protocol`
+        ]
+    }
+}
+
 private struct ProviderModelsResponse: Decodable {
     let provider: String
     let models: [String]
+}
+
+public struct DiscussionRoundMessageResponse: Decodable, Equatable {
+    public let participant: String
+    public let content: String
+    public let round: Int
+}
+
+public struct DiscussionRunResponse: Decodable, Equatable {
+    public let id: String
+    public let consensusReached: Bool
+    public let consensusScore: Double
+    public let roundsUsed: Int
+    public let finalPlan: String
+    public let history: [DiscussionRoundMessageResponse]
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case consensusReached = "consensus_reached"
+        case consensusScore = "consensus_score"
+        case roundsUsed = "rounds_used"
+        case finalPlan = "final_plan"
+        case history
+    }
+}
+
+public struct TaskCreationResponse: Decodable, Equatable {
+    public let taskID: String
+    public let status: String
+
+    private enum CodingKeys: String, CodingKey {
+        case taskID = "task_id"
+        case status
+    }
+}
+
+public struct AppAgentHistoryItem {
+    public let role: String
+    public let content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+
+    var body: [String: Any] {
+        [
+            "role": role,
+            "content": content
+        ]
+    }
+}
+
+public struct AppAgentAction: Codable, Equatable, Identifiable {
+    public let type: String
+    public let target: String?
+    public let payload: [String: String]
+
+    public var id: String {
+        "\(type):\(target ?? ""):\(payload.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","))"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case target
+        case payload
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        target = try container.decodeIfPresent(String.self, forKey: .target)
+        payload = try container.decodeIfPresent([String: String].self, forKey: .payload) ?? [:]
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        try container.encodeIfPresent(target, forKey: .target)
+        try container.encode(payload, forKey: .payload)
+    }
+}
+
+public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
+    public let title: String
+    public let content: String
+
+    public var id: String { title }
+}
+
+public struct AppAgentConfig: Decodable, Equatable {
+    public let provider: String
+    public let model: String
+    public let ready: Bool
+}
+
+public struct AppAgentConfigPayload {
+    public let provider: String
+    public let model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+
+    var body: [String: Any] {
+        [
+            "provider": provider,
+            "model": model
+        ]
+    }
+}
+
+public struct AppAgentResponse: Decodable, Equatable {
+    public let message: String
+    public let actions: [AppAgentAction]
+    public let knowledge: [AppAgentKnowledgeItem]
+    public let provider: String?
 }
 
 @Observable
@@ -128,20 +266,39 @@ public final class APIClient {
         try await get("/api/tasks")
     }
 
-    public func createTask(prompt: String, deviceID: String?) async throws -> TaskRecord {
+    public func createTask(prompt: String, deviceID: String?, executor: String = "codex", workdir: String = "") async throws -> TaskCreationResponse {
         let body: [String: Any] = [
             "prompt": prompt,
-            "device_id": deviceID ?? ""
+            "device_id": deviceID ?? "",
+            "executor": executor,
+            "workdir": workdir
         ]
         return try await post("/api/tasks", body: body)
     }
 
-    public func startDiscussion(topic: String, participants: [[String: String]]) async throws {
+    public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {
         let body: [String: Any] = [
             "topic": topic,
-            "participants": participants
+            "participants": participants,
+            "max_rounds": maxRounds
         ]
-        let _: EmptyResponse = try await post("/api/discussions", body: body)
+        return try await post("/api/discussions", body: body)
+    }
+
+    public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
+        let body: [String: Any] = [
+            "message": message,
+            "history": history.map(\.body)
+        ]
+        return try await post("/api/agent/chat", body: body)
+    }
+
+    public func fetchAgentConfig() async throws -> AppAgentConfig {
+        try await get("/api/agent/config")
+    }
+
+    public func updateAgentConfig(_ payload: AppAgentConfigPayload) async throws -> AppAgentConfig {
+        try await put("/api/agent/config", body: payload.body)
     }
 
     public func fetchProviders() async throws -> [LLMProviderInfo] {
@@ -155,6 +312,11 @@ public final class APIClient {
     public func fetchModels(provider name: String) async throws -> [String] {
         let encodedName = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
         let response: ProviderModelsResponse = try await get("/api/providers/\(encodedName)/models")
+        return response.models
+    }
+
+    public func probeModels(_ payload: ProviderModelProbePayload) async throws -> [String] {
+        let response: ProviderModelsResponse = try await post("/api/providers/probe-models", body: payload.body)
         return response.models
     }
 

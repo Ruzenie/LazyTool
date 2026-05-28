@@ -1,0 +1,251 @@
+import Foundation
+
+public enum AppAgentMessageRole: String, Codable {
+    case user
+    case assistant
+}
+
+public struct AppAgentMessage: Identifiable, Equatable, Codable {
+    public let id: UUID
+    public let role: AppAgentMessageRole
+    public var content: String
+    public let createdAt: Date
+    public let actions: [AppAgentAction]
+
+    public init(
+        id: UUID = UUID(),
+        role: AppAgentMessageRole,
+        content: String,
+        createdAt: Date = Date(),
+        actions: [AppAgentAction] = []
+    ) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+        self.actions = actions
+    }
+}
+
+public struct AppAgentSession: Identifiable, Equatable, Codable {
+    public let id: String
+    public var title: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var messages: [AppAgentMessage]
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String = "新会话",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        messages: [AppAgentMessage] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.messages = messages
+    }
+}
+
+@Observable
+public final class AppAgentViewModel {
+    public var sessions: [AppAgentSession] = []
+    public var selectedSessionID: String?
+    public var isSending = false
+    public var isLoadingConfig = false
+    public var errorMessage: String?
+    public var lastProvider: String?
+    public var lastKnowledge: [AppAgentKnowledgeItem] = []
+    public var config: AppAgentConfig?
+
+    private let apiClient: APIClient
+
+    public init(apiClient: APIClient) {
+        self.apiClient = apiClient
+        self.sessions = Self.loadPersistedSessions()
+        if sessions.isEmpty {
+            let session = AppAgentSession()
+            self.sessions = [session]
+            self.selectedSessionID = session.id
+        } else {
+            self.selectedSessionID = sessions.first?.id
+        }
+    }
+
+    public var selectedSession: AppAgentSession? {
+        guard let selectedSessionID else { return nil }
+        return sessions.first { $0.id == selectedSessionID }
+    }
+
+    public var messages: [AppAgentMessage] {
+        selectedSession?.messages ?? []
+    }
+
+    public func startNewSession() {
+        let session = AppAgentSession()
+        sessions.insert(session, at: 0)
+        selectedSessionID = session.id
+        errorMessage = nil
+        persistSessions()
+    }
+
+    public func selectSession(_ id: String) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        selectedSessionID = id
+        errorMessage = nil
+    }
+
+    public func deleteSession(_ id: String) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions.remove(at: index)
+        if sessions.isEmpty {
+            startNewSession()
+            return
+        }
+        if selectedSessionID == id {
+            selectedSessionID = sessions[min(index, sessions.count - 1)].id
+        }
+        persistSessions()
+    }
+
+    @MainActor
+    public func loadConfig() async {
+        guard !isLoadingConfig else { return }
+        isLoadingConfig = true
+        defer { isLoadingConfig = false }
+
+        do {
+            config = try await apiClient.fetchAgentConfig()
+        } catch {
+            config = nil
+        }
+    }
+
+    @MainActor
+    public func send(_ text: String) async -> AppAgentResponse? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSending else { return nil }
+
+        guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
+        let sessionID = sessions[sessionIndex].id
+
+        let history = sessions[sessionIndex].messages.suffix(30).map {
+            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
+        }
+        appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
+        updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
+        isSending = true
+        errorMessage = nil
+        defer { isSending = false }
+
+        do {
+            let response = try await apiClient.sendAgentMessage(trimmed, history: history)
+            lastProvider = response.provider
+            lastKnowledge = response.knowledge
+            config = try? await apiClient.fetchAgentConfig()
+            let assistantMessage = AppAgentMessage(
+                role: .assistant,
+                content: "",
+                actions: response.actions
+            )
+            appendMessage(
+                assistantMessage,
+                to: sessionIndex
+            )
+            Task {
+                await revealAssistantMessage(
+                    sessionID: sessionID,
+                    messageID: assistantMessage.id,
+                    text: response.message
+                )
+            }
+            return response
+        } catch {
+            errorMessage = error.localizedDescription
+            let text = "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
+            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
+            appendMessage(
+                assistantMessage,
+                to: sessionIndex
+            )
+            Task {
+                await revealAssistantMessage(
+                    sessionID: sessionID,
+                    messageID: assistantMessage.id,
+                    text: text
+                )
+            }
+            return nil
+        }
+    }
+
+    private func ensureSelectedSessionIndex() -> Int? {
+        if let selectedSessionID,
+           let index = sessions.firstIndex(where: { $0.id == selectedSessionID }) {
+            return index
+        }
+        if sessions.isEmpty {
+            let session = AppAgentSession()
+            sessions.insert(session, at: 0)
+            selectedSessionID = session.id
+            return 0
+        }
+        selectedSessionID = sessions[0].id
+        return 0
+    }
+
+    private func appendMessage(_ message: AppAgentMessage, to index: Int) {
+        guard sessions.indices.contains(index) else { return }
+        sessions[index].messages.append(message)
+        sessions[index].updatedAt = Date()
+        persistSessions()
+    }
+
+    private func updateSessionTitleIfNeeded(at index: Int, prompt: String) {
+        guard sessions.indices.contains(index), sessions[index].title == "新会话" else { return }
+        let compact = prompt.replacingOccurrences(of: "\n", with: " ")
+        sessions[index].title = String(compact.prefix(24))
+        persistSessions()
+    }
+
+    @MainActor
+    private func revealAssistantMessage(sessionID: String, messageID: UUID, text: String) async {
+        guard !text.isEmpty else { return }
+        var rendered = ""
+        for character in text {
+            rendered.append(character)
+            if let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }),
+               let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }) {
+                sessions[sessionIndex].messages[messageIndex].content = rendered
+                sessions[sessionIndex].updatedAt = Date()
+            }
+            try? await Task.sleep(nanoseconds: 14_000_000)
+        }
+        persistSessions()
+    }
+
+    private static func loadPersistedSessions() -> [AppAgentSession] {
+        guard let data = try? Data(contentsOf: sessionsURL) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([AppAgentSession].self, from: data)) ?? []
+    }
+
+    private func persistSessions() {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(sessions) else { return }
+        let directory = Self.sessionsURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: Self.sessionsURL, options: .atomic)
+    }
+
+    private static var sessionsURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool", isDirectory: true)
+            .appendingPathComponent("agent_sessions.json")
+    }
+}

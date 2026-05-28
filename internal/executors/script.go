@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -68,7 +69,15 @@ func (e *ScriptExecutor) Execute(ctx context.Context, task Task) (Result, error)
 }
 
 func buildEnv(ctx map[string]any) []string {
-	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin"}
+	env := os.Environ()
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		path = home + "/.opencode/bin:" + home + "/.local/bin:" + path
+	}
+	env = append(env, "PATH="+path)
 	for k, v := range ctx {
 		env = append(env, fmt.Sprintf("LAZY_%s=%v", strings.ToUpper(k), v))
 	}

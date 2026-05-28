@@ -32,6 +32,10 @@ providers:
     api_key: "${MIMO_TOKEN_PLAN_API_KEY}"
     default_model: "MiMo-Coding"
 
+agent:
+  provider: ""
+  model: ""
+
 discussion:
   max_rounds: 5
   max_tokens_per_turn: 500

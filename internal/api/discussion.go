@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
@@ -14,11 +15,12 @@ type StartDiscussionRequest struct {
 }
 
 type DiscussionResponse struct {
-	ID               string  `json:"id"`
-	ConsensusReached bool    `json:"consensus_reached"`
-	ConsensusScore   float64 `json:"consensus_score"`
-	RoundsUsed       int     `json:"rounds_used"`
-	FinalPlan        string  `json:"final_plan"`
+	ID               string                    `json:"id"`
+	ConsensusReached bool                      `json:"consensus_reached"`
+	ConsensusScore   float64                   `json:"consensus_score"`
+	RoundsUsed       int                       `json:"rounds_used"`
+	FinalPlan        string                    `json:"final_plan"`
+	History          []discussion.RoundMessage `json:"history"`
 }
 
 func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
@@ -59,9 +61,11 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(DiscussionResponse{
+		ID:               "discussion-" + time.Now().Format("20060102150405.000000000"),
 		ConsensusReached: result.ConsensusReached,
 		ConsensusScore:   result.ConsensusScore,
 		RoundsUsed:       result.RoundsUsed,
 		FinalPlan:        result.FinalPlan,
+		History:          result.History,
 	})
 }

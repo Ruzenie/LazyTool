@@ -20,10 +20,13 @@ public struct Discussion: Codable, Identifiable, Equatable {
         public let id: String
         public let name: String
         public let role: String
+        public let provider: String?
+        public let model: String?
+        public let system: String?
         public var stance: String?
 
-        public init(id: String, name: String, role: String, stance: String? = nil) {
-            self.id = id; self.name = name; self.role = role; self.stance = stance
+        public init(id: String, name: String, role: String, provider: String? = nil, model: String? = nil, system: String? = nil, stance: String? = nil) {
+            self.id = id; self.name = name; self.role = role; self.provider = provider; self.model = model; self.system = system; self.stance = stance
         }
     }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,6 +33,9 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", 400)
 		return
 	}
+	if req.Executor == "" {
+		req.Executor = "codex"
+	}
 
 	task := executors.Task{
 		ID:      fmt.Sprintf("manual-%d", time.Now().UnixNano()),
@@ -40,7 +44,14 @@ func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
-		result, _ := s.execMgr.Execute(r.Context(), req.Executor, task)
+		result, err := s.execMgr.Execute(context.Background(), req.Executor, task)
+		if err != nil {
+			result = executors.Result{
+				TaskID: task.ID,
+				Output: err.Error(),
+				Status: "failed",
+			}
+		}
 		s.store.SaveTaskResult(core.TaskResult{
 			TaskID:   result.TaskID,
 			Output:   result.Output,

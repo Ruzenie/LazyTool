@@ -5,6 +5,8 @@ package probes
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -62,11 +64,13 @@ func (p *MacOSProbe) poll() {
 	if err != nil {
 		return
 	}
+	processes, _ := listMacOSProcesses()
 	p.ch <- DeviceEvent{
 		DeviceID:   p.deviceID,
 		DeviceName: p.deviceName,
 		Platform:   "macos",
 		Apps:       apps,
+		Processes:  processes,
 		Timestamp:  time.Now(),
 	}
 }
@@ -137,4 +141,98 @@ func listMacOSApps() ([]RunningApp, error) {
 		}
 	}
 	return apps, nil
+}
+
+func listMacOSProcesses() ([]RunningProcess, error) {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,pcpu=,pmem=,comm=,args=").Output()
+	if err != nil {
+		return nil, err
+	}
+
+	processes := []RunningProcess{}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		pid, pidErr := strconv.Atoi(fields[0])
+		ppid, ppidErr := strconv.Atoi(fields[1])
+		cpu, cpuErr := strconv.ParseFloat(fields[2], 64)
+		mem, memErr := strconv.ParseFloat(fields[3], 64)
+		if pidErr != nil || ppidErr != nil || cpuErr != nil || memErr != nil {
+			continue
+		}
+		command := fields[4]
+		args := ""
+		if len(fields) > 5 {
+			args = strings.Join(fields[5:], " ")
+		}
+		name := processDisplayName(command, args)
+		kind, isAgent := classifyProcess(name, command, args)
+		processes = append(processes, RunningProcess{
+			PID:           pid,
+			PPID:          ppid,
+			Name:          name,
+			Command:       command,
+			Args:          args,
+			CPUPercent:    cpu,
+			MemoryPercent: mem,
+			Kind:          kind,
+			IsAgent:       isAgent,
+		})
+	}
+
+	sort.SliceStable(processes, func(i, j int) bool {
+		if processes[i].IsAgent != processes[j].IsAgent {
+			return processes[i].IsAgent
+		}
+		left := processes[i].CPUPercent + processes[i].MemoryPercent
+		right := processes[j].CPUPercent + processes[j].MemoryPercent
+		return left > right
+	})
+	if len(processes) > 180 {
+		processes = processes[:180]
+	}
+	return processes, nil
+}
+
+func processDisplayName(command, args string) string {
+	if idx := strings.Index(args, "/Applications/"); idx >= 0 {
+		rest := args[idx+len("/Applications/"):]
+		if end := strings.Index(rest, ".app/"); end > 0 {
+			return filepath.Base(rest[:end])
+		}
+	}
+	if args != "" {
+		first := strings.Fields(args)
+		if len(first) > 0 {
+			name := filepath.Base(first[0])
+			if name != "" && name != "." && name != "/" {
+				return name
+			}
+		}
+	}
+	name := filepath.Base(command)
+	if name == "" || name == "." || name == "/" {
+		return command
+	}
+	return name
+}
+
+func classifyProcess(name, command, args string) (string, bool) {
+	value := strings.ToLower(name + " " + command + " " + args)
+	agentNames := []string{"codex", "claude", "opencode", "aider", "gemini", "cursor-agent"}
+	for _, agent := range agentNames {
+		if strings.Contains(value, agent) {
+			return "agent", true
+		}
+	}
+	if strings.Contains(command, "/Applications/") || strings.Contains(args, "/Applications/") {
+		return "app", false
+	}
+	return "process", false
 }

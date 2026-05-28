@@ -21,7 +21,7 @@ func NewClaudeExecutor(model string) *ClaudeExecutor {
 
 func (e *ClaudeExecutor) Name() string           { return "claude-code" }
 func (e *ClaudeExecutor) Capabilities() []string { return []string{"code-gen", "refactor", "analysis"} }
-func (e *ClaudeExecutor) Status() ExecutorStatus  { return e.status }
+func (e *ClaudeExecutor) Status() ExecutorStatus { return e.status }
 
 func (e *ClaudeExecutor) Execute(ctx context.Context, task Task) (Result, error) {
 	e.status = StatusBusy
@@ -34,13 +34,14 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, task Task) (Result, error)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	args := []string{"-p", task.Prompt, "--output-format", "text"}
-	if task.Workdir != "" {
-		args = append(args, "--cwd", task.Workdir)
-	}
+	args := []string{"claude", "-p", task.Prompt, "--output-format", "text"}
 
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd := exec.CommandContext(ctx, "/bin/zsh", "-lc", shellJoin(args))
+	if task.Workdir != "" {
+		cmd.Dir = task.Workdir
+	}
+	cmd.Env = buildEnv(task.Context)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

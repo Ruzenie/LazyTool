@@ -1,0 +1,625 @@
+import SwiftUI
+
+public struct NewDiscussionView: View {
+    @Bindable private var viewModel: DiscussionViewModel
+    private let apiClient: APIClient
+    private let openAPISettings: () -> Void
+
+    @State private var topic = ""
+    @State private var maxRounds = 3
+    @State private var providers: [LLMProviderInfo] = []
+    @State private var providerModels: [String: [String]] = [:]
+    @State private var roleDrafts = DiscussionRoleDraft.defaults
+    @State private var isLoadingProviders = false
+    @State private var loadingModelProviders: Set<String> = []
+    @State private var localError: String?
+
+    public init(
+        viewModel: DiscussionViewModel,
+        apiClient: APIClient,
+        openAPISettings: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.apiClient = apiClient
+        self.openAPISettings = openAPISettings
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if let message = viewModel.errorMessage ?? localError {
+                    discussionStatus(message, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+                }
+                topicPanel
+                rolesPanel
+                actionBar
+            }
+            .frame(maxWidth: 920, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .background(Theme.workspace)
+        .task {
+            await loadProviders()
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 36, height: 36)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("新建讨论")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("为一个问题分配多个 AI 角色，自动拉齐方案和分歧。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            Spacer()
+            if viewModel.isStartingDiscussion {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .padding(18)
+        .feishuPanel()
+    }
+
+    private var topicPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("讨论目标")
+                .font(Theme.sectionTitleFont())
+                .foregroundStyle(Theme.textPrimary)
+
+            DiscussionTextArea(
+                title: "问题",
+                placeholder: "例如：把首页 Agent 做成真正能接管应用的方案怎么落地？",
+                text: $topic,
+                minHeight: 96
+            )
+
+            HStack(spacing: 8) {
+                Text("轮次")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                ForEach([2, 3, 5, 8], id: \.self) { round in
+                    DiscussionPillButton(title: "\(round)", isSelected: maxRounds == round) {
+                        maxRounds = round
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
+    private var rolesPanel: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI 角色")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("每个角色单独选择 provider、model 和 system prompt。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                DiscussionGhostButton(title: "添加角色", icon: "plus") {
+                    addRole()
+                }
+            }
+
+            if isLoadingProviders {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("加载模型供应商")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 72)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else if providers.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "network.slash")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("还没有可用的模型供应商，先去 API 设置里新增 provider。")
+                        .font(.system(size: 12))
+                    Spacer()
+                    DiscussionGhostButton(title: "API 设置", icon: "network") {
+                        openAPISettings()
+                    }
+                }
+                .foregroundStyle(Theme.textTertiary)
+                .padding(12)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                VStack(spacing: 12) {
+                    ForEach(roleDrafts.indices, id: \.self) { index in
+                        DiscussionRoleEditor(
+                            draft: $roleDrafts[index],
+                            providers: providers,
+                            modelChoices: modelChoices(for: roleDrafts[index].provider),
+                            isLoadingModels: loadingModelProviders.contains(roleDrafts[index].provider),
+                            canRemove: roleDrafts.count > 2,
+                            onRemove: {
+                                removeRole(id: roleDrafts[index].id)
+                            },
+                            onLoadModels: {
+                                Task { await loadModels(for: roleDrafts[index].provider) }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 10) {
+            DiscussionGhostButton(title: "取消", icon: "xmark") {
+                viewModel.cancelNewDiscussion()
+            }
+            .disabled(viewModel.isStartingDiscussion)
+            Spacer()
+            DiscussionPrimaryButton(title: viewModel.isStartingDiscussion ? "讨论中" : "开始讨论", icon: "play.fill") {
+                startDiscussion()
+            }
+            .disabled(!canStart || viewModel.isStartingDiscussion)
+        }
+    }
+
+    private var canStart: Bool {
+        !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            roleDrafts.count >= 2 &&
+            roleDrafts.allSatisfy { draft in
+                !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    !draft.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    !draft.provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    !draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+    }
+
+    private func startDiscussion() {
+        localError = nil
+        guard canStart else {
+            localError = "需要填写讨论目标，并至少配置两个完整 AI 角色。"
+            return
+        }
+        let participants = roleDrafts.map {
+            Discussion.Participant(
+                id: $0.id,
+                name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                role: $0.role.trimmingCharacters(in: .whitespacesAndNewlines),
+                provider: $0.provider.trimmingCharacters(in: .whitespacesAndNewlines),
+                model: $0.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                system: $0.system.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        Task {
+            await viewModel.createDiscussion(
+                topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
+                maxRounds: maxRounds,
+                participants: participants
+            )
+        }
+    }
+
+    @MainActor
+    private func loadProviders() async {
+        isLoadingProviders = true
+        localError = nil
+        defer { isLoadingProviders = false }
+
+        do {
+            providers = try await apiClient.fetchProviders()
+            providerModels = Dictionary(uniqueKeysWithValues: providers.map { ($0.name, $0.models) })
+            applyDefaultProviderIfNeeded()
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadModels(for providerName: String) async {
+        guard !providerName.isEmpty else { return }
+        loadingModelProviders.insert(providerName)
+        localError = nil
+        defer { loadingModelProviders.remove(providerName) }
+
+        do {
+            providerModels[providerName] = try await apiClient.fetchModels(provider: providerName)
+        } catch {
+            localError = error.localizedDescription
+        }
+    }
+
+    private func modelChoices(for providerName: String) -> [String] {
+        guard let provider = providers.first(where: { $0.name == providerName }) else { return [] }
+        return providerModels[providerName] ?? provider.models
+    }
+
+    private func applyDefaultProviderIfNeeded() {
+        guard let provider = providers.first else { return }
+        for index in roleDrafts.indices where roleDrafts[index].provider.isEmpty {
+            roleDrafts[index].provider = provider.name
+            roleDrafts[index].model = provider.defaultModel
+        }
+    }
+
+    private func addRole() {
+        var draft = DiscussionRoleDraft(
+            name: "执行官",
+            role: "落地执行",
+            system: "把讨论收敛成可执行步骤，关注成本、依赖、验证方式和下一步。"
+        )
+        if let provider = providers.first {
+            draft.provider = provider.name
+            draft.model = provider.defaultModel
+        }
+        roleDrafts.append(draft)
+    }
+
+    private func removeRole(id: String) {
+        guard roleDrafts.count > 2 else { return }
+        roleDrafts.removeAll { $0.id == id }
+    }
+
+    private func discussionStatus(_ message: String, color: Color, icon: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+            Text(message)
+                .font(.system(size: 12))
+            Spacer()
+        }
+        .foregroundStyle(color)
+        .padding(12)
+        .background(color.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+}
+
+private struct DiscussionRoleDraft: Identifiable, Equatable {
+    let id = UUID().uuidString
+    var name: String
+    var role: String
+    var provider = ""
+    var model = ""
+    var system: String
+
+    static let defaults: [DiscussionRoleDraft] = [
+        DiscussionRoleDraft(
+            name: "产品负责人",
+            role: "产品决策",
+            system: "从用户目标、体验路径和范围控制出发，指出应该做什么以及不该做什么。"
+        ),
+        DiscussionRoleDraft(
+            name: "系统架构师",
+            role: "技术方案",
+            system: "从架构、数据流、接口边界和长期可维护性出发，给出清晰技术方案。"
+        ),
+        DiscussionRoleDraft(
+            name: "风险审查",
+            role: "反方质疑",
+            system: "主动找出方案中的风险、缺口、成本和验证盲点，并提出修正建议。"
+        )
+    ]
+}
+
+private struct DiscussionRoleEditor: View {
+    @Binding var draft: DiscussionRoleDraft
+    let providers: [LLMProviderInfo]
+    let modelChoices: [String]
+    let isLoadingModels: Bool
+    let canRemove: Bool
+    let onRemove: () -> Void
+    let onLoadModels: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                DiscussionTextField(title: "名称", placeholder: "角色名称", text: $draft.name, width: 180)
+                DiscussionTextField(title: "职责", placeholder: "例如：技术方案", text: $draft.role, width: 220)
+                Spacer()
+                if canRemove {
+                    DiscussionIconButton(icon: "trash", help: "删除角色", action: onRemove)
+                }
+            }
+
+            providerGrid
+
+            HStack(alignment: .center, spacing: 10) {
+                DiscussionTextField(title: "模型", placeholder: "model-id", text: $draft.model)
+                DiscussionGhostButton(title: isLoadingModels ? "拉取中" : "拉取模型", icon: "antenna.radiowaves.left.and.right", action: onLoadModels)
+                    .disabled(draft.provider.isEmpty || isLoadingModels)
+            }
+
+            if !modelChoices.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(modelChoices, id: \.self) { model in
+                        DiscussionModelChip(title: model, isSelected: draft.model == model) {
+                            draft.model = model
+                        }
+                    }
+                }
+            }
+
+            DiscussionTextArea(
+                title: "System Prompt",
+                placeholder: "告诉这个 AI 角色应该如何思考和发言",
+                text: $draft.system,
+                minHeight: 76
+            )
+        }
+        .padding(14)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var providerGrid: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Provider")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(providers) { provider in
+                    DiscussionProviderButton(
+                        title: providerDisplayName(provider.name),
+                        subtitle: provider.defaultModel,
+                        isSelected: draft.provider == provider.name
+                    ) {
+                        draft.provider = provider.name
+                        if draft.model.isEmpty {
+                            draft.model = provider.defaultModel
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func providerDisplayName(_ name: String) -> String {
+        name
+            .split(separator: "-")
+            .map { $0.capitalized }
+            .joined(separator: " ")
+    }
+}
+
+private struct DiscussionTextField: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var width: CGFloat = 280
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(width: width, height: 34)
+                .background(Theme.panelBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Theme.separator, lineWidth: Theme.hairline)
+                }
+        }
+    }
+}
+
+private struct DiscussionTextArea: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var minHeight: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(placeholder)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 11)
+                }
+                TextEditor(text: $text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textPrimary)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+            }
+            .frame(minHeight: minHeight)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+    }
+}
+
+private struct DiscussionProviderButton: View {
+    let title: String
+    let subtitle: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle.isEmpty ? "未设置默认模型" : subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(isSelected ? Theme.primarySoft : Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionModelChip: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+            }
+            .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(isSelected ? Theme.primarySoft : Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(title)
+    }
+}
+
+private struct DiscussionPillButton: View {
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isSelected ? .white : Theme.textSecondary)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(isSelected ? Theme.primary : Theme.panelBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionPrimaryButton: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(Theme.primary)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionGhostButton: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Theme.hoverBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionIconButton: View {
+    let icon: String
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.danger)
+                .frame(width: 32, height: 32)
+                .background(Theme.danger.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+    }
+}
