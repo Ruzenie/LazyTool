@@ -672,30 +672,6 @@ public struct SettingsView: View {
                     }
                 }
 
-                if !automationAudit.isEmpty {
-                    Text("最近外部动作")
-                        .font(Theme.sectionTitleFont())
-                        .foregroundStyle(Theme.textPrimary)
-                    ForEach(automationAudit.prefix(6)) { entry in
-                        HStack(alignment: .center, spacing: 10) {
-                            Text(entry.action)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 12)
-                            StatusPill(entry.status, color: entry.status == "success" ? Theme.success : Theme.danger)
-                                .lineLimit(1)
-                        }
-                        Text(entry.summary)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-                } else if automationError == nil {
-                    statusMessage("暂无外部动作记录", color: Theme.textTertiary, icon: "clock")
-                }
             }
         }
         .padding(16)

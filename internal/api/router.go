@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -25,6 +27,11 @@ type Server struct {
 	cfgPath          string
 	cfgMu            sync.RWMutex
 	automationBridge *automation.Bridge
+	cancel           context.CancelFunc
+
+	deviceCacheMu   sync.Mutex
+	deviceCacheTime time.Time
+	deviceCacheVal  string
 }
 
 type DiscussionCfg struct {
@@ -34,6 +41,7 @@ type DiscussionCfg struct {
 }
 
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		store:         store,
 		bus:           bus,
@@ -43,6 +51,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		cfg:           cfg,
 		cfgPath:       cfgPath,
 		llmClient:     llm,
+		cancel:        cancel,
 	}
 	automationDir := userAutomationDirectory()
 	automationStore := automation.NewStore(automationDir)
@@ -59,8 +68,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 			"dev.run_cli_task":             automation.NewDevTaskAdapter(s),
 		},
 	)
-	go s.hub.Run()
-	go s.forwardEvents()
+	go s.forwardEvents(ctx)
 	return s
 }
 
@@ -107,11 +115,13 @@ func userAutomationDirectory() string {
 	return filepath.Join(os.TempDir(), "LazyTool")
 }
 
-func (s *Server) forwardEvents() {
+func (s *Server) forwardEvents(ctx context.Context) {
 	ch := s.bus.Subscribe("device.update")
 	taskCh := s.bus.Subscribe("task.completed")
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case ev := <-ch:
 			s.hub.Broadcast(WSMessage{Type: "device.update", Data: ev.Payload})
 		case ev := <-taskCh:

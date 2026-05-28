@@ -29,7 +29,7 @@ func (b *EventBus) Unsubscribe(eventType string, ch <-chan Event) {
 	defer b.mu.Unlock()
 	subs := b.subs[eventType]
 	for i, s := range subs {
-		if s == ch {
+		if (<-chan Event)(s) == ch {
 			b.subs[eventType] = append(subs[:i], subs[i+1:]...)
 			return
 		}

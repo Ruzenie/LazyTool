@@ -27,8 +27,6 @@ func NewWSHub() *WSHub {
 	return &WSHub{clients: make(map[*websocket.Conn]bool)}
 }
 
-func (h *WSHub) Run() {}
-
 func (h *WSHub) Add(conn *websocket.Conn) {
 	h.mu.Lock()
 	h.clients[conn] = true
@@ -45,11 +43,15 @@ func (h *WSHub) Remove(conn *websocket.Conn) {
 func (h *WSHub) Broadcast(msg WSMessage) {
 	data, _ := json.Marshal(msg)
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	var failed []*websocket.Conn
 	for conn := range h.clients {
 		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-			go h.Remove(conn)
+			failed = append(failed, conn)
 		}
+	}
+	h.mu.RUnlock()
+	for _, conn := range failed {
+		h.Remove(conn)
 	}
 }
 

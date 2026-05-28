@@ -23,11 +23,35 @@ func (r *fakeRunner) Run(ctx context.Context, name string, args ...string) (stri
 	return r.output, r.err
 }
 
-func TestMacAdapterOpenApp(t *testing.T) {
-	runner := &fakeRunner{}
+type scriptedCommandResult struct {
+	output string
+	err    error
+}
+
+type scriptedRunner struct {
+	commands []recordedCommand
+	results  []scriptedCommandResult
+}
+
+func (r *scriptedRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	r.commands = append(r.commands, recordedCommand{name: name, args: args})
+	index := len(r.commands) - 1
+	if index >= len(r.results) {
+		return "", nil
+	}
+	return r.results[index].output, r.results[index].err
+}
+
+func TestMacAdapterOpenAppUsesResolvedBundleID(t *testing.T) {
+	runner := &scriptedRunner{
+		results: []scriptedCommandResult{
+			{output: "com.bot.pc.doubao\n"},
+			{},
+		},
+	}
 	adapter := NewCommandAdapter(runner)
 	receipt, err := adapter.Execute(context.Background(), Preview{
-		ID: "preview-1", Action: "macos.open_app", Target: "Feishu", DeviceID: "local-mac", Risk: RiskLow,
+		ID: "preview-1", Action: "macos.open_app", Target: "豆包", DeviceID: "local-mac", Risk: RiskLow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -35,10 +59,52 @@ func TestMacAdapterOpenApp(t *testing.T) {
 	if receipt.Status != "success" {
 		t.Fatalf("status %s", receipt.Status)
 	}
+	if len(runner.commands) != 2 {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+	if runner.commands[0].name != "osascript" || len(runner.commands[0].args) != 2 || runner.commands[0].args[0] != "-e" {
+		t.Fatalf("unexpected resolve command: %#v", runner.commands)
+	}
+	if runner.commands[1].name != "open" || strings.Join(runner.commands[1].args, " ") != "-b com.bot.pc.doubao" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestMacAdapterOpenAppFallsBackToAppNameWhenBundleIDIsNotResolved(t *testing.T) {
+	runner := &scriptedRunner{
+		results: []scriptedCommandResult{
+			{output: "execution error: application not found", err: errors.New("exit status 1")},
+			{},
+		},
+	}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "macos.open_app", Target: "Feishu", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.commands) != 2 {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+	if runner.commands[1].name != "open" || strings.Join(runner.commands[1].args, " ") != "-a Feishu" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestMacAdapterOpenAppOpensBundleIDDirectly(t *testing.T) {
+	runner := &scriptedRunner{}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "macos.open_app", Target: "com.bot.pc.doubao", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(runner.commands) != 1 {
 		t.Fatalf("unexpected commands: %#v", runner.commands)
 	}
-	if runner.commands[0].name != "open" || len(runner.commands[0].args) != 2 || runner.commands[0].args[0] != "-a" || runner.commands[0].args[1] != "Feishu" {
+	if runner.commands[0].name != "open" || strings.Join(runner.commands[0].args, " ") != "-b com.bot.pc.doubao" {
 		t.Fatalf("unexpected commands: %#v", runner.commands)
 	}
 }

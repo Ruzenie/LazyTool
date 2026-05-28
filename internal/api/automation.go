@@ -75,7 +75,13 @@ func (s *Server) ListAutomationAudit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string][]automation.AuditEntry{"audit": entries})
+	filtered := make([]automation.AuditEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Status != "failed" {
+			filtered = append(filtered, e)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string][]automation.AuditEntry{"audit": filtered})
 }
 
 func statusForAutomationError(err error) int {

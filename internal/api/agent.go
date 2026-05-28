@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
@@ -146,6 +147,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 - 不要编造已经执行的外部操作。
 - 用户想控制外部应用、打开 URL、运行快捷指令、读取当前窗口上下文或驱动开发 CLI 时，用 automation_request。
 - automation_request 只描述 capability 和参数，不要生成脚本，不要声称已经执行。
+- automation_request 的 target 字段必须使用用户原文中的应用名称，不要自行推断或补充后缀。
 - 外部应用动作必须等待 LazyTool 展示预览并由用户确认。
 - 用户想配置模型/API 时，用 navigate settings + open_settings api。
 - 用户想自动化或创建规则时，用 navigate rules + start_rule。
@@ -365,10 +367,10 @@ func (s *Server) agentKnowledge() []AgentKnowledgeItem {
 		{Title: "文档知识系统", Content: "当前版本使用应用状态和内置功能说明作为检索上下文；后续可接入文件索引、向量库和权限系统。"},
 	}
 
-	if devices, err := s.store.ListDevices(); err == nil {
+	if summary := s.cachedDeviceSummary(); summary != "" {
 		items = append(items, AgentKnowledgeItem{
 			Title:   "设备状态",
-			Content: summarizeDevices(devices),
+			Content: summary,
 		})
 	}
 	if tasks, err := s.store.ListTaskResults(8); err == nil {
@@ -812,4 +814,19 @@ func extractPID(value string) int {
 		}
 	}
 	return 0
+}
+
+func (s *Server) cachedDeviceSummary() string {
+	s.deviceCacheMu.Lock()
+	defer s.deviceCacheMu.Unlock()
+	if time.Since(s.deviceCacheTime) < 5*time.Second && s.deviceCacheVal != "" {
+		return s.deviceCacheVal
+	}
+	devices, err := s.store.ListDevices()
+	if err != nil || len(devices) == 0 {
+		return ""
+	}
+	s.deviceCacheVal = summarizeDevices(devices)
+	s.deviceCacheTime = time.Now()
+	return s.deviceCacheVal
 }

@@ -118,8 +118,7 @@ func (a *CommandAdapter) execute(ctx context.Context, preview Preview) (string, 
 		if target == "" {
 			return "", fmt.Errorf("target app is required")
 		}
-		output, err := a.runner.Run(ctx, "open", "-a", target)
-		return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
+		return a.openApp(ctx, target)
 	case "browser.open_url":
 		url := strings.TrimSpace(preview.Parameters["url"])
 		if url == "" {
@@ -186,6 +185,71 @@ end tell`
 	default:
 		return "", fmt.Errorf("command adapter does not support %s", preview.Action)
 	}
+}
+
+func (a *CommandAdapter) openApp(ctx context.Context, target string) (string, error) {
+	if looksLikeBundleID(target) {
+		output, err := a.runner.Run(ctx, "open", "-b", target)
+		return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
+	}
+	if bundleID, ok := a.resolveAppBundleID(ctx, target); ok {
+		output, err := a.runner.Run(ctx, "open", "-b", bundleID)
+		return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
+	}
+	output, err := a.runner.Run(ctx, "open", "-a", target)
+	if err == nil {
+		return fmt.Sprintf("已打开或切换到 %s", target), nil
+	}
+	if resolved := a.fuzzyResolveApp(ctx, target); resolved != "" {
+		output2, err2 := a.runner.Run(ctx, "open", "-a", resolved)
+		if err2 == nil {
+			return fmt.Sprintf("已打开或切换到 %s", resolved), nil
+		}
+		return fmt.Sprintf("已打开或切换到 %s", resolved), commandError(err2, output2)
+	}
+	return fmt.Sprintf("已打开或切换到 %s", target), commandError(err, output)
+}
+
+func (a *CommandAdapter) fuzzyResolveApp(ctx context.Context, target string) string {
+	query := fmt.Sprintf("kMDItemKind == 'Application' && kMDItemDisplayName == '*%s*'c", target)
+	output, err := a.runner.Run(ctx, "mdfind", query)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, ".app") {
+			return line
+		}
+	}
+	return ""
+}
+
+func (a *CommandAdapter) resolveAppBundleID(ctx context.Context, target string) (string, bool) {
+	script := fmt.Sprintf("id of application %q", target)
+	output, err := a.runner.Run(ctx, "osascript", "-e", script)
+	if err != nil {
+		return "", false
+	}
+	bundleID := strings.TrimSpace(output)
+	if !looksLikeBundleID(bundleID) {
+		return "", false
+	}
+	return bundleID, true
+}
+
+func looksLikeBundleID(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || !strings.Contains(value, ".") || strings.ContainsAny(value, " \t\n/") {
+		return false
+	}
+	parts := strings.Split(value, ".")
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func commandError(err error, output string) error {
