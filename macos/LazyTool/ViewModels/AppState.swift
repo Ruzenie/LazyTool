@@ -29,6 +29,9 @@ public final class AppState {
     public let apiClient: APIClient
     public let wsClient: WebSocketClient
     public let deviceVM: DeviceViewModel
+    public let ruleVM: RuleViewModel
+    public let discussionVM: DiscussionViewModel
+    public let taskVM: TaskViewModel
 
     public init() {
         let binaryPath = Bundle.main.path(forResource: "lazy-tool-server", ofType: nil)
@@ -37,6 +40,9 @@ public final class AppState {
         apiClient = APIClient()
         wsClient = WebSocketClient()
         deviceVM = DeviceViewModel(apiClient: apiClient)
+        ruleVM = RuleViewModel(apiClient: apiClient)
+        discussionVM = DiscussionViewModel(apiClient: apiClient)
+        taskVM = TaskViewModel(apiClient: apiClient)
     }
 
     public func bootstrap() async {
@@ -47,6 +53,10 @@ public final class AppState {
             await deviceVM.loadDevices()
             wsClient.onDeviceUpdate = { [weak self] device in
                 self?.deviceVM.updateDevice(device)
+            }
+            await taskVM.loadTasks()
+            wsClient.onTaskCompleted = { [weak self] task in
+                self?.taskVM.addTask(task)
             }
         } catch {
             serverState = .error
