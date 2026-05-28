@@ -137,11 +137,14 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	system := `你是 LazyTool 的应用驱动 AI。你的任务是理解用户意图，并返回可以驱动整个应用的结构化动作。
 
 必须只返回 JSON，不要 Markdown，不要解释 JSON 外的内容。格式：
-{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|tasks|settings"},{"type":"open_settings","target":"general|api|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode|script","prompt":"要交给执行器的任务","workdir":""}},{"type":"refresh","target":"devices|tasks"}]}
+{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|tasks|settings"},{"type":"open_settings","target":"general|api|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode|script","prompt":"要交给执行器的任务","workdir":""}},{"type":"automation_request","payload":{"capability":"macos.open_app|browser.open_url|dev.run_cli_task|lark.open_search|shortcut.run|macos.read_frontmost_context","target":"目标应用或工具","url":"https://example.com","prompt":"任务内容","query":"搜索关键词","shortcut":"快捷指令名称","device_id":"local-mac"}},{"type":"refresh","target":"devices|tasks"}]}
 
 约束：
 - 只能控制 LazyTool 内部页面和工作流。
 - 不要编造已经执行的外部操作。
+- 用户想控制外部应用、打开 URL、运行快捷指令、读取当前窗口上下文或驱动开发 CLI 时，用 automation_request。
+- automation_request 只描述 capability 和参数，不要生成脚本，不要声称已经执行。
+- 外部应用动作必须等待 LazyTool 展示预览并由用户确认。
 - 用户想配置模型/API 时，用 navigate settings + open_settings api。
 - 用户想自动化或创建规则时，用 navigate rules + start_rule。
 - 用户想看设备或状态时，用 navigate devices + refresh devices。
@@ -255,7 +258,7 @@ func normalizeAgentActions(actions []AgentAction) []AgentAction {
 			action.Payload = map[string]string{}
 		}
 		switch action.Type {
-		case "navigate", "open_settings", "start_rule", "start_discussion", "confirm_kill_process", "kill_process", "run_executor", "refresh":
+		case "navigate", "open_settings", "start_rule", "start_discussion", "confirm_kill_process", "kill_process", "run_executor", "refresh", "automation_request":
 			if action.Type == "kill_process" {
 				action.Type = "confirm_kill_process"
 			}
@@ -689,6 +692,24 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 	}
 
 	switch {
+	case containsAny(lower, "打开") && firstURL(message) != "":
+		actions = append(actions, AgentAction{
+			Type: "automation_request",
+			Payload: map[string]string{
+				"capability": "browser.open_url",
+				"url":        firstURL(message),
+				"device_id":  "local-mac",
+			},
+		})
+	case containsAny(lower, "打开飞书", "切到飞书"):
+		actions = append(actions, AgentAction{
+			Type: "automation_request",
+			Payload: map[string]string{
+				"capability": "macos.open_app",
+				"target":     "飞书",
+				"device_id":  "local-mac",
+			},
+		})
 	case containsAny(lower, "api", "模型", "provider", "供应商", "key", "密钥"):
 		addSettings("api")
 	case containsAny(lower, "通知", "铃铛", "消息"):
@@ -755,6 +776,16 @@ func containsAny(value string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+func firstURL(value string) string {
+	for _, field := range strings.Fields(value) {
+		cleaned := strings.Trim(field, "，。,.!?！？\"'")
+		if strings.HasPrefix(cleaned, "http://") || strings.HasPrefix(cleaned, "https://") {
+			return cleaned
+		}
+	}
+	return ""
 }
 
 func extractPID(value string) int {
