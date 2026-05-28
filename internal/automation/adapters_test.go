@@ -1,0 +1,87 @@
+package automation
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+type recordedCommand struct {
+	name string
+	args []string
+}
+
+type fakeRunner struct {
+	commands []recordedCommand
+	output   string
+	err      error
+}
+
+func (r *fakeRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	r.commands = append(r.commands, recordedCommand{name: name, args: args})
+	return r.output, r.err
+}
+
+func TestMacAdapterOpenApp(t *testing.T) {
+	runner := &fakeRunner{}
+	adapter := NewCommandAdapter(runner)
+	receipt, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "macos.open_app", Target: "Feishu", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Status != "success" {
+		t.Fatalf("status %s", receipt.Status)
+	}
+	if len(runner.commands) != 1 || runner.commands[0].name != "open" || runner.commands[0].args[0] != "-a" || runner.commands[0].args[1] != "Feishu" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestBrowserOpenURL(t *testing.T) {
+	runner := &fakeRunner{}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "browser.open_url", Target: "Google Chrome", DeviceID: "local-mac", Risk: RiskLow,
+		Parameters: map[string]string{"url": "https://example.com"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.commands[0].name != "open" || runner.commands[0].args[0] != "-a" || runner.commands[0].args[2] != "https://example.com" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestShortcutRun(t *testing.T) {
+	runner := &fakeRunner{}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "shortcut.run", Target: "Daily Summary", DeviceID: "local-mac", Risk: RiskLow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.commands[0].name != "shortcuts" || strings.Join(runner.commands[0].args, " ") != "run Daily Summary" {
+		t.Fatalf("unexpected commands: %#v", runner.commands)
+	}
+}
+
+func TestLarkOpenSearchUsesAppleScript(t *testing.T) {
+	runner := &fakeRunner{}
+	adapter := NewCommandAdapter(runner)
+	_, err := adapter.Execute(context.Background(), Preview{
+		ID: "preview-1", Action: "lark.open_search", Target: "飞书", DeviceID: "local-mac", Risk: RiskMedium,
+		Parameters: map[string]string{"query": "张三"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.commands[0].name != "osascript" {
+		t.Fatalf("expected osascript, got %#v", runner.commands)
+	}
+	if !strings.Contains(strings.Join(runner.commands[0].args, " "), "keystroke") {
+		t.Fatalf("expected keystroke script, got %#v", runner.commands[0].args)
+	}
+}
