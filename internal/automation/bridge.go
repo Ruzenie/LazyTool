@@ -14,6 +14,7 @@ var (
 	ErrPermissionRequired      = errors.New("permission_required")
 	ErrConfirmationRequired    = errors.New("confirmation_required")
 	ErrPreviewNotFound         = errors.New("preview_not_found")
+	ErrBridgeNotConfigured     = errors.New("bridge_not_configured")
 )
 
 type PermissionChecker interface {
@@ -38,6 +39,9 @@ func NewBridge(store *Store, permissions PermissionChecker, adapters map[string]
 }
 
 func (b *Bridge) Preview(intent Intent) (Preview, error) {
+	if !b.configured() {
+		return Preview{}, ErrBridgeNotConfigured
+	}
 	intent.Capability = strings.TrimSpace(intent.Capability)
 	if intent.DeviceID == "" {
 		intent.DeviceID = "local-mac"
@@ -77,11 +81,22 @@ func (b *Bridge) Preview(intent Intent) (Preview, error) {
 }
 
 func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, error) {
+	if !b.configured() {
+		return Receipt{}, ErrBridgeNotConfigured
+	}
 	preview, ok := b.store.GetPreview(req.PreviewID)
 	if !ok {
 		return Receipt{}, ErrPreviewNotFound
 	}
-	policy, _ := PolicyFor(preview.Action)
+	policy, ok := PolicyFor(preview.Action)
+	if !ok {
+		return Receipt{}, ErrUnsupportedCapability
+	}
+	for _, permission := range policy.Permissions {
+		if !b.permissions.Granted(permission) {
+			return Receipt{}, fmt.Errorf("%w: %s", ErrPermissionRequired, permission)
+		}
+	}
 	if policy.RequiresConfirmation(preview.Whitelisted) && !req.Confirmed {
 		return Receipt{}, ErrConfirmationRequired
 	}
@@ -90,24 +105,19 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 		return Receipt{}, ErrUnsupportedCapability
 	}
 	receipt, err := adapter.Execute(ctx, preview)
-	if err != nil && receipt.ID == "" {
-		receipt = Receipt{
-			ID:        fmt.Sprintf("automation-%d", time.Now().UnixNano()),
-			PreviewID: preview.ID,
-			Status:    "failed",
-			Action:    preview.Action,
-			Target:    preview.Target,
-			DeviceID:  preview.DeviceID,
-			Summary:   err.Error(),
-			Risk:      preview.Risk,
-			Error:     err.Error(),
-			CreatedAt: time.Now(),
+	receipt = fillReceiptDefaults(receipt, preview)
+	if err != nil {
+		if receipt.Status == "" {
+			receipt.Status = "failed"
+		}
+		if receipt.Summary == "" {
+			receipt.Summary = err.Error()
+		}
+		if receipt.Error == "" {
+			receipt.Error = err.Error()
 		}
 	}
-	if req.RememberForLowRisk && policy.AllowsWhitelist() {
-		_ = b.store.SetWhitelist(WhitelistKey{Action: preview.Action, Target: preview.Target, DeviceID: preview.DeviceID}, true)
-	}
-	_ = b.store.AppendAudit(AuditEntry{
+	auditErr := b.store.AppendAudit(AuditEntry{
 		ID:        receipt.ID,
 		PreviewID: preview.ID,
 		Action:    preview.Action,
@@ -120,15 +130,58 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 		Params:    preview.Parameters,
 		CreatedAt: receipt.CreatedAt,
 	})
+	if auditErr != nil {
+		return receipt, errors.Join(err, fmt.Errorf("append automation audit: %w", auditErr))
+	}
+	if err == nil && receipt.Status == "success" && req.RememberForLowRisk && policy.AllowsWhitelist() {
+		if whitelistErr := b.store.SetWhitelist(WhitelistKey{Action: preview.Action, Target: preview.Target, DeviceID: preview.DeviceID}, true); whitelistErr != nil {
+			return receipt, fmt.Errorf("set automation whitelist: %w", whitelistErr)
+		}
+	}
 	return receipt, err
 }
 
 func (b *Bridge) Permissions() []PermissionStatus {
+	if !b.configured() {
+		return []PermissionStatus{}
+	}
 	return b.permissions.Status()
 }
 
 func (b *Bridge) Audit(limit int) ([]AuditEntry, error) {
+	if b == nil || b.store == nil {
+		return nil, ErrBridgeNotConfigured
+	}
 	return b.store.ListAudit(limit)
+}
+
+func (b *Bridge) configured() bool {
+	return b != nil && b.store != nil && b.permissions != nil
+}
+
+func fillReceiptDefaults(receipt Receipt, preview Preview) Receipt {
+	if receipt.ID == "" {
+		receipt.ID = fmt.Sprintf("automation-%d", time.Now().UnixNano())
+	}
+	if receipt.PreviewID == "" {
+		receipt.PreviewID = preview.ID
+	}
+	if receipt.Action == "" {
+		receipt.Action = preview.Action
+	}
+	if receipt.Target == "" {
+		receipt.Target = preview.Target
+	}
+	if receipt.DeviceID == "" {
+		receipt.DeviceID = preview.DeviceID
+	}
+	if receipt.Risk == "" {
+		receipt.Risk = preview.Risk
+	}
+	if receipt.CreatedAt.IsZero() {
+		receipt.CreatedAt = time.Now()
+	}
+	return receipt
 }
 
 func summaryFor(intent Intent) string {

@@ -3,7 +3,11 @@ package automation
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 type fakePermissionChecker struct {
@@ -119,5 +123,156 @@ func TestBridgeExecuteSuccessAudits(t *testing.T) {
 	}
 	if !store.IsWhitelisted(WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}) {
 		t.Fatal("low risk action should be whitelisted when requested")
+	}
+}
+
+func TestBridgeExecuteReturnsAuditAppendErrorWithReceipt(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := os.WriteFile(filepath.Join(dir, "automation_audit.json"), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{ID: "receipt-1", Status: "success", Summary: "opened", CreatedAt: time.Now()}},
+	})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if err == nil || !strings.Contains(err.Error(), "append automation audit") {
+		t.Fatalf("expected audit append error, got %v", err)
+	}
+	if receipt.ID == "" || receipt.PreviewID != preview.ID || receipt.Status != "success" {
+		t.Fatalf("receipt should be populated: %#v", receipt)
+	}
+}
+
+func TestBridgeExecuteDoesNotWhitelistFailedExecution(t *testing.T) {
+	store := NewStore(t.TempDir())
+	adapterErr := errors.New("adapter failed")
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{err: adapterErr},
+	})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true, RememberForLowRisk: true})
+	if !errors.Is(err, adapterErr) {
+		t.Fatalf("expected adapter error, got %v", err)
+	}
+	if store.IsWhitelisted(WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}) {
+		t.Fatal("failed action should not be whitelisted")
+	}
+}
+
+func TestBridgeExecuteReturnsWhitelistPersistenceErrorWithReceipt(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := os.Mkdir(filepath.Join(dir, "automation_whitelist.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{ID: "receipt-1", Status: "success", Summary: "opened", CreatedAt: time.Now()}},
+	})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true, RememberForLowRisk: true})
+	if err == nil || !strings.Contains(err.Error(), "set automation whitelist") {
+		t.Fatalf("expected whitelist persistence error, got %v", err)
+	}
+	if receipt.ID == "" || receipt.PreviewID != preview.ID || receipt.Status != "success" {
+		t.Fatalf("receipt should be populated: %#v", receipt)
+	}
+}
+
+func TestBridgeExecuteRejectsStoredUnsupportedPreview(t *testing.T) {
+	store := NewStore(t.TempDir())
+	store.SavePreview(Preview{ID: "preview-unsupported", Action: "unsupported.action", DeviceID: "local-mac", ExpiresAt: time.Now().Add(time.Minute)})
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{}}, map[string]Adapter{
+		"unsupported.action": fakeAdapter{receipt: Receipt{Status: "success", Summary: "ran"}},
+	})
+	_, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: "preview-unsupported", Confirmed: true})
+	if !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBridgeExecuteRechecksPermissions(t *testing.T) {
+	store := NewStore(t.TempDir())
+	status := map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}
+	checker := fakePermissionChecker{status: status}
+	bridge := NewBridge(store, checker, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status[PermissionNetwork] = false
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if !errors.Is(err, ErrPermissionRequired) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBridgeNilDependenciesReturnControlledErrors(t *testing.T) {
+	var nilBridge *Bridge
+	if _, err := nilBridge.Preview(Intent{Capability: "browser.open_url"}); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("nil bridge preview err=%v", err)
+	}
+	if _, err := nilBridge.Execute(context.Background(), ExecuteRequest{}); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("nil bridge execute err=%v", err)
+	}
+	if _, err := nilBridge.Audit(10); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("nil bridge audit err=%v", err)
+	}
+	if permissions := nilBridge.Permissions(); len(permissions) != 0 {
+		t.Fatalf("nil bridge permissions=%#v", permissions)
+	}
+
+	bridge := NewBridge(nil, nil, nil)
+	if _, err := bridge.Preview(Intent{Capability: "browser.open_url"}); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("unconfigured bridge preview err=%v", err)
+	}
+	if _, err := bridge.Execute(context.Background(), ExecuteRequest{}); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("unconfigured bridge execute err=%v", err)
+	}
+	if _, err := bridge.Audit(10); !errors.Is(err, ErrBridgeNotConfigured) {
+		t.Fatalf("unconfigured bridge audit err=%v", err)
+	}
+	if permissions := bridge.Permissions(); len(permissions) != 0 {
+		t.Fatalf("unconfigured bridge permissions=%#v", permissions)
+	}
+}
+
+func TestBridgeExecuteWithNilAdaptersReturnsUnsupportedCapability(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, nil)
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if !errors.Is(err, ErrUnsupportedCapability) {
+		t.Fatalf("got %v", err)
 	}
 }
