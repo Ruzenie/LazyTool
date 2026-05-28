@@ -45,8 +45,16 @@ public struct MenuBarPanel: View {
                 .padding(.top, 12)
                 .padding(.bottom, 8)
 
-            ForEach(appState.deviceVM.devices) { device in
-                DeviceRow(device: device)
+            if appState.deviceVM.devices.isEmpty {
+                Text("暂无设备连接")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+            } else {
+                ForEach(appState.deviceVM.devices) { device in
+                    DeviceRow(device: device)
+                }
             }
         }
         .padding(.bottom, 12)
