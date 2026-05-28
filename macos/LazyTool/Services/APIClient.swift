@@ -1,31 +1,31 @@
 import Foundation
 
 @Observable
-final class APIClient {
-    let baseURL: String
+public final class APIClient {
+    public let baseURL: String
     private let session: URLSession
     private let decoder: JSONDecoder
 
-    init(baseURL: String = "http://localhost:8080") {
+    public init(baseURL: String = "http://localhost:8080") {
         self.baseURL = baseURL
         self.session = URLSession.shared
         self.decoder = JSONDecoder()
         self.decoder.dateDecodingStrategy = .iso8601
     }
 
-    func fetchDevices() async throws -> [Device] {
+    public func fetchDevices() async throws -> [Device] {
         try await get("/api/devices")
     }
 
-    func fetchDevice(id: String) async throws -> Device {
+    public func fetchDevice(id: String) async throws -> Device {
         try await get("/api/devices/\(id)")
     }
 
-    func fetchTasks() async throws -> [TaskRecord] {
+    public func fetchTasks() async throws -> [TaskRecord] {
         try await get("/api/tasks")
     }
 
-    func createTask(prompt: String, deviceID: String?) async throws -> TaskRecord {
+    public func createTask(prompt: String, deviceID: String?) async throws -> TaskRecord {
         let body: [String: Any] = [
             "prompt": prompt,
             "device_id": deviceID ?? ""
@@ -33,7 +33,7 @@ final class APIClient {
         return try await post("/api/tasks", body: body)
     }
 
-    func startDiscussion(topic: String, participants: [[String: String]]) async throws {
+    public func startDiscussion(topic: String, participants: [[String: String]]) async throws {
         let body: [String: Any] = [
             "topic": topic,
             "participants": participants

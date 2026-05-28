@@ -1,21 +1,21 @@
 import Foundation
 
-struct Device: Codable, Identifiable, Equatable {
-    let id: String
-    let name: String
-    let platform: String
-    var isOnline: Bool
-    var cpuUsage: Double?
-    var memoryUsage: Double?
-    var batteryLevel: Int?
-    var apps: [RunningApp]
-    var lastSeen: Date?
+public struct Device: Codable, Identifiable, Equatable {
+    public let id: String
+    public let name: String
+    public let platform: String
+    public var isOnline: Bool
+    public var cpuUsage: Double?
+    public var memoryUsage: Double?
+    public var batteryLevel: Int?
+    public var apps: [RunningApp]
+    public var lastSeen: Date?
 
-    struct RunningApp: Codable, Identifiable, Equatable {
-        var id: String { bundleID }
-        let bundleID: String
-        let name: String
-        let isFront: Bool
-        var runningSeconds: Int?
+    public struct RunningApp: Codable, Identifiable, Equatable {
+        public var id: String { bundleID }
+        public let bundleID: String
+        public let name: String
+        public let isFront: Bool
+        public var runningSeconds: Int?
     }
 }

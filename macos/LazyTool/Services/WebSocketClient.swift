@@ -1,16 +1,16 @@
 import Foundation
 
-struct WSMessage: Codable {
-    let type: String
-    let data: AnyCodable?
+public struct WSMessage: Codable {
+    public let type: String
+    public let data: AnyCodable?
 }
 
-struct AnyCodable: Codable {
-    let value: Any
+public struct AnyCodable: Codable {
+    public let value: Any
 
-    init(_ value: Any) { self.value = value }
+    public init(_ value: Any) { self.value = value }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let dict = try? container.decode([String: AnyCodable].self) {
             value = dict.mapValues(\.value)
@@ -27,7 +27,7 @@ struct AnyCodable: Codable {
         }
     }
 
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         if let str = value as? String { try container.encode(str) }
         else if let num = value as? Double { try container.encode(num) }
@@ -37,18 +37,18 @@ struct AnyCodable: Codable {
 }
 
 @Observable
-final class WebSocketClient {
-    private(set) var isConnected = false
+public final class WebSocketClient {
+    public private(set) var isConnected = false
     private var task: URLSessionWebSocketTask?
     private let url: URL
-    var onDeviceUpdate: ((Device) -> Void)?
-    var onTaskCompleted: ((TaskRecord) -> Void)?
+    public var onDeviceUpdate: ((Device) -> Void)?
+    public var onTaskCompleted: ((TaskRecord) -> Void)?
 
-    init(url: URL = URL(string: "ws://localhost:8080/ws")!) {
+    public init(url: URL = URL(string: "ws://localhost:8080/ws")!) {
         self.url = url
     }
 
-    func connect() {
+    public func connect() {
         let session = URLSession(configuration: .default)
         task = session.webSocketTask(with: url)
         task?.resume()
@@ -56,7 +56,7 @@ final class WebSocketClient {
         receiveLoop()
     }
 
-    func disconnect() {
+    public func disconnect() {
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         isConnected = false

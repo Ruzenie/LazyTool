@@ -1,12 +1,12 @@
 import Foundation
 
-enum ServerState: Equatable {
+public enum ServerState: Equatable {
     case idle, starting, running, error, stopped
 }
 
 @Observable
-final class GoServerManager {
-    private(set) var state: ServerState = .idle
+public final class GoServerManager {
+    public private(set) var state: ServerState = .idle
     private var process: Process?
     private let binaryPath: String
     private let arguments: [String]
@@ -16,7 +16,7 @@ final class GoServerManager {
     private var restartCount = 0
     private let maxRestarts = 3
 
-    init(
+    public init(
         binaryPath: String,
         arguments: [String] = [],
         port: Int = 8080,
@@ -30,7 +30,7 @@ final class GoServerManager {
         self.healthTimeout = healthTimeout
     }
 
-    func start() async throws {
+    public func start() async throws {
         state = .starting
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
@@ -56,7 +56,7 @@ final class GoServerManager {
         state = .running
     }
 
-    func stop() {
+    public func stop() {
         guard let proc = process, proc.isRunning else {
             state = .stopped
             return
@@ -96,6 +96,6 @@ final class GoServerManager {
     }
 }
 
-enum ServerError: Error {
+public enum ServerError: Error {
     case healthCheckTimeout
 }
