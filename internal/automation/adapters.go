@@ -23,6 +23,52 @@ type Adapter interface {
 	Execute(ctx context.Context, preview Preview) (Receipt, error)
 }
 
+type TaskQueue interface {
+	Queue(ctx context.Context, executor, prompt, workdir string) (string, error)
+}
+
+type DevTaskAdapter struct {
+	queue TaskQueue
+}
+
+func NewDevTaskAdapter(queue TaskQueue) *DevTaskAdapter {
+	return &DevTaskAdapter{queue: queue}
+}
+
+func (a *DevTaskAdapter) Execute(ctx context.Context, preview Preview) (Receipt, error) {
+	start := time.Now()
+	executorName := strings.TrimSpace(preview.Target)
+	if executorName == "" {
+		executorName = "codex"
+	}
+	prompt := strings.TrimSpace(preview.Parameters["prompt"])
+	if prompt == "" {
+		return Receipt{}, fmt.Errorf("prompt is required")
+	}
+	taskID, err := a.queue.Queue(ctx, executorName, prompt, preview.Parameters["workdir"])
+	status := "success"
+	summary := fmt.Sprintf("已派发给 %s：%s", executorName, taskID)
+	errText := ""
+	if err != nil {
+		status = "failed"
+		summary = err.Error()
+		errText = err.Error()
+	}
+	return Receipt{
+		ID:         fmt.Sprintf("automation-%d", time.Now().UnixNano()),
+		PreviewID:  preview.ID,
+		Status:     status,
+		Action:     preview.Action,
+		Target:     executorName,
+		DeviceID:   preview.DeviceID,
+		Summary:    summary,
+		DurationMS: time.Since(start).Milliseconds(),
+		Risk:       preview.Risk,
+		Error:      errText,
+		CreatedAt:  time.Now(),
+	}, err
+}
+
 type CommandAdapter struct {
 	runner CommandRunner
 }
@@ -100,6 +146,31 @@ func (a *CommandAdapter) execute(ctx context.Context, preview Preview) (string, 
 end tell`, query)
 		output, err := a.runner.Run(ctx, "osascript", "-e", script)
 		return fmt.Sprintf("已打开飞书搜索：%s", query), commandError(err, output)
+	case "macos.read_frontmost_context":
+		script := `tell application "System Events"
+	set frontApp to first application process whose frontmost is true
+	set appName to name of frontApp
+	set windowName to ""
+	if exists window 1 of frontApp then set windowName to name of window 1 of frontApp
+	return appName & "\n" & windowName
+end tell`
+		output, err := a.runner.Run(ctx, "osascript", "-e", script)
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		appName := ""
+		windowName := ""
+		if len(lines) > 0 {
+			appName = strings.TrimSpace(lines[0])
+		}
+		if len(lines) > 1 {
+			windowName = strings.TrimSpace(lines[1])
+		}
+		if appName == "" {
+			appName = "未知应用"
+		}
+		if windowName == "" {
+			return "前台应用：" + appName, err
+		}
+		return fmt.Sprintf("前台应用：%s，窗口：%s", appName, windowName), err
 	default:
 		return "", fmt.Errorf("command adapter does not support %s", preview.Action)
 	}
