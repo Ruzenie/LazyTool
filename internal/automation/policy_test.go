@@ -1,0 +1,68 @@
+package automation
+
+import "testing"
+
+func TestPolicyForSupportedActions(t *testing.T) {
+	tests := []struct {
+		action       string
+		risk         RiskLevel
+		permissions  []Permission
+		canWhitelist bool
+	}{
+		{"macos.open_app", RiskLow, []Permission{PermissionAutomation}, true},
+		{"macos.read_frontmost_context", RiskMedium, []Permission{PermissionAccessibility}, true},
+		{"browser.open_url", RiskLow, []Permission{PermissionAutomation, PermissionNetwork}, true},
+		{"dev.run_cli_task", RiskMedium, []Permission{PermissionShell}, true},
+		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, true},
+		{"shortcut.run", RiskLow, []Permission{PermissionShell, PermissionAutomation}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.action, func(t *testing.T) {
+			policy, ok := PolicyFor(tt.action)
+			if !ok {
+				t.Fatalf("expected policy for %s", tt.action)
+			}
+			if policy.Risk != tt.risk {
+				t.Fatalf("risk: got %s want %s", policy.Risk, tt.risk)
+			}
+			if policy.CanWhitelist != tt.canWhitelist {
+				t.Fatalf("can whitelist: got %v want %v", policy.CanWhitelist, tt.canWhitelist)
+			}
+			if len(policy.Permissions) != len(tt.permissions) {
+				t.Fatalf("permissions: got %#v want %#v", policy.Permissions, tt.permissions)
+			}
+			for index := range tt.permissions {
+				if policy.Permissions[index] != tt.permissions[index] {
+					t.Fatalf("permission[%d]: got %s want %s", index, policy.Permissions[index], tt.permissions[index])
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyRejectsUnsupportedAction(t *testing.T) {
+	if _, ok := PolicyFor("shell.arbitrary"); ok {
+		t.Fatal("unsupported arbitrary shell action must not have a policy")
+	}
+}
+
+func TestHighRiskCannotBeWhitelisted(t *testing.T) {
+	policy := ActionPolicy{Action: "macos.click_submit", Risk: RiskHigh, CanWhitelist: true}
+	if policy.AllowsWhitelist() {
+		t.Fatal("high risk actions must never allow whitelist execution")
+	}
+}
+
+func TestRequiresConfirmation(t *testing.T) {
+	low := ActionPolicy{Action: "browser.open_url", Risk: RiskLow, CanWhitelist: true}
+	if !low.RequiresConfirmation(false) {
+		t.Fatal("low risk without whitelist should require confirmation")
+	}
+	if low.RequiresConfirmation(true) {
+		t.Fatal("low risk with whitelist should not require confirmation")
+	}
+	high := ActionPolicy{Action: "send.message", Risk: RiskHigh, CanWhitelist: false}
+	if !high.RequiresConfirmation(true) {
+		t.Fatal("high risk should require confirmation even if caller claims whitelist")
+	}
+}
