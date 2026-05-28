@@ -1,4 +1,5 @@
 .build/
+.superpowers/
 *.o
 *.d
 LazyTool/Resources/lazy-tool-server
