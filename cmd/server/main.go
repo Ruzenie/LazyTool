@@ -59,15 +59,9 @@ func main() {
 		notifiers["webhook"] = notify.NewWebhookNotifier(wc.URL)
 	}
 
-	llmKeys := make(map[string]string)
-	for name, p := range cfg.Providers {
-		if p.APIKey != "" {
-			llmKeys[name] = p.APIKey
-		}
-	}
 	var llmClient discussion.LLMClient
-	if len(llmKeys) > 0 {
-		llmClient = discussion.NewMultiLLMClient(llmKeys)
+	if len(cfg.Providers) > 0 {
+		llmClient = discussion.NewMultiLLMClient(cfg.Providers)
 	}
 
 	scheduler := core.NewScheduler(bus, store, engine, execMgr, notifiers)

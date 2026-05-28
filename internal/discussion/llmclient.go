@@ -8,32 +8,73 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/ruzenie/lazy-tool/internal/config"
 )
 
-type MultiLLMClient struct {
-	keys   map[string]string
-	client *http.Client
+type LLMClient interface {
+	Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error)
+	ListProviders() []ProviderInfo
+	ListModels(ctx context.Context, provider string) ([]string, error)
 }
 
-func NewMultiLLMClient(keys map[string]string) *MultiLLMClient {
+type ProviderInfo struct {
+	Name         string   `json:"name"`
+	DefaultModel string   `json:"default_model"`
+	Models       []string `json:"models"`
+	Available    bool     `json:"available"`
+}
+
+type MultiLLMClient struct {
+	providers map[string]config.Provider
+	client    *http.Client
+}
+
+func NewMultiLLMClient(providers map[string]config.Provider) *MultiLLMClient {
 	return &MultiLLMClient{
-		keys:   keys,
-		client: &http.Client{Timeout: 60 * time.Second},
+		providers: providers,
+		client:    &http.Client{Timeout: 60 * time.Second},
 	}
+}
+
+func (c *MultiLLMClient) ListProviders() []ProviderInfo {
+	var list []ProviderInfo
+	for name, p := range c.providers {
+		list = append(list, ProviderInfo{
+			Name:         name,
+			DefaultModel: p.DefaultModel,
+			Models:       p.Models,
+			Available:    p.APIKey != "",
+		})
+	}
+	return list
 }
 
 func (c *MultiLLMClient) Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error) {
-	switch provider {
-	case "claude":
-		return c.chatClaude(ctx, model, system, prompt, maxTokens)
+	p, ok := c.providers[provider]
+	if !ok {
+		return "", fmt.Errorf("unknown provider: %s", provider)
+	}
+	if p.APIKey == "" {
+		return "", fmt.Errorf("provider %s has no API key configured", provider)
+	}
+
+	switch p.Protocol {
+	case "anthropic":
+		return c.chatAnthropic(ctx, p, model, system, prompt, maxTokens)
 	case "openai":
-		return c.chatOpenAI(ctx, model, system, prompt, maxTokens)
+		return c.chatOpenAI(ctx, p, model, system, prompt, maxTokens)
+	case "gemini":
+		return c.chatGemini(ctx, p, model, system, prompt, maxTokens)
 	default:
-		return "", fmt.Errorf("unsupported provider: %s", provider)
+		return c.chatOpenAI(ctx, p, model, system, prompt, maxTokens)
 	}
 }
 
-func (c *MultiLLMClient) chatClaude(ctx context.Context, model, system, prompt string, maxTokens int) (string, error) {
+func (c *MultiLLMClient) chatAnthropic(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {
+	if model == "" {
+		model = p.DefaultModel
+	}
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": maxTokens,
@@ -42,9 +83,9 @@ func (c *MultiLLMClient) chatClaude(ctx context.Context, model, system, prompt s
 	}
 	data, _ := json.Marshal(body)
 
-	req, _ := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewReader(data))
+	req, _ := http.NewRequestWithContext(ctx, "POST", p.BaseURL+"/messages", bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", c.keys["claude"])
+	req.Header.Set("x-api-key", p.APIKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := c.client.Do(req)
@@ -52,10 +93,9 @@ func (c *MultiLLMClient) chatClaude(ctx context.Context, model, system, prompt s
 		return "", err
 	}
 	defer resp.Body.Close()
-
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("claude API %d: %s", resp.StatusCode, string(respBody))
+		return "", fmt.Errorf("anthropic API %d: %s", resp.StatusCode, string(respBody))
 	}
 
 	var result struct {
@@ -70,7 +110,10 @@ func (c *MultiLLMClient) chatClaude(ctx context.Context, model, system, prompt s
 	return result.Content[0].Text, nil
 }
 
-func (c *MultiLLMClient) chatOpenAI(ctx context.Context, model, system, prompt string, maxTokens int) (string, error) {
+func (c *MultiLLMClient) chatOpenAI(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {
+	if model == "" {
+		model = p.DefaultModel
+	}
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": maxTokens,
@@ -81,19 +124,19 @@ func (c *MultiLLMClient) chatOpenAI(ctx context.Context, model, system, prompt s
 	}
 	data, _ := json.Marshal(body)
 
-	req, _ := http.NewRequestWithContext(ctx, "POST", "https://api.openai.com/v1/chat/completions", bytes.NewReader(data))
+	url := p.BaseURL + "/chat/completions"
+	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.keys["openai"])
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("openai API %d: %s", resp.StatusCode, string(respBody))
+		return "", fmt.Errorf("%s API %d: %s", model, resp.StatusCode, string(respBody))
 	}
 
 	var result struct {
@@ -108,4 +151,163 @@ func (c *MultiLLMClient) chatOpenAI(ctx context.Context, model, system, prompt s
 		return "", fmt.Errorf("empty response")
 	}
 	return result.Choices[0].Message.Content, nil
+}
+
+func (c *MultiLLMClient) chatGemini(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {
+	if model == "" {
+		model = p.DefaultModel
+	}
+	body := map[string]any{
+		"contents": []map[string]any{
+			{"role": "user", "parts": []map[string]string{{"text": prompt}}},
+		},
+		"systemInstruction": map[string]any{
+			"parts": []map[string]string{{"text": system}},
+		},
+		"generationConfig": map[string]any{
+			"maxOutputTokens": maxTokens,
+		},
+	}
+	data, _ := json.Marshal(body)
+
+	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", p.BaseURL, model, p.APIKey)
+	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("gemini API %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	json.Unmarshal(respBody, &result)
+	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
+		return "", fmt.Errorf("empty response")
+	}
+	return result.Candidates[0].Content.Parts[0].Text, nil
+}
+
+func (c *MultiLLMClient) ListModels(ctx context.Context, provider string) ([]string, error) {
+	p, ok := c.providers[provider]
+	if !ok {
+		return nil, fmt.Errorf("unknown provider: %s", provider)
+	}
+	if p.APIKey == "" {
+		return nil, fmt.Errorf("provider %s has no API key", provider)
+	}
+
+	switch p.Protocol {
+	case "anthropic":
+		return c.listModelsAnthropic(ctx, p)
+	case "openai":
+		return c.listModelsOpenAI(ctx, p)
+	case "gemini":
+		return c.listModelsGemini(ctx, p)
+	default:
+		return c.listModelsOpenAI(ctx, p)
+	}
+}
+
+func (c *MultiLLMClient) listModelsOpenAI(ctx context.Context, p config.Provider) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return p.Models, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return p.Models, nil
+	}
+
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	json.NewDecoder(resp.Body).Decode(&result)
+
+	var models []string
+	for _, m := range result.Data {
+		models = append(models, m.ID)
+	}
+	if len(models) == 0 {
+		return p.Models, nil
+	}
+	return models, nil
+}
+
+func (c *MultiLLMClient) listModelsAnthropic(ctx context.Context, p config.Provider) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
+	req.Header.Set("x-api-key", p.APIKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return p.Models, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return p.Models, nil
+	}
+
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	json.NewDecoder(resp.Body).Decode(&result)
+
+	var models []string
+	for _, m := range result.Data {
+		models = append(models, m.ID)
+	}
+	if len(models) == 0 {
+		return p.Models, nil
+	}
+	return models, nil
+}
+
+func (c *MultiLLMClient) listModelsGemini(ctx context.Context, p config.Provider) ([]string, error) {
+	url := fmt.Sprintf("%s/models?key=%s", p.BaseURL, p.APIKey)
+	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return p.Models, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return p.Models, nil
+	}
+
+	var result struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	json.NewDecoder(resp.Body).Decode(&result)
+
+	var models []string
+	for _, m := range result.Models {
+		models = append(models, m.Name)
+	}
+	if len(models) == 0 {
+		return p.Models, nil
+	}
+	return models, nil
 }

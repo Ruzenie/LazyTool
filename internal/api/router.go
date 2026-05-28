@@ -40,6 +40,8 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
 	r.Post("/api/process/{pid}/kill", s.KillProcess)
+	r.Get("/api/providers", s.ListProviders)
+	r.Get("/api/providers/{name}/models", s.ListModels)
 	r.Get("/ws", s.HandleWebSocket)
 	r.Post("/api/discussions", s.StartDiscussion)
 

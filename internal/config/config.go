@@ -22,7 +22,10 @@ type ServerConfig struct {
 
 type Provider struct {
 	APIKey       string `yaml:"api_key"`
+	BaseURL      string `yaml:"base_url"`
 	DefaultModel string `yaml:"default_model"`
+	Protocol     string `yaml:"protocol"`
+	Models       []string `yaml:"models"`
 }
 
 type DiscussionConfig struct {
@@ -53,5 +56,85 @@ func Load(path string) (*Config, error) {
 	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
 		return nil, err
 	}
+	applyDefaults(&cfg)
 	return &cfg, nil
+}
+
+func applyDefaults(cfg *Config) {
+	defaults := map[string]Provider{
+		"claude": {
+			BaseURL:      "https://api.anthropic.com/v1",
+			Protocol:     "anthropic",
+			DefaultModel: "claude-sonnet-4-6",
+			Models:       []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"},
+		},
+		"openai": {
+			BaseURL:      "https://api.openai.com/v1",
+			Protocol:     "openai",
+			DefaultModel: "gpt-4o",
+			Models:       []string{"gpt-4o", "gpt-4o-mini", "o3-mini"},
+		},
+		"gemini": {
+			BaseURL:      "https://generativelanguage.googleapis.com/v1beta",
+			Protocol:     "gemini",
+			DefaultModel: "gemini-2.5-pro",
+			Models:       []string{"gemini-2.5-pro", "gemini-2.5-flash"},
+		},
+		"deepseek": {
+			BaseURL:      "https://api.deepseek.com",
+			Protocol:     "openai",
+			DefaultModel: "deepseek-chat",
+			Models:       []string{"deepseek-chat", "deepseek-reasoner"},
+		},
+		"kimi": {
+			BaseURL:      "https://api.moonshot.cn/v1",
+			Protocol:     "openai",
+			DefaultModel: "moonshot-v1-auto",
+			Models:       []string{"moonshot-v1-auto", "moonshot-v1-32k", "moonshot-v1-128k"},
+		},
+		"kimi-coding": {
+			BaseURL:      "https://api.kimi.com/coding",
+			Protocol:     "openai",
+			DefaultModel: "kimi-coding",
+			Models:       []string{"kimi-coding"},
+		},
+		"glm": {
+			BaseURL:      "https://open.bigmodel.cn/api/paas/v4",
+			Protocol:     "openai",
+			DefaultModel: "glm-4-plus",
+			Models:       []string{"glm-4-plus", "glm-4-flash", "glm-4-long"},
+		},
+		"mimo": {
+			BaseURL:      "https://api.xiaomimimo.com/anthropic",
+			Protocol:     "anthropic",
+			DefaultModel: "MiMo-Coding",
+			Models:       []string{"MiMo-Coding"},
+		},
+		"mimo-token-plan": {
+			BaseURL:      "https://token-plan-sgp.xiaomimimo.com/anthropic",
+			Protocol:     "anthropic",
+			DefaultModel: "MiMo-Coding",
+			Models:       []string{"MiMo-Coding"},
+		},
+	}
+
+	for name, def := range defaults {
+		p, exists := cfg.Providers[name]
+		if !exists {
+			continue
+		}
+		if p.BaseURL == "" {
+			p.BaseURL = def.BaseURL
+		}
+		if p.Protocol == "" {
+			p.Protocol = def.Protocol
+		}
+		if p.DefaultModel == "" {
+			p.DefaultModel = def.DefaultModel
+		}
+		if len(p.Models) == 0 {
+			p.Models = def.Models
+		}
+		cfg.Providers[name] = p
+	}
 }
