@@ -354,6 +354,10 @@ public final class AppState {
 
     @MainActor
     public func prepareAutomationPreview(messageID: UUID, action: AppAgentAction) async {
+        if let current = agentVM.automationState(messageID: messageID, action: action) {
+            let canRetryPreview = current.status == .failed && current.preview == nil && current.receipt == nil
+            guard canRetryPreview || current.status == .cancelled else { return }
+        }
         agentVM.setAutomationState(
             AppAgentAutomationState(
                 status: .previewing,
@@ -396,6 +400,7 @@ public final class AppState {
     @MainActor
     public func executeAutomation(messageID: UUID, action: AppAgentAction, rememberForLowRisk: Bool) async {
         guard let current = agentVM.automationState(messageID: messageID, action: action),
+              current.status == .ready,
               let preview = current.preview else { return }
         agentVM.setAutomationState(
             AppAgentAutomationState(
@@ -467,7 +472,7 @@ public final class AppState {
             action: action
         )
         addNotification(
-            title: "外部动作已执行",
+            title: succeeded ? "外部动作已执行" : "外部动作执行失败",
             message: receipt.summary,
             level: succeeded ? .success : .error
         )

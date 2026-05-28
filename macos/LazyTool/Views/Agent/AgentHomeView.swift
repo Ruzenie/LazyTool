@@ -204,7 +204,11 @@ public struct AgentHomeView: View {
         draft = ""
         Task {
             if let response = await appState.agentVM.send(text) {
-                appState.applyAgentActions(response.actions.filter { !$0.needsUserConfirmation })
+                appState.applyAgentActions(
+                    response.actions.filter {
+                        !$0.needsUserConfirmation && $0.type != "automation_request"
+                    }
+                )
             }
         }
     }
@@ -411,22 +415,22 @@ private struct AutomationActionCard: View {
                 .toggleStyle(.checkbox)
             }
 
-            if state == nil || state?.status == .ready {
+            if let button = actionButton {
                 HStack(spacing: 8) {
                     Spacer()
                     Button {
-                        if state == nil {
+                        if button.kind == .prepare {
                             onPrepare(messageID, action)
                         } else {
                             onExecute(messageID, action, rememberForLowRisk)
                         }
                     } label: {
-                        Label(state == nil ? "生成预览" : "确认执行", systemImage: state == nil ? "doc.text.magnifyingglass" : "checkmark.circle")
+                        Label(button.title, systemImage: button.icon)
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 10)
                             .frame(height: 26)
-                            .background(state == nil ? Theme.primary : Theme.success)
+                            .background(button.color)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -511,11 +515,51 @@ private struct AutomationActionCard: View {
         state?.status == .failed ? Theme.danger : Theme.textSecondary
     }
 
+    private var actionButton: AutomationCardButton? {
+        guard let state else {
+            return AutomationCardButton(
+                title: "生成预览",
+                icon: "doc.text.magnifyingglass",
+                color: Theme.primary,
+                kind: .prepare
+            )
+        }
+        if state.status == .ready {
+            return AutomationCardButton(
+                title: "确认执行",
+                icon: "checkmark.circle",
+                color: Theme.success,
+                kind: .execute
+            )
+        }
+        if state.status == .failed && state.preview == nil && state.receipt == nil {
+            return AutomationCardButton(
+                title: "重试预览",
+                icon: "arrow.clockwise",
+                color: Theme.primary,
+                kind: .prepare
+            )
+        }
+        return nil
+    }
+
     private var showsWhitelistToggle: Bool {
         guard state?.status == .ready,
               let preview = state?.preview else { return false }
         return preview.allowWhitelist && preview.risk.lowercased() == "low"
     }
+}
+
+private struct AutomationCardButton {
+    enum Kind {
+        case prepare
+        case execute
+    }
+
+    let title: String
+    let icon: String
+    let color: Color
+    let kind: Kind
 }
 
 private struct AgentActionChip: View {
