@@ -9,6 +9,7 @@ public final class HostedAgentSessionViewModel {
     public var draftPrompt = ""
     public var inputText = ""
     public var isStarting = false
+    public var isCreatingNewSession = true
     public var errorMessage: String?
 
     private let apiClient: APIClient
@@ -25,7 +26,7 @@ public final class HostedAgentSessionViewModel {
     public func loadSessions() async {
         do {
             sessions = try await apiClient.fetchAgentSessions()
-            if !hasSelectedSession {
+            if !hasSelectedSession && !isCreatingNewSession {
                 selectedSessionID = sessions.first?.id
             }
             errorMessage = nil
@@ -47,6 +48,7 @@ public final class HostedAgentSessionViewModel {
             )
             upsert(session)
             selectedSessionID = session.id
+            isCreatingNewSession = false
             draftPrompt = ""
             errorMessage = nil
         } catch {
@@ -135,7 +137,7 @@ public final class HostedAgentSessionViewModel {
     @MainActor
     public func applyEvent(_ event: HostedAgentSessionEvent) {
         upsert(event.session)
-        if selectedSessionID == nil {
+        if selectedSessionID == nil && !isCreatingNewSession {
             selectedSessionID = event.session.id
         }
     }
@@ -144,6 +146,20 @@ public final class HostedAgentSessionViewModel {
     public func select(_ session: HostedAgentSession) {
         upsert(session)
         selectedSessionID = session.id
+        isCreatingNewSession = false
+    }
+
+    @MainActor
+    public func selectSession(id: String) {
+        selectedSessionID = id
+        isCreatingNewSession = false
+    }
+
+    @MainActor
+    public func beginNewSession() {
+        selectedSessionID = nil
+        inputText = ""
+        isCreatingNewSession = true
     }
 
     private func upsert(_ session: HostedAgentSession) {

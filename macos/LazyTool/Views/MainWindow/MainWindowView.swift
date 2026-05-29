@@ -320,7 +320,7 @@ public struct MainWindowView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 selectedExternalAgentPID = nil
-                                appState.hostedAgentVM.selectedSessionID = session.id
+                                appState.hostedAgentVM.selectSession(id: session.id)
                             }
                         }
                         ForEach(filteredLocalAgentProcesses) { process in
@@ -517,8 +517,20 @@ public struct MainWindowView: View {
 
     private var localAgentProcesses: [Device.RunningProcess] {
         let processes = appState.deviceVM.devices.flatMap(\.processes)
-        return processes
+        var managedPIDs = Set(appState.hostedAgentVM.sessions.map(\.pid).filter { $0 > 0 })
+        var foundChild = true
+        while foundChild {
+            foundChild = false
+            for process in processes where managedPIDs.contains(process.ppid) && !managedPIDs.contains(process.pid) {
+                managedPIDs.insert(process.pid)
+                foundChild = true
+            }
+        }
+
+        let candidates = processes
             .filter(\.isAgent)
+            .filter { !managedPIDs.contains($0.pid) }
+            .filter(hasUsableAgentWorkdir)
             .filter { process in
                 !(process.name == "node" && processes.contains { $0.ppid == process.pid && $0.isAgent })
             }
@@ -527,6 +539,15 @@ public struct MainWindowView: View {
                 let right = ($1.workingDir?.isEmpty == false ? 0 : 1, $1.name.lowercased(), $1.pid)
                 return left < right
             }
+        var seenKeys: Set<String> = []
+        var unique: [Device.RunningProcess] = []
+        for process in candidates {
+            let key = externalAgentKey(for: process)
+            guard !seenKeys.contains(key) else { continue }
+            seenKeys.insert(key)
+            unique.append(process)
+        }
+        return unique
     }
 
     private var selectedExternalAgentProcess: Device.RunningProcess? {
@@ -631,6 +652,10 @@ public struct MainWindowView: View {
                 viewModel: appState.hostedAgentVM,
                 selectedLocalAgentProcess: selectedExternalAgentProcess,
                 onHostAgentProcess: prepareHostedAgentSession,
+                onCreateNewSession: {
+                    selectedExternalAgentPID = nil
+                    appState.hostedAgentVM.beginNewSession()
+                },
                 onRefreshLocalAgents: {
                     await appState.deviceVM.loadDevices()
                 }
@@ -675,6 +700,17 @@ public struct MainWindowView: View {
             return "opencode"
         }
         return "codex"
+    }
+
+    private func hasUsableAgentWorkdir(_ process: Device.RunningProcess) -> Bool {
+        guard let workdir = process.workingDir?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !workdir.isEmpty && workdir != "/"
+    }
+
+    private func externalAgentKey(for process: Device.RunningProcess) -> String {
+        let executor = executorID(for: process)
+        let workdir = process.workingDir ?? ""
+        return "\(executor)|\(URL(fileURLWithPath: workdir).standardizedFileURL.path)"
     }
 }
 

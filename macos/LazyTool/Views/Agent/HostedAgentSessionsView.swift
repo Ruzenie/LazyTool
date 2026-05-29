@@ -4,6 +4,7 @@ public struct HostedAgentSessionsView: View {
     @Bindable public var viewModel: HostedAgentSessionViewModel
     public let selectedLocalAgentProcess: Device.RunningProcess?
     public let onHostAgentProcess: (Device.RunningProcess) -> Void
+    public let onCreateNewSession: () -> Void
     public let onRefreshLocalAgents: () async -> Void
     @State private var isRemoveConfirmationVisible = false
 
@@ -11,11 +12,13 @@ public struct HostedAgentSessionsView: View {
         viewModel: HostedAgentSessionViewModel,
         selectedLocalAgentProcess: Device.RunningProcess? = nil,
         onHostAgentProcess: @escaping (Device.RunningProcess) -> Void = { _ in },
+        onCreateNewSession: @escaping () -> Void = {},
         onRefreshLocalAgents: @escaping () async -> Void = {}
     ) {
         self.viewModel = viewModel
         self.selectedLocalAgentProcess = selectedLocalAgentProcess
         self.onHostAgentProcess = onHostAgentProcess
+        self.onCreateNewSession = onCreateNewSession
         self.onRefreshLocalAgents = onRefreshLocalAgents
     }
 
@@ -56,6 +59,19 @@ public struct HostedAgentSessionsView: View {
                     .foregroundStyle(Theme.textTertiary)
             }
             Spacer()
+            Button {
+                onCreateNewSession()
+            } label: {
+                Label("新建", systemImage: "plus")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(Theme.primary)
+            .disabled(viewModel.isCreatingNewSession && selectedLocalAgentProcess == nil)
+            .help("新建托管会话")
             headerButton(title: "停止全部", systemImage: "stop.fill", help: "停止全部运行中的会话", disabled: !hasRunningSessions) {
                 Task { await viewModel.stopAllSessions() }
             }
@@ -90,7 +106,8 @@ public struct HostedAgentSessionsView: View {
     private var controlColumn: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                section("新建托管会话", icon: "plus.app") {
+                if shouldShowCreateForm {
+                    section("新建托管会话", icon: "plus.app") {
                     HStack(spacing: 10) {
                         Text("执行器")
                             .font(.system(size: 12, weight: .semibold))
@@ -134,6 +151,7 @@ public struct HostedAgentSessionsView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.primary)
                     .disabled(viewModel.isStarting)
+                    }
                 }
 
                 if selectedLocalAgentProcess == nil, let session = viewModel.selectedSession {
@@ -229,7 +247,7 @@ public struct HostedAgentSessionsView: View {
                 }
             } else if let session = viewModel.selectedSession {
                 ScrollView {
-                    Text(session.transcript.isEmpty ? "等待输出..." : session.transcript)
+                    Text(session.displayTranscript.isEmpty ? "等待输出..." : session.displayTranscript)
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(Theme.textPrimary)
                         .textSelection(.enabled)
@@ -320,6 +338,10 @@ public struct HostedAgentSessionsView: View {
 
     private var hasEndedSessions: Bool {
         viewModel.sessions.contains { $0.isEnded }
+    }
+
+    private var shouldShowCreateForm: Bool {
+        selectedLocalAgentProcess == nil && (viewModel.isCreatingNewSession || viewModel.selectedSession == nil)
     }
 }
 

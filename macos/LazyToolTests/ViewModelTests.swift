@@ -64,6 +64,29 @@ struct TaskViewModelTests {
     }
 }
 
+@Suite("HostedAgentSession Tests")
+struct HostedAgentSessionTests {
+    @Test("displayTranscript strips terminal control sequences")
+    func displayTranscriptStripsTerminalControlSequences() {
+        let session = HostedAgentSession(
+            id: "s1",
+            executor: "codex",
+            workdir: "/tmp/project",
+            status: .running,
+            pid: 123,
+            transcript: "\u{001B}[?2004h\u{001B}[>4;0m阅读项目\n\u{001B}[31m完成\u{001B}[0m",
+            error: nil,
+            waitingInput: false,
+            lastPrompt: nil,
+            startedAt: Date(),
+            lastActivity: Date(),
+            endedAt: nil
+        )
+
+        #expect(session.displayTranscript == "阅读项目\n完成")
+    }
+}
+
 @Suite("RuleViewModel Tests")
 struct RuleViewModelTests {
     @Test("startNewRule creates welcome message")
