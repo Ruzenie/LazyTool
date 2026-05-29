@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
@@ -112,7 +113,9 @@ func (c *MultiLLMClient) chatAnthropic(ctx context.Context, p config.Provider, m
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	json.Unmarshal(respBody, &result)
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("parse anthropic response: %w (body: %s)", err, bodySnippet(respBody))
+	}
 	if len(result.Content) == 0 {
 		return "", fmt.Errorf("empty response")
 	}
@@ -155,7 +158,9 @@ func (c *MultiLLMClient) chatOpenAI(ctx context.Context, p config.Provider, mode
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	json.Unmarshal(respBody, &result)
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("parse openai response: %w (body: %s)", err, bodySnippet(respBody))
+	}
 	if len(result.Choices) == 0 {
 		return "", fmt.Errorf("empty response")
 	}
@@ -199,7 +204,9 @@ func (c *MultiLLMClient) chatOpenAIResponses(ctx context.Context, p config.Provi
 			} `json:"content"`
 		} `json:"output"`
 	}
-	json.Unmarshal(respBody, &result)
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("parse openai responses response: %w (body: %s)", err, bodySnippet(respBody))
+	}
 	if result.OutputText != "" {
 		return result.OutputText, nil
 	}
@@ -256,7 +263,9 @@ func (c *MultiLLMClient) chatGemini(ctx context.Context, p config.Provider, mode
 			} `json:"content"`
 		} `json:"candidates"`
 	}
-	json.Unmarshal(respBody, &result)
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("parse gemini response: %w (body: %s)", err, bodySnippet(respBody))
+	}
 	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
 		return "", fmt.Errorf("empty response")
 	}
@@ -373,4 +382,13 @@ func (c *MultiLLMClient) listModelsGemini(ctx context.Context, p config.Provider
 		return p.Models, nil
 	}
 	return models, nil
+}
+
+func bodySnippet(b []byte) string {
+	const max = 200
+	s := strings.TrimSpace(string(b))
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
 }
