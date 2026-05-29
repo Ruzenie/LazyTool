@@ -13,7 +13,7 @@ func TestPolicyForSupportedActions(t *testing.T) {
 		{"macos.read_frontmost_context", RiskMedium, []Permission{PermissionAccessibility}, false},
 		{"browser.open_url", RiskLow, []Permission{PermissionAutomation, PermissionNetwork}, true},
 		{"dev.run_cli_task", RiskMedium, []Permission{PermissionShell}, false},
-		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, true},
+		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, false},
 		{"shortcut.run", RiskMedium, []Permission{PermissionShell, PermissionAutomation}, false},
 	}
 	for _, tt := range tests {
@@ -66,6 +66,13 @@ func TestHighRiskCannotBeWhitelisted(t *testing.T) {
 	policy := ActionPolicy{Action: "macos.click_submit", Risk: RiskHigh, CanWhitelist: true}
 	if policy.AllowsWhitelist() {
 		t.Fatal("high risk actions must never allow whitelist execution")
+	}
+}
+
+func TestMediumRiskCannotBeWhitelisted(t *testing.T) {
+	policy := ActionPolicy{Action: "lark.open_search", Risk: RiskMedium, CanWhitelist: true}
+	if policy.AllowsWhitelist() {
+		t.Fatal("medium risk actions must not allow whitelist execution")
 	}
 }
 

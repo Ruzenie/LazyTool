@@ -8,7 +8,7 @@ type ActionPolicy struct {
 }
 
 func (p ActionPolicy) AllowsWhitelist() bool {
-	return p.CanWhitelist && p.Risk != RiskHigh
+	return p.CanWhitelist && p.Risk == RiskLow
 }
 
 func (p ActionPolicy) RequiresConfirmation(whitelisted bool) bool {
@@ -47,7 +47,7 @@ var policies = map[string]ActionPolicy{
 		Action:       "lark.open_search",
 		Risk:         RiskMedium,
 		Permissions:  []Permission{PermissionAutomation, PermissionAccessibility},
-		CanWhitelist: true,
+		CanWhitelist: false,
 	},
 	"shortcut.run": {
 		Action:       "shortcut.run",
