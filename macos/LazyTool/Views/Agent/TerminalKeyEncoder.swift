@@ -11,6 +11,36 @@ import SwiftUI
 enum TerminalKeyEncoder {
     static let esc = "\u{1B}"
 
+    /// Encodes only keys the terminal must handle directly and that the input
+    /// method should NOT consume: arrows, Esc, Tab, Enter, Backspace, Ctrl combos.
+    /// Returns nil for anything that should instead go through the IME / text
+    /// input path (printable characters, CJK composition, etc.).
+    static func encodeControl(_ event: NSEvent) -> String? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let hasControl = flags.contains(.control)
+        let hasShift = flags.contains(.shift)
+        let hasOption = flags.contains(.option)
+        let hasCommand = flags.contains(.command)
+
+        // Never intercept Command shortcuts here.
+        if hasCommand { return nil }
+
+        // Special keys identified by keyCode (layout-independent).
+        if let special = specialKey(keyCode: event.keyCode, shift: hasShift) {
+            return special
+        }
+
+        // Control combinations (Ctrl-C, Ctrl-A, …). Option is left to the IME so
+        // composed characters and Option-glyphs keep working.
+        if hasControl, !hasOption,
+           let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first,
+           let ctrl = controlByte(for: scalar) {
+            return ctrl
+        }
+
+        return nil
+    }
+
     /// Returns the bytes to send for a key event, or nil if the event should be
     /// ignored (e.g. a bare modifier press).
     static func encode(_ event: NSEvent) -> String? {

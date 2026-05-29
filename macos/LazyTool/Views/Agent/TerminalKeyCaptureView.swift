@@ -39,9 +39,13 @@ struct TerminalKeyCaptureView: NSViewRepresentable {
     }
 }
 
-final class KeyCaptureNSView: NSView {
+final class KeyCaptureNSView: NSView, NSTextInputClient {
     var onKey: ((String) -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+
+    // Tracks in-progress IME composition (e.g. pinyin before a character is
+    // chosen). While non-empty, the candidate window is open.
+    private var markedString = ""
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -63,11 +67,15 @@ final class KeyCaptureNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if let bytes = TerminalKeyEncoder.encode(event) {
+        // While composing (IME candidate window open), let the input method have
+        // every key so navigation/selection in the candidate list works.
+        if !hasMarkedText(), let bytes = TerminalKeyEncoder.encodeControl(event) {
             onKey?(bytes)
+            return
         }
-        // Fully consume the key so it does not beep or trigger other handlers
-        // while the terminal holds focus.
+        // Route through the input method: produces insertText (committed text,
+        // including composed CJK) or setMarkedText (in-progress composition).
+        interpretKeyEvents([event])
     }
 
     // Let Cmd-based shortcuts (copy, quit, etc.) pass through to the app.
@@ -76,5 +84,50 @@ final class KeyCaptureNSView: NSView {
             return super.performKeyEquivalent(with: event)
         }
         return false
+    }
+
+    // MARK: - NSTextInputClient
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        markedString = ""
+        guard !text.isEmpty else { return }
+        onKey?(text)
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        markedString = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    }
+
+    func unmarkText() { markedString = "" }
+
+    func hasMarkedText() -> Bool { !markedString.isEmpty }
+
+    func markedRange() -> NSRange {
+        markedString.isEmpty ? NSRange(location: NSNotFound, length: 0)
+                             : NSRange(location: 0, length: markedString.utf16.count)
+    }
+
+    func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        nil
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    // Position the IME candidate window near the top-left of the terminal area.
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window = window else { return .zero }
+        let viewRect = convert(bounds, to: nil)
+        let screenRect = window.convertToScreen(viewRect)
+        return NSRect(x: screenRect.minX + 20, y: screenRect.minY + 20, width: 1, height: 16)
+    }
+
+    override func doCommand(by selector: Selector) {
+        // Swallow editor commands (insertNewline:, deleteBackward:, moveLeft:, …);
+        // control keys are already handled in keyDown before reaching the IME.
     }
 }
