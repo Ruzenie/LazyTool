@@ -8,7 +8,9 @@ public final class HostedAgentSessionViewModel {
     public var draftWorkdir = ""
     public var draftPrompt = ""
     public var inputText = ""
+    public var commandSuggestions: [AgentCommandSuggestion] = []
     public var isStarting = false
+    public var isLoadingCommandSuggestions = false
     public var isCreatingNewSession = true
     public var errorMessage: String?
 
@@ -20,6 +22,12 @@ public final class HostedAgentSessionViewModel {
 
     public var selectedSession: HostedAgentSession? {
         sessions.first { $0.id == selectedSessionID }
+    }
+
+    public static func terminalSubmitText(_ text: String, allowEmpty: Bool = false) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || allowEmpty else { return "" }
+        return trimmed + "\r"
     }
 
     @MainActor
@@ -69,12 +77,34 @@ public final class HostedAgentSessionViewModel {
     }
 
     @MainActor
+    public func loadCommandSuggestions(executor: String, workdir: String) async {
+        isLoadingCommandSuggestions = true
+        defer { isLoadingCommandSuggestions = false }
+        do {
+            commandSuggestions = try await apiClient.fetchAgentCommandSuggestions(executor: executor, workdir: workdir)
+        } catch {
+            commandSuggestions = []
+        }
+    }
+
+    public var filteredCommandSuggestions: [AgentCommandSuggestion] {
+        let query = inputText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard query.hasPrefix("/") else { return [] }
+        return commandSuggestions
+            .filter { suggestion in
+                suggestion.command.lowercased().contains(query)
+                    || suggestion.title.lowercased().contains(query)
+                    || suggestion.source.lowercased().contains(query)
+            }
+    }
+
+    @MainActor
     public func sendInput() async {
         guard let selectedSessionID else { return }
-        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Self.terminalSubmitText(inputText)
         guard !text.isEmpty else { return }
         do {
-            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text + "\n")
+            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text)
             upsert(session)
             inputText = ""
             errorMessage = nil
@@ -87,13 +117,24 @@ public final class HostedAgentSessionViewModel {
     public func sendQuickInput(_ text: String) async {
         guard let selectedSessionID else { return }
         do {
-            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text + "\n")
+            let submittedText = Self.terminalSubmitText(text, allowEmpty: true)
+            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: submittedText)
             upsert(session)
             inputText = ""
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    @MainActor
+    public func sendCommandSuggestion(_ suggestion: AgentCommandSuggestion) async {
+        await sendQuickInput(suggestion.insertText)
+    }
+
+    @MainActor
+    public func applyCommandSuggestion(_ suggestion: AgentCommandSuggestion) {
+        inputText = suggestion.insertText
     }
 
     @MainActor

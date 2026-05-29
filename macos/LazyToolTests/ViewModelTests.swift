@@ -105,6 +105,13 @@ struct HostedAgentSessionTests {
 
         #expect(session.displayTranscript == "new\n\n   Tip")
     }
+
+    @Test("terminal submit uses carriage return for TUI enter")
+    func terminalSubmitUsesCarriageReturnForTUIEnter() {
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("/resume") == "/resume\r")
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("", allowEmpty: true) == "\r")
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("   ") == "")
+    }
 }
 
 @Suite("RuleViewModel Tests")

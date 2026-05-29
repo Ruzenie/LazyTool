@@ -183,6 +183,23 @@ public struct AgentSessionBulkResponse: Decodable, Equatable {
     public let count: Int
 }
 
+public struct AgentCommandSuggestion: Decodable, Equatable, Identifiable {
+    public let command: String
+    public let insertText: String
+    public let title: String
+    public let description: String
+    public let source: String
+    public let executor: String
+
+    public var id: String { "\(executor):\(command):\(source)" }
+
+    private enum CodingKeys: String, CodingKey {
+        case command
+        case insertText = "insert_text"
+        case title, description, source, executor
+    }
+}
+
 public struct AppAgentHistoryItem {
     public let role: String
     public let content: String
@@ -451,6 +468,14 @@ public final class APIClient {
 
     public func fetchAgentSessions() async throws -> [HostedAgentSession] {
         try await get("/api/agent-sessions")
+    }
+
+    public func fetchAgentCommandSuggestions(executor: String, workdir: String) async throws -> [AgentCommandSuggestion] {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        let encodedExecutor = executor.addingPercentEncoding(withAllowedCharacters: allowed) ?? executor
+        let encodedWorkdir = workdir.addingPercentEncoding(withAllowedCharacters: allowed) ?? workdir
+        return try await get("/api/agent-commands?executor=\(encodedExecutor)&workdir=\(encodedWorkdir)")
     }
 
     public func startAgentSession(executor: String, workdir: String, prompt: String) async throws -> HostedAgentSession {

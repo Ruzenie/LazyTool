@@ -42,6 +42,9 @@ public struct HostedAgentSessionsView: View {
             await viewModel.loadSessions()
             await onRefreshLocalAgents()
         }
+        .task(id: commandSuggestionContext) {
+            await loadCommandSuggestionsForCurrentContext()
+        }
         .confirmationDialog("移除托管会话？", isPresented: $isRemoveConfirmationVisible) {
             Button("移除", role: .destructive) {
                 Task { await viewModel.removeSelectedSession() }
@@ -186,17 +189,25 @@ public struct HostedAgentSessionsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                         }
 
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("原生命令")
-                                .font(Theme.metadataFont())
-                                .foregroundStyle(Theme.textTertiary)
-                            HStack(spacing: 8) {
-                                nativeCommandButton("/resume", title: "恢复")
-                                nativeCommandButton("/plugin", title: "插件")
-                                nativeCommandButton("/help", title: "帮助")
+                        if !viewModel.commandSuggestions.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text("原生命令")
+                                        .font(Theme.metadataFont())
+                                        .foregroundStyle(Theme.textTertiary)
+                                    Spacer()
+                                    Text("来自原生 CLI / 本地文件")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(Theme.textTertiary)
+                                }
+                                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                    ForEach(Array(viewModel.commandSuggestions.prefix(6))) { suggestion in
+                                        nativeCommandButton(suggestion)
+                                    }
+                                }
                             }
+                            .disabled(!session.isRunning)
                         }
-                        .disabled(!session.isRunning)
 
                         TextField("发送给当前会话", text: $viewModel.inputText, axis: .vertical)
                             .textFieldStyle(.plain)
@@ -206,6 +217,10 @@ public struct HostedAgentSessionsView: View {
                             .background(Theme.raisedBackground)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                             .disabled(!session.isRunning)
+
+                        if !viewModel.filteredCommandSuggestions.isEmpty {
+                            commandCompletionList
+                        }
 
                         HStack(spacing: 10) {
                             Button {
@@ -335,22 +350,72 @@ public struct HostedAgentSessionsView: View {
         .buttonStyle(.bordered)
     }
 
-    private func nativeCommandButton(_ command: String, title: String) -> some View {
-        Button {
-            Task { await viewModel.sendQuickInput(command) }
-        } label: {
-            VStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(command)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(Theme.textTertiary)
+    private var commandCompletionList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(viewModel.filteredCommandSuggestions) { suggestion in
+                    Button {
+                        viewModel.applyCommandSuggestion(suggestion)
+                    } label: {
+                        commandSuggestionRow(suggestion)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .frame(maxWidth: .infinity)
+            .padding(8)
+        }
+        .frame(maxHeight: 190)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private func nativeCommandButton(_ suggestion: AgentCommandSuggestion) -> some View {
+        Button {
+            Task { await viewModel.sendCommandSuggestion(suggestion) }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(suggestion.command)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(suggestion.source)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 7)
+            .padding(.horizontal, 8)
         }
         .buttonStyle(.bordered)
-        .help("发送 \(command)")
+        .help("发送 \(suggestion.insertText)")
+    }
+
+    private func commandSuggestionRow(_ suggestion: AgentCommandSuggestion) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(suggestion.command)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 92, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(suggestion.description.isEmpty ? suggestion.title : suggestion.description)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                Text(suggestion.source)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .background(Theme.cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func statusLabel(_ status: HostedAgentSession.SessionStatus) -> String {
@@ -376,6 +441,22 @@ public struct HostedAgentSessionsView: View {
 
     private var shouldShowCreateForm: Bool {
         selectedLocalAgentProcess == nil && (viewModel.isCreatingNewSession || viewModel.selectedSession == nil)
+    }
+
+    private var commandSuggestionContext: String {
+        if let session = viewModel.selectedSession {
+            return "\(session.executor)|\(session.workdir)"
+        }
+        return "\(viewModel.selectedExecutor)|\(viewModel.draftWorkdir)"
+    }
+
+    @MainActor
+    private func loadCommandSuggestionsForCurrentContext() async {
+        if let session = viewModel.selectedSession {
+            await viewModel.loadCommandSuggestions(executor: session.executor, workdir: session.workdir)
+        } else if viewModel.isCreatingNewSession {
+            await viewModel.loadCommandSuggestions(executor: viewModel.selectedExecutor, workdir: viewModel.draftWorkdir)
+        }
     }
 }
 

@@ -87,6 +87,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/agent/config", s.GetAgentConfig)
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
+	r.Get("/api/agent-commands", s.ListAgentCommands)
 	r.Get("/api/agent-sessions", s.ListAgentSessions)
 	r.Post("/api/agent-sessions", s.StartAgentSession)
 	r.Post("/api/agent-sessions/stop-all", s.StopAllAgentSessions)

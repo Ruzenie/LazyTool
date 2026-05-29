@@ -179,8 +179,8 @@ func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
 	go m.readLoop(session)
 	go m.waitLoop(session)
 
-	if prompt := strings.TrimRight(req.Prompt, "\n"); strings.TrimSpace(prompt) != "" {
-		_ = m.Input(session.id, prompt+"\n")
+	if prompt := strings.TrimRight(req.Prompt, "\r\n"); strings.TrimSpace(prompt) != "" {
+		_ = m.Input(session.id, prompt+"\r")
 	}
 
 	return session.Snapshot(), nil
