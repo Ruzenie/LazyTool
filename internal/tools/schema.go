@@ -84,17 +84,19 @@ func matchesType(value any, schemaType string) bool {
 		switch n := value.(type) {
 		case float64:
 			return !math.IsNaN(n) && !math.IsInf(n, 0)
-		case float32, int, int64, int32, uint, uint64, uint32:
+		case float32:
+			return !math.IsNaN(float64(n)) && !math.IsInf(float64(n), 0)
+		case int, int64, int32, uint, uint64, uint32:
 			return true
 		default:
 			return false
 		}
 	case "integer":
-		switch value.(type) {
+		switch n := value.(type) {
 		case int, int64, int32, uint, uint64, uint32:
 			return true
 		case float64:
-			return math.Trunc(value.(float64)) == value.(float64)
+			return !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n
 		default:
 			return false
 		}

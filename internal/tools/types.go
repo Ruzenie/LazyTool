@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -66,13 +67,13 @@ type FingerprintFunc func(input map[string]any) string
 type SummaryFunc func(input map[string]any) string
 
 type Executor interface {
-	Execute(ctx Context, preview automation.Preview) (automation.Receipt, error)
+	Execute(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error)
 }
 
-type ExecutorFunc func(ctx Context, preview automation.Preview) (automation.Receipt, error)
+type ExecutorFunc func(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error)
 
-func (f ExecutorFunc) Execute(ctx Context, preview automation.Preview) (automation.Receipt, error) {
-	return f(ctx, preview)
+func (f ExecutorFunc) Execute(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error) {
+	return f(ctx, toolCtx, preview)
 }
 
 type ToolDefinition struct {
