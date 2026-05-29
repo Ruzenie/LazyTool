@@ -326,14 +326,14 @@ private struct ProcessRow: View {
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-                .help("用 LazyTool 重新托管此项目")
+                .help("在 LazyTool 启动新的托管会话")
                 .confirmationDialog("在 LazyTool 重新托管？", isPresented: $showHostPrompt) {
-                    Button("打开 Agent 会话") {
+                    Button("启动托管会话") {
                         onHostAgentProcess?(process)
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("这会用同一项目目录创建新的托管会话，不会迁移或接管当前外部进程。")
+                    Text("这会用同一项目目录启动新的托管会话，不会迁移或接管当前外部进程。")
                 }
             }
             Button {

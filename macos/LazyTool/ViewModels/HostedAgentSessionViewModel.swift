@@ -36,8 +36,9 @@ public final class HostedAgentSessionViewModel {
     }
 
     @MainActor
-    public func startSession() async {
-        guard !isStarting else { return }
+    @discardableResult
+    public func startSession() async -> HostedAgentSession? {
+        guard !isStarting else { return nil }
         isStarting = true
         defer { isStarting = false }
         do {
@@ -51,9 +52,20 @@ public final class HostedAgentSessionViewModel {
             isCreatingNewSession = false
             draftPrompt = ""
             errorMessage = nil
+            return session
         } catch {
             errorMessage = error.localizedDescription
+            return nil
         }
+    }
+
+    @MainActor
+    @discardableResult
+    public func startSession(executor: String, workdir: String, prompt: String = "") async -> HostedAgentSession? {
+        selectedExecutor = executor
+        draftWorkdir = workdir
+        draftPrompt = prompt
+        return await startSession()
     }
 
     @MainActor

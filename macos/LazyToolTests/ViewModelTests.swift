@@ -85,6 +85,26 @@ struct HostedAgentSessionTests {
 
         #expect(session.displayTranscript == "阅读项目\n完成")
     }
+
+    @Test("displayTranscript renders terminal cursor rewrites")
+    func displayTranscriptRendersCursorRewrites() {
+        let session = HostedAgentSession(
+            id: "s2",
+            executor: "codex",
+            workdir: "/tmp/project",
+            status: .running,
+            pid: 124,
+            transcript: "\u{001B}[1;1Hold line\u{001B}[1;1Hnew\u{001B}[K\u{001B}[3;4HTip",
+            error: nil,
+            waitingInput: false,
+            lastPrompt: nil,
+            startedAt: Date(),
+            lastActivity: Date(),
+            endedAt: nil
+        )
+
+        #expect(session.displayTranscript == "new\n\n   Tip")
+    }
 }
 
 @Suite("RuleViewModel Tests")

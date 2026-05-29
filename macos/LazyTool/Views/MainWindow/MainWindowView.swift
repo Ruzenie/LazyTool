@@ -598,7 +598,7 @@ public struct MainWindowView: View {
                 DeviceDetailView(
                     device: device,
                     apiClient: appState.apiClient,
-                    onHostAgentProcess: prepareHostedAgentSession
+                    onHostAgentProcess: startHostedAgentSession
                 )
             } else {
                 EmptyStateView(
@@ -651,7 +651,7 @@ public struct MainWindowView: View {
             HostedAgentSessionsView(
                 viewModel: appState.hostedAgentVM,
                 selectedLocalAgentProcess: selectedExternalAgentProcess,
-                onHostAgentProcess: prepareHostedAgentSession,
+                onHostAgentProcess: startHostedAgentSession,
                 onCreateNewSession: {
                     selectedExternalAgentPID = nil
                     appState.hostedAgentVM.beginNewSession()
@@ -677,18 +677,28 @@ public struct MainWindowView: View {
         }
     }
 
-    private func prepareHostedAgentSession(from process: Device.RunningProcess) {
-        appState.hostedAgentVM.selectedExecutor = executorID(for: process)
-        appState.hostedAgentVM.draftWorkdir = process.workingDir ?? ""
-        appState.hostedAgentVM.draftPrompt = ""
+    private func startHostedAgentSession(from process: Device.RunningProcess) {
+        let executor = executorID(for: process)
+        let workdir = process.workingDir ?? ""
         selectedExternalAgentPID = nil
         appState.currentPage = .agents
-        appState.addNotification(
-            title: "已填入托管会话",
-            message: "已使用 \(process.name) 的项目目录，确认后可启动新的 LazyTool 托管会话。",
-            level: .info,
-            page: .agents
-        )
+        Task { @MainActor in
+            if let session = await appState.hostedAgentVM.startSession(executor: executor, workdir: workdir) {
+                appState.addNotification(
+                    title: "已启动托管会话",
+                    message: session.workdir.isEmpty ? "\(executor) · PID \(session.pid)" : session.workdir,
+                    level: .info,
+                    page: .agents
+                )
+            } else {
+                appState.addNotification(
+                    title: "托管会话启动失败",
+                    message: appState.hostedAgentVM.errorMessage ?? "无法启动 \(executor)",
+                    level: .error,
+                    page: .agents
+                )
+            }
+        }
     }
 
     private func executorID(for process: Device.RunningProcess) -> String {

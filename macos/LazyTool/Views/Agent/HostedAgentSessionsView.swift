@@ -25,12 +25,16 @@ public struct HostedAgentSessionsView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            HStack(spacing: 0) {
-                controlColumn
-                Rectangle()
-                    .fill(Theme.separator)
-                    .frame(width: Theme.hairline)
+            if selectedLocalAgentProcess != nil {
                 transcriptColumn
+            } else {
+                HStack(spacing: 0) {
+                    controlColumn
+                    Rectangle()
+                        .fill(Theme.separator)
+                        .frame(width: Theme.hairline)
+                    transcriptColumn
+                }
             }
         }
         .background(Theme.workspace)
@@ -182,6 +186,18 @@ public struct HostedAgentSessionsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                         }
 
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("原生命令")
+                                .font(Theme.metadataFont())
+                                .foregroundStyle(Theme.textTertiary)
+                            HStack(spacing: 8) {
+                                nativeCommandButton("/resume", title: "恢复")
+                                nativeCommandButton("/plugin", title: "插件")
+                                nativeCommandButton("/help", title: "帮助")
+                            }
+                        }
+                        .disabled(!session.isRunning)
+
                         TextField("发送给当前会话", text: $viewModel.inputText, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12))
@@ -317,6 +333,24 @@ public struct HostedAgentSessionsView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
+    }
+
+    private func nativeCommandButton(_ command: String, title: String) -> some View {
+        Button {
+            Task { await viewModel.sendQuickInput(command) }
+        } label: {
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(command)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+        }
+        .buttonStyle(.bordered)
+        .help("发送 \(command)")
     }
 
     private func statusLabel(_ status: HostedAgentSession.SessionStatus) -> String {
@@ -475,7 +509,7 @@ private struct ExternalAgentProcessDetail: View {
                 Button {
                     onHost()
                 } label: {
-                    Label("用此目录新建托管会话", systemImage: "plus.app.fill")
+                    Label("用此目录启动托管会话", systemImage: "play.fill")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                 }
