@@ -112,6 +112,42 @@ struct HostedAgentSessionTests {
         #expect(HostedAgentSessionViewModel.terminalSubmitText("", allowEmpty: true) == "\r")
         #expect(HostedAgentSessionViewModel.terminalSubmitText("   ") == "")
     }
+
+    @MainActor
+    @Test("incremental output deltas render identically to a full transcript")
+    func incrementalDeltasMatchFullRender() {
+        let vm = HostedAgentSessionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        let full = "\u{001B}[31m中文\u{001B}[0m line1\nline2\u{001B}[1;1Htop"
+
+        // Feed the transcript split across deltas, including a split that lands
+        // in the middle of an escape sequence (mirrors backend coalescing).
+        let chunks = ["\u{001B}[31m中", "文\u{001B}", "[0m line1\nline2\u{001B}[1;", "1Htop"]
+        var acc = ""
+        for (i, chunk) in chunks.enumerated() {
+            acc += chunk
+            let event = HostedAgentSessionEvent(
+                type: i == 0 ? "agent.started" : "agent.output",
+                sessionID: "s1",
+                chunk: i == 0 ? nil : chunk,
+                input: nil,
+                session: makeSession(id: "s1", transcript: i == 0 ? "" : acc),
+                timestamp: Date()
+            )
+            vm.applyEvent(event)
+        }
+
+        let incremental = vm.renderedTranscript(for: makeSession(id: "s1", transcript: full))
+        #expect(incremental == TerminalScreenRenderer.render(full))
+    }
+
+    @MainActor
+    private func makeSession(id: String, transcript: String) -> HostedAgentSession {
+        HostedAgentSession(
+            id: id, executor: "codex", workdir: "/tmp", status: .running, pid: 1,
+            transcript: transcript, error: nil, waitingInput: false, lastPrompt: nil,
+            startedAt: Date(), lastActivity: Date(), endedAt: nil
+        )
+    }
 }
 
 @Suite("RuleViewModel Tests")

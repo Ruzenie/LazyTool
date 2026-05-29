@@ -350,6 +350,13 @@ public struct MainWindowView: View {
                             .onTapGesture {
                                 appState.taskVM.selectedTaskID = task.id
                             }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    Task { await appState.taskVM.deleteTask(id: task.id) }
+                                } label: {
+                                    Label("删除任务", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                     .padding(.vertical, 10)
@@ -663,7 +670,9 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tasks:
             if let task = appState.taskVM.selectedTask {
-                TaskDetailView(task: task)
+                TaskDetailView(task: task) {
+                    await appState.taskVM.deleteTask(id: task.id)
+                }
             } else {
                 EmptyStateView(
                     icon: "clock.arrow.circlepath",

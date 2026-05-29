@@ -14,6 +14,12 @@ public final class HostedAgentSessionViewModel {
     public var isCreatingNewSession = true
     public var errorMessage: String?
 
+    // Cached, incrementally-rendered transcript per session. Updated by feeding
+    // output deltas to a stateful renderer so the terminal screen is never
+    // re-parsed from scratch on each SwiftUI body evaluation.
+    public private(set) var renderedTranscripts: [String: String] = [:]
+    private var renderers: [String: TerminalScreenRenderer] = [:]
+
     private let apiClient: APIClient
 
     public init(apiClient: APIClient) {
@@ -22,6 +28,38 @@ public final class HostedAgentSessionViewModel {
 
     public var selectedSession: HostedAgentSession? {
         sessions.first { $0.id == selectedSessionID }
+    }
+
+    /// Rendered transcript for display. Reads the incrementally-maintained cache;
+    /// falls back to a one-shot render if no cache exists yet (e.g. just loaded).
+    public func renderedTranscript(for session: HostedAgentSession) -> String {
+        if let cached = renderedTranscripts[session.id] {
+            return cached
+        }
+        let rendered = resetRenderer(for: session.id, transcript: session.transcript)
+        return rendered
+    }
+
+    private func renderer(for id: String) -> TerminalScreenRenderer {
+        if let existing = renderers[id] { return existing }
+        let created = TerminalScreenRenderer()
+        renderers[id] = created
+        return created
+    }
+
+    /// Replace the renderer state with an authoritative full transcript.
+    @discardableResult
+    private func resetRenderer(for id: String, transcript: String) -> String {
+        let r = renderer(for: id)
+        r.reset()
+        let rendered = transcript.isEmpty ? "" : r.feed(transcript)
+        renderedTranscripts[id] = rendered
+        return rendered
+    }
+
+    private func feedDelta(_ chunk: String, for id: String) {
+        guard !chunk.isEmpty else { return }
+        renderedTranscripts[id] = renderer(for: id).feed(chunk)
     }
 
     public static func terminalSubmitText(_ text: String, allowEmpty: Bool = false) -> String {
@@ -34,6 +72,10 @@ public final class HostedAgentSessionViewModel {
     public func loadSessions() async {
         do {
             sessions = try await apiClient.fetchAgentSessions()
+            // REST snapshots are authoritative; rebuild renderer state from them.
+            for session in sessions {
+                resetRenderer(for: session.id, transcript: session.transcript)
+            }
             if !hasSelectedSession && !isCreatingNewSession {
                 selectedSessionID = sessions.first?.id
             }
@@ -164,7 +206,9 @@ public final class HostedAgentSessionViewModel {
     public func clearEndedSessions() async {
         do {
             _ = try await apiClient.clearEndedAgentSessions()
+            let endedIDs = sessions.filter { $0.isEnded }.map(\.id)
             sessions.removeAll { $0.isEnded }
+            endedIDs.forEach(discardRenderer)
             if !hasSelectedSession {
                 selectedSessionID = sessions.first?.id
             }
@@ -180,6 +224,7 @@ public final class HostedAgentSessionViewModel {
         do {
             _ = try await apiClient.removeAgentSession(id: selectedSessionID)
             sessions.removeAll { $0.id == selectedSessionID }
+            discardRenderer(selectedSessionID)
             self.selectedSessionID = sessions.first?.id
             errorMessage = nil
         } catch {
@@ -187,9 +232,27 @@ public final class HostedAgentSessionViewModel {
         }
     }
 
+    private func discardRenderer(_ id: String) {
+        renderers[id] = nil
+        renderedTranscripts[id] = nil
+    }
+
     @MainActor
     public func applyEvent(_ event: HostedAgentSessionEvent) {
-        upsert(event.session)
+        let id = event.session.id
+        switch event.type {
+        case "agent.output":
+            // Delta append: feed only the new chunk to the stateful renderer.
+            if let chunk = event.chunk { feedDelta(chunk, for: id) }
+        case "agent.started", "agent.completed", "agent.failed", "agent.cancelled":
+            // These carry an authoritative full transcript snapshot; reset to it
+            // so any dropped deltas self-heal.
+            resetRenderer(for: id, transcript: event.session.transcript)
+        default:
+            // agent.input / agent.waiting_input carry no transcript body.
+            break
+        }
+        upsert(event.session, preserveTranscript: event.type == "agent.output" || event.type == "agent.input" || event.type == "agent.waiting_input")
         if selectedSessionID == nil && !isCreatingNewSession {
             selectedSessionID = event.session.id
         }
@@ -215,11 +278,18 @@ public final class HostedAgentSessionViewModel {
         isCreatingNewSession = true
     }
 
-    private func upsert(_ session: HostedAgentSession) {
-        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-            sessions[index] = session
+    private func upsert(_ session: HostedAgentSession, preserveTranscript: Bool = false) {
+        var incoming = session
+        if preserveTranscript,
+           let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            // Delta/metadata events omit the transcript body; keep the previously
+            // accumulated raw transcript so text search still works.
+            incoming = session.withTranscript(sessions[index].transcript)
+        }
+        if let index = sessions.firstIndex(where: { $0.id == incoming.id }) {
+            sessions[index] = incoming
         } else {
-            sessions.insert(session, at: 0)
+            sessions.insert(incoming, at: 0)
         }
     }
 

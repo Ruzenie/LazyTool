@@ -36,6 +36,15 @@ public struct HostedAgentSessionEvent: Decodable, Equatable {
     public let session: HostedAgentSession
     public let timestamp: Date
 
+    public init(type: String, sessionID: String, chunk: String?, input: String?, session: HostedAgentSession, timestamp: Date) {
+        self.type = type
+        self.sessionID = sessionID
+        self.chunk = chunk
+        self.input = input
+        self.session = session
+        self.timestamp = timestamp
+    }
+
     private enum CodingKeys: String, CodingKey {
         case type, chunk, input, session, timestamp
         case sessionID = "session_id"
@@ -52,29 +61,94 @@ public extension HostedAgentSession {
         let rendered = TerminalScreenRenderer.render(lastPrompt)
         return rendered.isEmpty ? lastPrompt : rendered
     }
+
+    /// Returns a copy carrying the given raw transcript. Used to retain the
+    /// accumulated transcript when applying metadata-only (delta) events whose
+    /// snapshot omits the transcript body.
+    func withTranscript(_ transcript: String) -> HostedAgentSession {
+        HostedAgentSession(
+            id: id,
+            executor: executor,
+            workdir: workdir,
+            status: status,
+            pid: pid,
+            transcript: transcript,
+            error: error,
+            waitingInput: waitingInput,
+            lastPrompt: lastPrompt,
+            startedAt: startedAt,
+            lastActivity: lastActivity,
+            endedAt: endedAt
+        )
+    }
 }
 
-private struct TerminalScreenRenderer {
-    private static let rowCount = 80
-    private static let columnCount = 160
+public final class TerminalScreenRenderer {
+    static let rowCount = 80
+    static let columnCount = 160
+    // Sentinel marking the trailing cell of a wide (double-width) glyph; skipped
+    // when building output so the wide glyph is not duplicated.
+    private static let wideContinuation: Character = "\u{0}"
 
-    private var cells = Array(
-        repeating: Array(repeating: " ", count: TerminalScreenRenderer.columnCount),
-        count: TerminalScreenRenderer.rowCount
+    // Flat row-major grid (rowCount * columnCount) avoids the per-cell String
+    // boxing of a [[String]] and keeps the working set contiguous.
+    private var cells = ContiguousArray<Character>(
+        repeating: " ",
+        count: TerminalScreenRenderer.rowCount * TerminalScreenRenderer.columnCount
     )
     private var row = 0
     private var column = 0
     private var savedRow = 0
     private var savedColumn = 0
+    private var cachedOutput: String?
+    // Holds an escape/CSI/OSC sequence split across feed() calls so it is parsed
+    // as one unit once the rest arrives, rather than corrupted per-chunk.
+    private var pending: [UnicodeScalar] = []
 
-    static func render(_ text: String) -> String {
-        var renderer = TerminalScreenRenderer()
+    public init() {}
+
+    /// One-shot render of a full string. Used for short, infrequent text
+    /// (last prompt, tests). Live sessions feed deltas via `consume` instead.
+    public static func render(_ text: String) -> String {
+        let renderer = TerminalScreenRenderer()
         renderer.consume(text)
         return renderer.output()
     }
 
-    private mutating func consume(_ text: String) {
-        let scalars = Array(text.unicodeScalars)
+    func reset() {
+        for index in cells.indices { cells[index] = " " }
+        row = 0
+        column = 0
+        savedRow = 0
+        savedColumn = 0
+        pending = []
+        cachedOutput = nil
+    }
+
+    /// Feed an incremental chunk and return the current screen contents. Cost is
+    /// O(chunk), not O(total transcript).
+    @discardableResult
+    func feed(_ text: String) -> String {
+        consume(text)
+        let rendered = output()
+        cachedOutput = rendered
+        return rendered
+    }
+
+    var current: String { cachedOutput ?? output() }
+
+    private func index(_ r: Int, _ c: Int) -> Int { r * Self.columnCount + c }
+
+    // Returned by sequence consumers when the terminator has not arrived yet.
+    private static let incomplete = Int.min
+    // Upper bound on a buffered partial escape sequence; beyond this we treat the
+    // ESC as stray data rather than buffering unbounded malformed input.
+    private static let maxPendingScalars = 4096
+
+    func consume(_ text: String) {
+        var scalars = pending
+        scalars.append(contentsOf: text.unicodeScalars)
+        pending = []
         var index = 0
 
         while index < scalars.count {
@@ -82,11 +156,31 @@ private struct TerminalScreenRenderer {
             let value = scalar.value
 
             if value == 0x1B {
-                index = consumeEscapeSequence(in: scalars, from: index)
+                let next = consumeEscapeSequence(in: scalars, from: index)
+                if next == Self.incomplete {
+                    // Stash the unterminated sequence for the next feed, unless it
+                    // is implausibly long (malformed) — then skip the stray ESC.
+                    if scalars.count - index > Self.maxPendingScalars {
+                        index += 1
+                        continue
+                    }
+                    pending = Array(scalars[index...])
+                    return
+                }
+                index = next
                 continue
             }
             if value == 0x9B {
-                index = consumeCSISequence(in: scalars, from: index + 1)
+                let next = consumeCSISequence(in: scalars, from: index + 1)
+                if next == Self.incomplete {
+                    if scalars.count - index > Self.maxPendingScalars {
+                        index += 1
+                        continue
+                    }
+                    pending = Array(scalars[index...])
+                    return
+                }
+                index = next
                 continue
             }
             if scalar == "\r" {
@@ -116,37 +210,50 @@ private struct TerminalScreenRenderer {
                 index += 1
                 continue
             }
-            write(String(scalar), width: displayWidth(for: scalar))
+            write(scalar: Character(scalar), width: displayWidth(for: scalar))
             index += 1
         }
     }
 
-    private mutating func write(_ text: String, width: Int = 1) {
+    private func write(scalar: Character, width: Int = 1) {
         guard row >= 0 && row < Self.rowCount else { return }
         if column >= Self.columnCount {
             lineFeed()
             column = 0
         }
         guard column < Self.columnCount else { return }
-        cells[row][column] = text
+        cells[index(row, column)] = scalar
         if width > 1, column + 1 < Self.columnCount {
-            cells[row][column + 1] = ""
+            cells[index(row, column + 1)] = Self.wideContinuation
         }
         column += max(width, 1)
     }
 
-    private mutating func lineFeed() {
+    private func write(_ text: String, width: Int = 1) {
+        write(scalar: text.first ?? " ", width: width)
+    }
+
+    private func lineFeed() {
         if row == Self.rowCount - 1 {
-            cells.removeFirst()
-            cells.append(Array(repeating: " ", count: Self.columnCount))
+            // Scroll up: shift every row one up, clear the last row.
+            let stride = Self.columnCount
+            for r in 0..<(Self.rowCount - 1) {
+                for c in 0..<stride {
+                    cells[index(r, c)] = cells[index(r + 1, c)]
+                }
+            }
+            let last = Self.rowCount - 1
+            for c in 0..<stride {
+                cells[index(last, c)] = " "
+            }
         } else {
             row += 1
         }
     }
 
-    private mutating func consumeEscapeSequence(in scalars: [UnicodeScalar], from start: Int) -> Int {
+    private func consumeEscapeSequence(in scalars: [UnicodeScalar], from start: Int) -> Int {
         let next = start + 1
-        guard next < scalars.count else { return scalars.count }
+        guard next < scalars.count else { return Self.incomplete }
         switch scalars[next] {
         case "[":
             return consumeCSISequence(in: scalars, from: next + 1)
@@ -156,13 +263,14 @@ private struct TerminalScreenRenderer {
             row = max(row - 1, 0)
             return next + 1
         case "(", ")", "*", "+", "-", ".", "/":
-            return min(next + 2, scalars.count)
+            if next + 1 >= scalars.count { return Self.incomplete }
+            return next + 2
         default:
-            return min(next + 1, scalars.count)
+            return next + 1
         }
     }
 
-    private mutating func consumeCSISequence(in scalars: [UnicodeScalar], from start: Int) -> Int {
+    private func consumeCSISequence(in scalars: [UnicodeScalar], from start: Int) -> Int {
         var index = start
         while index < scalars.count {
             let value = scalars[index].value
@@ -170,15 +278,15 @@ private struct TerminalScreenRenderer {
                 let final = scalars[index]
                 let params = numericParams(String(String.UnicodeScalarView(scalars[start..<index])))
                 applyCSI(final: final, params: params)
-                index += 1
-                break
+                return index + 1
             }
             index += 1
         }
-        return index
+        // Terminator byte (0x40–0x7E) not yet received.
+        return Self.incomplete
     }
 
-    private mutating func applyCSI(final: UnicodeScalar, params: [Int]) {
+    private func applyCSI(final: UnicodeScalar, params: [Int]) {
         switch final {
         case "A":
             row = max(row - (params.first ?? 1), 0)
@@ -220,14 +328,14 @@ private struct TerminalScreenRenderer {
         }
     }
 
-    private mutating func eraseDisplay(mode: Int) {
+    private func eraseDisplay(mode: Int) {
         switch mode {
         case 1:
             for r in 0..<row {
                 clearLine(r)
             }
             for c in 0...column where c < Self.columnCount {
-                cells[row][c] = " "
+                cells[index(row, c)] = " "
             }
         case 2, 3:
             for r in 0..<Self.rowCount {
@@ -235,7 +343,7 @@ private struct TerminalScreenRenderer {
             }
         default:
             for c in column..<Self.columnCount {
-                cells[row][c] = " "
+                cells[index(row, c)] = " "
             }
             if row + 1 < Self.rowCount {
                 for r in (row + 1)..<Self.rowCount {
@@ -245,42 +353,48 @@ private struct TerminalScreenRenderer {
         }
     }
 
-    private mutating func eraseLine(mode: Int) {
+    private func eraseLine(mode: Int) {
         switch mode {
         case 1:
             for c in 0...column where c < Self.columnCount {
-                cells[row][c] = " "
+                cells[index(row, c)] = " "
             }
         case 2:
             clearLine(row)
         default:
             for c in column..<Self.columnCount {
-                cells[row][c] = " "
+                cells[index(row, c)] = " "
             }
         }
     }
 
-    private mutating func clearLine(_ line: Int) {
+    private func clearLine(_ line: Int) {
         guard line >= 0 && line < Self.rowCount else { return }
-        cells[line] = Array(repeating: " ", count: Self.columnCount)
+        for c in 0..<Self.columnCount {
+            cells[index(line, c)] = " "
+        }
     }
 
-    private mutating func eraseCharacters(count: Int) {
+    private func eraseCharacters(count: Int) {
         guard row >= 0 && row < Self.rowCount else { return }
         let end = min(column + max(count, 1), Self.columnCount)
         for c in column..<end {
-            cells[row][c] = " "
+            cells[index(row, c)] = " "
         }
     }
 
     private func output() -> String {
-        var lines = cells.map { rowCells in
-            let line = rowCells.reduce(into: "") { result, cell in
-                if !cell.isEmpty {
-                    result += cell
-                }
+        var lines: [String] = []
+        lines.reserveCapacity(Self.rowCount)
+        for r in 0..<Self.rowCount {
+            var line = ""
+            line.reserveCapacity(Self.columnCount)
+            for c in 0..<Self.columnCount {
+                let cell = cells[index(r, c)]
+                if cell == Self.wideContinuation { continue }
+                line.append(cell)
             }
-            return line.trimmingTrailingSpaces()
+            lines.append(line.trimmingTrailingSpaces())
         }
         while lines.first?.isEmpty == true {
             lines.removeFirst()
@@ -322,14 +436,16 @@ private struct TerminalScreenRenderer {
             if scalars[index].value == 0x07 {
                 return index + 1
             }
-            if scalars[index].value == 0x1B,
-               index + 1 < scalars.count,
-               scalars[index + 1] == "\\" {
-                return index + 2
+            if scalars[index].value == 0x1B {
+                guard index + 1 < scalars.count else { return Self.incomplete }
+                if scalars[index + 1] == "\\" {
+                    return index + 2
+                }
             }
             index += 1
         }
-        return index
+        // String terminator (BEL or ESC-\) not yet received.
+        return Self.incomplete
     }
 }
 

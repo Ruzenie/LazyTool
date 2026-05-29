@@ -98,6 +98,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/agent-sessions/{id}/stop", s.StopAgentSession)
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
+	r.Delete("/api/tasks/{id}", s.DeleteTask)
 	r.Post("/api/automation/preview", s.CreateAutomationPreview)
 	r.Post("/api/automation/execute", s.ExecuteAutomation)
 	r.Get("/api/automation/permissions", s.ListAutomationPermissions)

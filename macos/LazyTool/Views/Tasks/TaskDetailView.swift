@@ -2,7 +2,13 @@ import SwiftUI
 
 public struct TaskDetailView: View {
     public let task: TaskRecord
-    public init(task: TaskRecord) { self.task = task }
+    public let onDelete: () async -> Void
+    @State private var isDeleteConfirmationVisible = false
+
+    public init(task: TaskRecord, onDelete: @escaping () async -> Void = {}) {
+        self.task = task
+        self.onDelete = onDelete
+    }
 
     public var body: some View {
         ScrollView {
@@ -13,6 +19,14 @@ public struct TaskDetailView: View {
             .padding(24)
         }
         .background(Theme.workspace)
+        .confirmationDialog("删除任务记录？", isPresented: $isDeleteConfirmationVisible) {
+            Button("删除", role: .destructive) {
+                Task { await onDelete() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("只会从历史记录中删除这条任务，不会影响已经执行的结果。")
+        }
     }
 
     private var header: some View {
@@ -34,6 +48,17 @@ public struct TaskDetailView: View {
                 }
             }
             Spacer()
+            Button(role: .destructive) {
+                isDeleteConfirmationVisible = true
+            } label: {
+                Label("删除", systemImage: "trash")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("从历史记录中删除这条任务")
         }
         .padding(18)
         .feishuPanel()

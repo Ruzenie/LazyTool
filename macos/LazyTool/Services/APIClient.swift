@@ -466,6 +466,11 @@ public final class APIClient {
         return try await post("/api/tasks", body: body)
     }
 
+    public func deleteTask(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/tasks/\(encodedID)")
+    }
+
     public func fetchAgentSessions() async throws -> [HostedAgentSession] {
         try await get("/api/agent-sessions")
     }

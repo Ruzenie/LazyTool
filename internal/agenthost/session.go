@@ -10,8 +10,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
+)
+
+const (
+	// maxTranscriptBytes caps the in-memory transcript so long-running sessions
+	// do not grow without bound. Only the most recent bytes are retained.
+	maxTranscriptBytes = 256 * 1024
+	// outputFlushInterval coalesces high-frequency PTY output (TUI spinners,
+	// progress bars) into at most one event per interval.
+	outputFlushInterval = 40 * time.Millisecond
 )
 
 type SessionStatus string
@@ -228,7 +238,7 @@ func (m *Manager) Input(id, text string) error {
 		return err
 	}
 	session.clearWaitingInput()
-	m.emit(Event{Type: EventInput, SessionID: id, Input: text, Session: session.Snapshot(), Timestamp: time.Now()})
+	m.emit(Event{Type: EventInput, SessionID: id, Input: text, Session: session.snapshotMeta(), Timestamp: time.Now()})
 	return nil
 }
 
@@ -308,19 +318,55 @@ func (m *Manager) ClearEnded() int {
 
 func (m *Manager) readLoop(session *Session) {
 	buffer := make([]byte, 4096)
+	var pendingMu sync.Mutex
+	var pending strings.Builder
+	flushDone := make(chan struct{})
+	ticker := time.NewTicker(outputFlushInterval)
+
+	flush := func() {
+		pendingMu.Lock()
+		if pending.Len() == 0 {
+			pendingMu.Unlock()
+			return
+		}
+		chunk := pending.String()
+		pending.Reset()
+		pendingMu.Unlock()
+
+		// Output events carry only the delta plus a lightweight snapshot (no
+		// transcript); clients accumulate the transcript from deltas. This keeps
+		// per-chunk work O(delta) instead of O(total transcript).
+		m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: session.snapshotMeta(), Timestamp: time.Now()})
+		if prompt, ok := detectWaitingInput(session.transcriptString(), chunk); ok {
+			session.setWaitingInput(prompt)
+			m.emit(Event{Type: EventWaitingInput, SessionID: session.id, Chunk: prompt, Session: session.snapshotMeta(), Timestamp: time.Now()})
+		}
+	}
+
+	go func() {
+		for {
+			select {
+			case <-ticker.C:
+				flush()
+			case <-flushDone:
+				ticker.Stop()
+				flush()
+				return
+			}
+		}
+	}()
+
 	for {
 		n, err := session.output.Read(buffer)
 		if n > 0 {
 			chunk := string(buffer[:n])
 			session.appendTranscript(chunk)
-			snapshot := session.Snapshot()
-			m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: snapshot, Timestamp: time.Now()})
-			if prompt, ok := detectWaitingInput(snapshot.Transcript, chunk); ok {
-				session.setWaitingInput(prompt)
-				m.emit(Event{Type: EventWaitingInput, SessionID: session.id, Chunk: prompt, Session: session.Snapshot(), Timestamp: time.Now()})
-			}
+			pendingMu.Lock()
+			pending.WriteString(chunk)
+			pendingMu.Unlock()
 		}
 		if err != nil {
+			close(flushDone)
 			return
 		}
 	}
@@ -374,7 +420,8 @@ type Session struct {
 	workdir       string
 	status        SessionStatus
 	pid           int
-	transcript    strings.Builder
+	transcript    []byte
+	truncated     bool
 	errText       string
 	startedAt     time.Time
 	lastActivity  time.Time
@@ -393,13 +440,24 @@ type Session struct {
 func (s *Session) Snapshot() SessionSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return SessionSnapshot{
+	return s.snapshotLocked(true)
+}
+
+// snapshotMeta returns a snapshot without the transcript body. Output events use
+// it so each delta does not copy and serialize the entire history.
+func (s *Session) snapshotMeta() SessionSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snapshotLocked(false)
+}
+
+func (s *Session) snapshotLocked(includeTranscript bool) SessionSnapshot {
+	snapshot := SessionSnapshot{
 		ID:           s.id,
 		Executor:     s.executor,
 		Workdir:      s.workdir,
 		Status:       s.status,
 		PID:          s.pid,
-		Transcript:   s.transcript.String(),
 		Error:        s.errText,
 		WaitingInput: s.waitingInput,
 		LastPrompt:   s.lastPrompt,
@@ -407,12 +465,32 @@ func (s *Session) Snapshot() SessionSnapshot {
 		LastActivity: s.lastActivity,
 		EndedAt:      s.endedAt,
 	}
+	if includeTranscript {
+		snapshot.Transcript = string(s.transcript)
+	}
+	return snapshot
+}
+
+func (s *Session) transcriptString() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return string(s.transcript)
 }
 
 func (s *Session) appendTranscript(chunk string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.transcript.WriteString(chunk)
+	s.transcript = append(s.transcript, chunk...)
+	if len(s.transcript) > maxTranscriptBytes {
+		// Drop the oldest bytes, then re-align to a valid UTF-8 boundary so the
+		// retained head does not start mid-rune.
+		overflow := len(s.transcript) - maxTranscriptBytes
+		s.transcript = s.transcript[overflow:]
+		for len(s.transcript) > 0 && !utf8.RuneStart(s.transcript[0]) {
+			s.transcript = s.transcript[1:]
+		}
+		s.truncated = true
+	}
 	s.lastActivity = time.Now()
 }
 

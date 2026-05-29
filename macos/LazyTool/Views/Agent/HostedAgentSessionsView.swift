@@ -275,7 +275,7 @@ public struct HostedAgentSessionsView: View {
                 }
             } else if let session = viewModel.selectedSession {
                 ScrollView {
-                    Text(session.displayTranscript.isEmpty ? "等待输出..." : session.displayTranscript)
+                    Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))
                         .font(.system(.body, design: .monospaced))
                         .foregroundStyle(Theme.textPrimary)
                         .textSelection(.enabled)
@@ -292,6 +292,10 @@ public struct HostedAgentSessionsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func transcriptText(for session: HostedAgentSession) -> String {
+        viewModel.renderedTranscript(for: session)
     }
 
     private func section<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {

@@ -76,3 +76,40 @@ func TestStore_SaveTaskResult(t *testing.T) {
 		t.Fatalf("unexpected results: %+v", results)
 	}
 }
+
+func TestStore_DeleteTaskResult(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.SaveTaskResult(TaskResult{TaskID: "t-del", Output: "x", Status: "success"}); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := store.DeleteTaskResult("t-del")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deleted {
+		t.Fatal("expected task to be deleted")
+	}
+
+	results, err := store.ListTaskResults(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 0 {
+		t.Fatalf("expected no results after delete, got %+v", results)
+	}
+
+	// Deleting a non-existent task reports not-found without error.
+	deleted, err = store.DeleteTaskResult("missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted {
+		t.Fatal("expected deleted=false for missing task")
+	}
+}
