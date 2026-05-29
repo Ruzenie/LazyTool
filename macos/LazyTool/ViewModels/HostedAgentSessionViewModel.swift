@@ -165,9 +165,20 @@ public final class HostedAgentSessionViewModel {
             ? inputText.trimmingCharacters(in: .whitespacesAndNewlines)
             : Self.terminalSubmitText(inputText)
         guard !text.isEmpty else { return }
+        // Optimistically show the user's own message immediately. The backend
+        // records it too but only surfaces it via full snapshots, so without this
+        // the bubble would not appear until the turn ends.
+        if isHeadless {
+            var list = accumulatedMessages[selectedSessionID] ?? selectedSession?.messages ?? []
+            list.append(AgentMessage(kind: .text, role: "user", text: text))
+            accumulatedMessages[selectedSessionID] = list
+        }
         do {
             let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text)
-            upsert(session)
+            // For headless, preserve the locally-accumulated messages; the POST
+            // response snapshot may lag the WS message deltas. The user message
+            // itself arrives via the agent.input / agent.message stream.
+            upsert(session, preserveTranscript: isHeadless)
             inputText = ""
             errorMessage = nil
         } catch {

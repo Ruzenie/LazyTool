@@ -295,7 +295,7 @@ public struct HostedAgentSessionsView: View {
                 }
             } else if let session = viewModel.selectedSession {
                 if session.mode == .headless {
-                    AgentConversationView(messages: viewModel.messages(for: session))
+                    AgentConversationView(messages: viewModel.messages(for: session), isThinking: session.processing)
                 } else {
                     ScrollView {
                         Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))

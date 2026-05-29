@@ -95,10 +95,13 @@ type SessionSnapshot struct {
 	Messages     []Message     `json:"messages,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	WaitingInput bool          `json:"waiting_input"`
-	LastPrompt   string        `json:"last_prompt,omitempty"`
-	StartedAt    time.Time     `json:"started_at"`
-	LastActivity time.Time     `json:"last_activity"`
-	EndedAt      *time.Time    `json:"ended_at,omitempty"`
+	// Processing is true while a headless turn's process is running, so the UI
+	// can show a "thinking" indicator between the user's message and the reply.
+	Processing   bool       `json:"processing"`
+	LastPrompt   string     `json:"last_prompt,omitempty"`
+	StartedAt    time.Time  `json:"started_at"`
+	LastActivity time.Time  `json:"last_activity"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
 }
 
 type Options struct {
@@ -511,6 +514,7 @@ func (s *Session) snapshotLocked(includeTranscript bool) SessionSnapshot {
 		PID:          s.pid,
 		Error:        s.errText,
 		WaitingInput: s.waitingInput,
+		Processing:   s.turnActive,
 		LastPrompt:   s.lastPrompt,
 		StartedAt:    s.startedAt,
 		LastActivity: s.lastActivity,

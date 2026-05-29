@@ -22,6 +22,10 @@ func (m *Manager) appendMessage(session *Session, msg Message) {
 func (m *Manager) finishHeadlessTurn(session *Session, waitErr error) {
 	session.mu.Lock()
 	stopRequested := session.stopRequested
+	// Clear the in-flight flag before emitting the terminal event so the
+	// snapshot reports Processing=false (the defer in runHeadlessTurn also
+	// clears it, but that runs after this event is sent).
+	session.turnActive = false
 	session.mu.Unlock()
 
 	status := StatusCompleted
@@ -42,6 +46,9 @@ func (m *Manager) finishHeadlessTurn(session *Session, waitErr error) {
 }
 
 func (m *Manager) failHeadless(session *Session, message string) {
+	session.mu.Lock()
+	session.turnActive = false
+	session.mu.Unlock()
 	m.appendMessage(session, Message{Kind: MessageError, IsError: true, Text: message, Timestamp: time.Now()})
 	msg := Message{Kind: MessageError, IsError: true, Text: message, Timestamp: time.Now()}
 	m.emit(Event{Type: EventMessage, SessionID: session.id, Message: &msg, Session: session.snapshotMeta(), Timestamp: time.Now()})

@@ -21,6 +21,62 @@ func headlessTestBuilder(prompt, resume string) (CommandSpec, string) {
 	return CommandSpec{Name: "/bin/sh", Args: []string{"-c", script}}, ""
 }
 
+func TestHeadlessSession_ProcessingFlagOnInputEvent(t *testing.T) {
+	var mu sync.Mutex
+	var inputProcessing, startProcessing *bool
+	completed := make(chan struct{}, 4)
+
+	manager := NewManager(Options{
+		HeadlessCommandBuilder: func(executor, prompt, resume string) (CommandSpec, string) {
+			return headlessTestBuilder(prompt, resume)
+		},
+		OnEvent: func(e Event) {
+			mu.Lock()
+			switch e.Type {
+			case EventStarted:
+				v := e.Session.Processing
+				startProcessing = &v
+			case EventInput:
+				v := e.Session.Processing
+				inputProcessing = &v
+			case EventCompleted:
+				completed <- struct{}{}
+			}
+			mu.Unlock()
+		},
+	})
+
+	// Idle start (no prompt): started event should report Processing=false.
+	snap, err := manager.Start(StartRequest{Executor: "codex", Mode: ModeHeadless})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if startProcessing == nil || *startProcessing {
+		t.Fatalf("idle start should report Processing=false, got %v", startProcessing)
+	}
+	mu.Unlock()
+
+	// Sending input must mark the session processing on the input event itself,
+	// so the UI can show "thinking" before the first reply arrives.
+	if err := manager.Input(snap.ID, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if inputProcessing == nil || !*inputProcessing {
+		t.Fatalf("input event should report Processing=true, got %v", inputProcessing)
+	}
+	mu.Unlock()
+
+	waitForTurn(t, completed)
+
+	// After completion the session must no longer be processing.
+	got, _ := manager.Get(snap.ID)
+	if got.Processing {
+		t.Fatalf("completed session should report Processing=false")
+	}
+}
+
 func TestHeadlessSession_RunsTurnAndResumes(t *testing.T) {
 	var mu sync.Mutex
 	var messages []Message

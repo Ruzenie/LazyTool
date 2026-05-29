@@ -54,6 +54,13 @@ func (m *Manager) startHeadless(req StartRequest) (SessionSnapshot, error) {
 	m.sessions[session.id] = session
 	m.mu.Unlock()
 
+	// When an initial prompt is provided the first turn starts immediately, so
+	// mark the turn active before emitting agent.started — its snapshot then
+	// carries Processing=true and the thinking indicator shows from the start.
+	if prompt != "" {
+		session.turnActive = true
+	}
+
 	m.emit(Event{Type: EventStarted, SessionID: session.id, Session: session.Snapshot(), Timestamp: time.Now()})
 
 	// With no initial prompt the session is created idle; the first user message
@@ -84,6 +91,10 @@ func (m *Manager) headlessInput(session *Session, text string) error {
 		session.endedAt = nil
 		session.errText = ""
 	}
+	// Mark the turn active now, before emitting the input event, so that event's
+	// snapshot already reports Processing=true and the "thinking" indicator shows
+	// immediately — not only once the first reply message arrives.
+	session.turnActive = true
 	session.mu.Unlock()
 
 	m.appendMessage(session, Message{Kind: MessageText, Role: "user", Text: text, Timestamp: time.Now()})

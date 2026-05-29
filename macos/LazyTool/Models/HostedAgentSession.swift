@@ -11,6 +11,7 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
     public let messages: [AgentMessage]
     public let error: String?
     public let waitingInput: Bool
+    public let processing: Bool
     public let lastPrompt: String?
     public let startedAt: Date
     public let lastActivity: Date
@@ -31,7 +32,7 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, executor, mode, workdir, status, pid, transcript, messages, error
+        case id, executor, mode, workdir, status, pid, transcript, messages, error, processing
         case waitingInput = "waiting_input"
         case lastPrompt = "last_prompt"
         case startedAt = "started_at"
@@ -51,6 +52,7 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
         messages = (try? c.decode([AgentMessage].self, forKey: .messages)) ?? []
         error = try? c.decode(String.self, forKey: .error)
         waitingInput = (try? c.decode(Bool.self, forKey: .waitingInput)) ?? false
+        processing = (try? c.decode(Bool.self, forKey: .processing)) ?? false
         lastPrompt = try? c.decode(String.self, forKey: .lastPrompt)
         startedAt = try c.decode(Date.self, forKey: .startedAt)
         lastActivity = try c.decode(Date.self, forKey: .lastActivity)
@@ -60,12 +62,12 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
     public init(
         id: String, executor: String, mode: SessionMode = .terminal, workdir: String,
         status: SessionStatus, pid: Int, transcript: String, messages: [AgentMessage] = [],
-        error: String?, waitingInput: Bool, lastPrompt: String?,
+        error: String?, waitingInput: Bool, processing: Bool = false, lastPrompt: String?,
         startedAt: Date, lastActivity: Date, endedAt: Date?
     ) {
         self.id = id; self.executor = executor; self.mode = mode; self.workdir = workdir
         self.status = status; self.pid = pid; self.transcript = transcript; self.messages = messages
-        self.error = error; self.waitingInput = waitingInput; self.lastPrompt = lastPrompt
+        self.error = error; self.waitingInput = waitingInput; self.processing = processing; self.lastPrompt = lastPrompt
         self.startedAt = startedAt; self.lastActivity = lastActivity; self.endedAt = endedAt
     }
 }
@@ -121,6 +123,7 @@ public extension HostedAgentSession {
             messages: messages,
             error: error,
             waitingInput: waitingInput,
+            processing: processing,
             lastPrompt: lastPrompt,
             startedAt: startedAt,
             lastActivity: lastActivity,
@@ -142,6 +145,7 @@ public extension HostedAgentSession {
             messages: messages,
             error: error,
             waitingInput: waitingInput,
+            processing: processing,
             lastPrompt: lastPrompt,
             startedAt: startedAt,
             lastActivity: lastActivity,
