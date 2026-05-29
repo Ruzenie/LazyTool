@@ -203,3 +203,67 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 		t.Fatalf("returned permission mutated store: %s", gotAgain.Permissions[0])
 	}
 }
+
+func TestPreviewInputDefensiveCopiesNestedValues(t *testing.T) {
+	store := NewStore(t.TempDir())
+	preview := Preview{
+		ID:       "preview-nested",
+		Action:   "browser.open_url",
+		DeviceID: "local-mac",
+		Input: map[string]any{
+			"object": map[string]any{
+				"url":  "https://example.com",
+				"tags": []any{"one", "two"},
+			},
+			"params": map[string]string{"query": "initial"},
+			"names":  []string{"first", "second"},
+		},
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+	}
+
+	store.SavePreview(preview)
+	preview.Input["object"].(map[string]any)["url"] = "https://mutated.example"
+	preview.Input["object"].(map[string]any)["tags"].([]any)[0] = "mutated"
+	preview.Input["params"].(map[string]string)["query"] = "mutated"
+	preview.Input["names"].([]string)[0] = "mutated"
+
+	got, ok := store.GetPreview("preview-nested")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if got.Input["object"].(map[string]any)["url"] != "https://example.com" {
+		t.Fatalf("stored nested map mutated: %#v", got.Input["object"])
+	}
+	if got.Input["object"].(map[string]any)["tags"].([]any)[0] != "one" {
+		t.Fatalf("stored nested slice mutated: %#v", got.Input["object"])
+	}
+	if got.Input["params"].(map[string]string)["query"] != "initial" {
+		t.Fatalf("stored string map mutated: %#v", got.Input["params"])
+	}
+	if got.Input["names"].([]string)[0] != "first" {
+		t.Fatalf("stored string slice mutated: %#v", got.Input["names"])
+	}
+
+	got.Input["object"].(map[string]any)["url"] = "https://returned.example"
+	got.Input["object"].(map[string]any)["tags"].([]any)[0] = "returned"
+	got.Input["params"].(map[string]string)["query"] = "returned"
+	got.Input["names"].([]string)[0] = "returned"
+
+	gotAgain, ok := store.GetPreview("preview-nested")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if gotAgain.Input["object"].(map[string]any)["url"] != "https://example.com" {
+		t.Fatalf("returned nested map mutated store: %#v", gotAgain.Input["object"])
+	}
+	if gotAgain.Input["object"].(map[string]any)["tags"].([]any)[0] != "one" {
+		t.Fatalf("returned nested slice mutated store: %#v", gotAgain.Input["object"])
+	}
+	if gotAgain.Input["params"].(map[string]string)["query"] != "initial" {
+		t.Fatalf("returned string map mutated store: %#v", gotAgain.Input["params"])
+	}
+	if gotAgain.Input["names"].([]string)[0] != "first" {
+		t.Fatalf("returned string slice mutated store: %#v", gotAgain.Input["names"])
+	}
+}

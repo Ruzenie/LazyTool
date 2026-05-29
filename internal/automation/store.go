@@ -171,7 +171,7 @@ func clonePreview(preview Preview) Preview {
 	if preview.Input != nil {
 		input := make(map[string]any, len(preview.Input))
 		for key, value := range preview.Input {
-			input[key] = value
+			input[key] = cloneInputValue(value)
 		}
 		preview.Input = input
 	}
@@ -179,4 +179,31 @@ func clonePreview(preview Preview) Preview {
 		preview.Permissions = append([]Permission(nil), preview.Permissions...)
 	}
 	return preview
+}
+
+func cloneInputValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cloned := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			cloned[key] = cloneInputValue(nested)
+		}
+		return cloned
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, nested := range typed {
+			cloned[index] = cloneInputValue(nested)
+		}
+		return cloned
+	case map[string]string:
+		cloned := make(map[string]string, len(typed))
+		for key, nested := range typed {
+			cloned[key] = nested
+		}
+		return cloned
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return value
+	}
 }

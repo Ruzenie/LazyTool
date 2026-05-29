@@ -120,17 +120,22 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 		}
 	}
 	auditErr := b.store.AppendAudit(AuditEntry{
-		ID:        receipt.ID,
-		PreviewID: preview.ID,
-		Action:    preview.Action,
-		Target:    preview.Target,
-		DeviceID:  preview.DeviceID,
-		Risk:      preview.Risk,
-		Status:    receipt.Status,
-		Summary:   receipt.Summary,
-		Error:     receipt.Error,
-		Params:    preview.Parameters,
-		CreatedAt: receipt.CreatedAt,
+		ID:               receipt.ID,
+		PreviewID:        preview.ID,
+		Action:           preview.Action,
+		ToolName:         preview.ToolName,
+		Target:           preview.Target,
+		DeviceID:         preview.DeviceID,
+		Risk:             preview.Risk,
+		Status:           receipt.Status,
+		Summary:          receipt.Summary,
+		Error:            receipt.Error,
+		Params:           preview.Parameters,
+		InputFingerprint: preview.InputFingerprint,
+		CallerType:       preview.CallerType,
+		CallerID:         preview.CallerID,
+		CallerScope:      preview.CallerScope,
+		CreatedAt:        receipt.CreatedAt,
 	})
 	if auditErr != nil {
 		return receipt, errors.Join(err, fmt.Errorf("append automation audit: %w", auditErr))

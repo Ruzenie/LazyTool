@@ -154,6 +154,60 @@ func TestBridgeExecuteSuccessAudits(t *testing.T) {
 	}
 }
 
+func TestBridgeExecuteAuditsPreviewMetadata(t *testing.T) {
+	store := NewStore(t.TempDir())
+	preview := Preview{
+		ID:               "preview-metadata",
+		Action:           "browser.open_url",
+		ToolName:         "browser.open_url",
+		DeviceID:         "local-mac",
+		Risk:             RiskLow,
+		Permissions:      []Permission{PermissionAutomation, PermissionNetwork},
+		InputFingerprint: "fingerprint-1",
+		CallerType:       "agent",
+		CallerID:         "codex",
+		CallerScope:      "agent:codex",
+		CreatedAt:        time.Now(),
+		ExpiresAt:        time.Now().Add(time.Minute),
+	}
+	store.SavePreview(preview)
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+
+	_, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	audit, err := store.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(audit))
+	}
+	entry := audit[0]
+	if entry.ToolName != preview.ToolName {
+		t.Fatalf("tool name = %q, want %q", entry.ToolName, preview.ToolName)
+	}
+	if entry.InputFingerprint != preview.InputFingerprint {
+		t.Fatalf("input fingerprint = %q, want %q", entry.InputFingerprint, preview.InputFingerprint)
+	}
+	if entry.CallerType != preview.CallerType {
+		t.Fatalf("caller type = %q, want %q", entry.CallerType, preview.CallerType)
+	}
+	if entry.CallerID != preview.CallerID {
+		t.Fatalf("caller id = %q, want %q", entry.CallerID, preview.CallerID)
+	}
+	if entry.CallerScope != preview.CallerScope {
+		t.Fatalf("caller scope = %q, want %q", entry.CallerScope, preview.CallerScope)
+	}
+}
+
 func TestBridgeExecuteReturnsAuditAppendErrorWithReceipt(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
