@@ -188,7 +188,10 @@ func (m *Manager) scanHeadlessOutput(session *Session, executor string, parser S
 		}
 		msgs, _ := parser.ParseLine(line)
 		for _, msg := range msgs {
-			m.appendMessage(session, msg)
+			// Clamp once so the retained message and the emitted delta match and
+			// neither carries a huge tool body.
+			msg = clampMessageBody(msg)
+			m.appendMessageRaw(session, msg)
 			msgCopy := msg
 			m.emit(Event{Type: EventMessage, SessionID: session.id, Message: &msgCopy, Session: session.snapshotMeta(), Timestamp: time.Now()})
 		}

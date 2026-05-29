@@ -69,4 +69,3 @@ func TestFindCandidateByPID(t *testing.T) {
 		t.Error("expected miss for unknown pid")
 	}
 }
-

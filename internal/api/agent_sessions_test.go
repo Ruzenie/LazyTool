@@ -11,20 +11,29 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 )
 
-func TestFlattenAgentMessagesCapsLargeOutput(t *testing.T) {
-	// A single huge tool result must not bloat the flattened record.
+func TestFlattenAgentMessagesDropsToolBodies(t *testing.T) {
+	// A huge tool result must NOT appear in the record — only a one-line summary
+	// of the tool call (name), plus user/assistant text.
 	huge := strings.Repeat("x", 500_000)
 	messages := []agenthost.Message{
 		{Kind: agenthost.MessageText, Role: "user", Text: "go"},
+		{Kind: agenthost.MessageToolCall, ToolName: "shell", ToolInput: huge},
 		{Kind: agenthost.MessageToolResult, Text: huge},
+		{Kind: agenthost.MessageThinking, Text: huge},
 		{Kind: agenthost.MessageText, Role: "assistant", Text: "done"},
 	}
 	out := flattenAgentMessages(messages)
-	if len(out) > 210_000 {
-		t.Fatalf("flattened output not capped: %d chars", len(out))
+	if len(out) > 1_000 {
+		t.Fatalf("tool bodies should be dropped, got %d chars", len(out))
 	}
-	if !strings.Contains(out, "截断") {
-		t.Fatalf("expected truncation marker in output")
+	if !strings.Contains(out, "User: go") || !strings.Contains(out, "Assistant: done") {
+		t.Fatalf("missing user/assistant text: %q", out)
+	}
+	if !strings.Contains(out, "调用了工具 shell") {
+		t.Fatalf("expected one-line tool summary: %q", out)
+	}
+	if strings.Contains(out, "xxxxx") {
+		t.Fatalf("tool body leaked into record")
 	}
 }
 

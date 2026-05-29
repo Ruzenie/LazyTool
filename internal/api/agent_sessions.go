@@ -205,13 +205,15 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 }
 
 // flattenAgentMessages renders a headless session's structured messages into a
-// plain-text transcript for the task history record. Per-message bodies and the
-// overall result are capped so a single large tool output (file dumps, shell
-// logs) cannot bloat the stored record to megabytes.
+// concise task-history record: user input and the assistant's text replies, with
+// tool use collapsed to a one-line summary (name only). Thinking, tool inputs and
+// tool results are intentionally dropped — they can be huge (file dumps, skill
+// content, shell output) and the agent scaffold (codex/claude) already keeps a
+// full transcript on disk, so duplicating them in our DB is wasteful.
 func flattenAgentMessages(messages []agenthost.Message) string {
 	const (
 		maxFieldChars  = 4_000
-		maxOutputChars = 200_000
+		maxOutputChars = 50_000
 	)
 	var b strings.Builder
 	for _, msg := range messages {
@@ -222,15 +224,17 @@ func flattenAgentMessages(messages []agenthost.Message) string {
 				prefix = "User"
 			}
 			fmt.Fprintf(&b, "%s: %s\n", prefix, clampText(msg.Text, maxFieldChars))
-		case agenthost.MessageThinking:
-			fmt.Fprintf(&b, "[thinking] %s\n", clampText(msg.Text, maxFieldChars))
 		case agenthost.MessageToolCall:
-			fmt.Fprintf(&b, "[tool] %s %s\n", msg.ToolName, clampText(msg.ToolInput, maxFieldChars))
-		case agenthost.MessageToolResult:
-			fmt.Fprintf(&b, "[tool result] %s\n", clampText(msg.Text, maxFieldChars))
+			// Name only — no input/result. Just enough to see what it did.
+			name := msg.ToolName
+			if name == "" {
+				name = "tool"
+			}
+			fmt.Fprintf(&b, "[调用了工具 %s]\n", name)
 		case agenthost.MessageError:
 			fmt.Fprintf(&b, "[error] %s\n", clampText(msg.Text, maxFieldChars))
 		}
+		// Thinking and tool results are skipped entirely.
 		if b.Len() > maxOutputChars {
 			b.WriteString("\n[... 输出过长，已截断 ...]")
 			break
