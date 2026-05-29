@@ -58,9 +58,7 @@ func (r *Registry) Register(def ToolDefinition) *ToolError {
 		err.Message = "tool already registered: " + def.Name
 		return &err
 	}
-	def.Permissions = append([]Permission(nil), def.Permissions...)
-	def.Scopes = append([]string(nil), def.Scopes...)
-	r.tools[def.Name] = def
+	r.tools[def.Name] = cloneDefinition(def)
 	return nil
 }
 
@@ -71,9 +69,7 @@ func (r *Registry) Get(name string) (ToolDefinition, bool) {
 	if !ok {
 		return ToolDefinition{}, false
 	}
-	def.Permissions = append([]Permission(nil), def.Permissions...)
-	def.Scopes = append([]string(nil), def.Scopes...)
-	return def, true
+	return cloneDefinition(def), true
 }
 
 func (r *Registry) List() []PublicDefinition {
@@ -90,7 +86,7 @@ func (r *Registry) List() []PublicDefinition {
 }
 
 func publicDefinition(def ToolDefinition) PublicDefinition {
-	return PublicDefinition{
+	return clonePublicDefinition(PublicDefinition{
 		Name:            def.Name,
 		Title:           def.Title,
 		Description:     def.Description,
@@ -98,9 +94,50 @@ func publicDefinition(def ToolDefinition) PublicDefinition {
 		InputSchema:     def.InputSchema,
 		OutputSchema:    def.OutputSchema,
 		Risk:            def.Risk,
-		Permissions:     append([]Permission(nil), def.Permissions...),
-		Scopes:          append([]string(nil), def.Scopes...),
+		Permissions:     def.Permissions,
+		Scopes:          def.Scopes,
 		SupportsPreview: def.SupportsPreview,
 		AllowWhitelist:  def.AllowWhitelist,
+	})
+}
+
+func cloneDefinition(def ToolDefinition) ToolDefinition {
+	def.InputSchema = cloneSchema(def.InputSchema)
+	def.OutputSchema = cloneSchemaPointer(def.OutputSchema)
+	def.Permissions = append([]Permission(nil), def.Permissions...)
+	def.Scopes = append([]string(nil), def.Scopes...)
+	return def
+}
+
+func clonePublicDefinition(def PublicDefinition) PublicDefinition {
+	def.InputSchema = cloneSchema(def.InputSchema)
+	def.OutputSchema = cloneSchemaPointer(def.OutputSchema)
+	def.Permissions = append([]Permission(nil), def.Permissions...)
+	def.Scopes = append([]string(nil), def.Scopes...)
+	return def
+}
+
+func cloneSchemaPointer(schema *Schema) *Schema {
+	if schema == nil {
+		return nil
 	}
+	cloned := cloneSchema(*schema)
+	return &cloned
+}
+
+func cloneSchema(schema Schema) Schema {
+	if schema.Properties != nil {
+		properties := make(map[string]SchemaProperty, len(schema.Properties))
+		for name, prop := range schema.Properties {
+			properties[name] = cloneSchemaProperty(prop)
+		}
+		schema.Properties = properties
+	}
+	schema.Required = append([]string(nil), schema.Required...)
+	return schema
+}
+
+func cloneSchemaProperty(prop SchemaProperty) SchemaProperty {
+	prop.Enum = append([]string(nil), prop.Enum...)
+	return prop
 }

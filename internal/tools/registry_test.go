@@ -155,3 +155,120 @@ func TestDefaultDefinitionsExposeFiveTools(t *testing.T) {
 		t.Fatalf("shortcut.run should be medium risk and not whitelistable: %#v", shortcut)
 	}
 }
+
+func TestRegistryCopiesOriginalSchemaOnRegister(t *testing.T) {
+	registry := NewRegistry()
+	def := mutableSchemaToolDefinition()
+	if err := registry.Register(def); err != nil {
+		t.Fatal(err)
+	}
+
+	def.InputSchema.Properties["target"] = SchemaProperty{Type: "number", Enum: []string{"mutated"}}
+	def.InputSchema.Required[0] = "mutated"
+	def.InputSchema.Properties["mode"].Enum[0] = "mutated"
+
+	got, ok := registry.Get("test.mutable_schema")
+	if !ok {
+		t.Fatal("definition missing")
+	}
+	if got.InputSchema.Properties["target"].Type != "string" {
+		t.Fatalf("registered property mutated: %#v", got.InputSchema.Properties["target"])
+	}
+	if got.InputSchema.Required[0] != "target" {
+		t.Fatalf("registered required mutated: %#v", got.InputSchema.Required)
+	}
+	if got.InputSchema.Properties["mode"].Enum[0] != "safe" {
+		t.Fatalf("registered enum mutated: %#v", got.InputSchema.Properties["mode"].Enum)
+	}
+}
+
+func TestRegistryGetReturnsSchemaCopy(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(mutableSchemaToolDefinition()); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := registry.Get("test.mutable_schema")
+	if !ok {
+		t.Fatal("definition missing")
+	}
+	got.InputSchema.Properties["target"] = SchemaProperty{Type: "number"}
+	got.InputSchema.Required[0] = "mutated"
+	got.InputSchema.Properties["mode"].Enum[0] = "mutated"
+	got.OutputSchema.Properties["status"] = SchemaProperty{Type: "number"}
+
+	gotAgain, ok := registry.Get("test.mutable_schema")
+	if !ok {
+		t.Fatal("definition missing on second get")
+	}
+	if gotAgain.InputSchema.Properties["target"].Type != "string" {
+		t.Fatalf("stored input property mutated: %#v", gotAgain.InputSchema.Properties["target"])
+	}
+	if gotAgain.InputSchema.Required[0] != "target" {
+		t.Fatalf("stored required mutated: %#v", gotAgain.InputSchema.Required)
+	}
+	if gotAgain.InputSchema.Properties["mode"].Enum[0] != "safe" {
+		t.Fatalf("stored enum mutated: %#v", gotAgain.InputSchema.Properties["mode"].Enum)
+	}
+	if gotAgain.OutputSchema == nil || gotAgain.OutputSchema.Properties["status"].Type != "string" {
+		t.Fatalf("stored output schema mutated: %#v", gotAgain.OutputSchema)
+	}
+}
+
+func TestRegistryListReturnsSchemaCopy(t *testing.T) {
+	registry := NewRegistry()
+	if err := registry.Register(mutableSchemaToolDefinition()); err != nil {
+		t.Fatal(err)
+	}
+
+	items := registry.List()
+	if len(items) != 1 {
+		t.Fatalf("unexpected definitions: %#v", items)
+	}
+	items[0].InputSchema.Properties["target"] = SchemaProperty{Type: "number"}
+	items[0].InputSchema.Required[0] = "mutated"
+	items[0].InputSchema.Properties["mode"].Enum[0] = "mutated"
+	items[0].OutputSchema.Properties["status"] = SchemaProperty{Type: "number"}
+
+	itemsAgain := registry.List()
+	if len(itemsAgain) != 1 {
+		t.Fatalf("unexpected definitions on second list: %#v", itemsAgain)
+	}
+	if itemsAgain[0].InputSchema.Properties["target"].Type != "string" {
+		t.Fatalf("stored public input property mutated: %#v", itemsAgain[0].InputSchema.Properties["target"])
+	}
+	if itemsAgain[0].InputSchema.Required[0] != "target" {
+		t.Fatalf("stored public required mutated: %#v", itemsAgain[0].InputSchema.Required)
+	}
+	if itemsAgain[0].InputSchema.Properties["mode"].Enum[0] != "safe" {
+		t.Fatalf("stored public enum mutated: %#v", itemsAgain[0].InputSchema.Properties["mode"].Enum)
+	}
+	if itemsAgain[0].OutputSchema == nil || itemsAgain[0].OutputSchema.Properties["status"].Type != "string" {
+		t.Fatalf("stored public output schema mutated: %#v", itemsAgain[0].OutputSchema)
+	}
+}
+
+func mutableSchemaToolDefinition() ToolDefinition {
+	outputSchema := Schema{Type: "object", Properties: map[string]SchemaProperty{
+		"status": {Type: "string", Enum: []string{"success", "failed"}},
+	}, Required: []string{"status"}}
+	return ToolDefinition{
+		Name:        "test.mutable_schema",
+		Title:       "Mutable Schema",
+		Description: "Tool with mutable schemas.",
+		Category:    CategorySystem,
+		InputSchema: Schema{
+			Type: "object",
+			Properties: map[string]SchemaProperty{
+				"target": {Type: "string"},
+				"mode":   {Type: "string", Enum: []string{"safe", "fast"}},
+			},
+			Required: []string{"target"},
+		},
+		OutputSchema:    &outputSchema,
+		Risk:            RiskLow,
+		SupportsPreview: true,
+		Fingerprint:     func(input map[string]any) string { return "fp" },
+		Summary:         func(input map[string]any) string { return "summary" },
+	}
+}
