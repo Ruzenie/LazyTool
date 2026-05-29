@@ -52,6 +52,7 @@ public struct HostedAgentSessionListItem: View {
     }
 
     private var statusIcon: String {
+        if session.waitingInput { return "questionmark.circle" }
         switch session.status {
         case .starting, .running: return "terminal"
         case .completed: return "checkmark.circle"
@@ -61,6 +62,7 @@ public struct HostedAgentSessionListItem: View {
     }
 
     private var statusColor: Color {
+        if session.waitingInput { return Theme.warning }
         switch session.status {
         case .starting, .running: return Theme.primary
         case .completed: return Theme.success
@@ -70,6 +72,7 @@ public struct HostedAgentSessionListItem: View {
     }
 
     private var statusLabel: String {
+        if session.waitingInput { return "待确认" }
         switch session.status {
         case .starting: return "启动中"
         case .running: return "运行中"

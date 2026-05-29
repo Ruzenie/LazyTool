@@ -3,10 +3,16 @@ import SwiftUI
 public struct DeviceDetailView: View {
     public let device: Device
     public let apiClient: APIClient
+    public let onHostAgentProcess: (Device.RunningProcess) -> Void
 
-    public init(device: Device, apiClient: APIClient) {
+    public init(
+        device: Device,
+        apiClient: APIClient,
+        onHostAgentProcess: @escaping (Device.RunningProcess) -> Void = { _ in }
+    ) {
         self.device = device
         self.apiClient = apiClient
+        self.onHostAgentProcess = onHostAgentProcess
     }
 
     public var body: some View {
@@ -129,7 +135,7 @@ public struct DeviceDetailView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.textSecondary)
                         ForEach(agentProcesses) { process in
-                            ProcessRow(process: process, apiClient: apiClient)
+                            ProcessRow(process: process, apiClient: apiClient, onHostAgentProcess: onHostAgentProcess)
                         }
                     }
                 }
@@ -258,8 +264,20 @@ private struct AppRow: View {
 private struct ProcessRow: View {
     let process: Device.RunningProcess
     let apiClient: APIClient
+    let onHostAgentProcess: ((Device.RunningProcess) -> Void)?
     @State private var showConfirm = false
+    @State private var showHostPrompt = false
     @State private var killing = false
+
+    init(
+        process: Device.RunningProcess,
+        apiClient: APIClient,
+        onHostAgentProcess: ((Device.RunningProcess) -> Void)? = nil
+    ) {
+        self.process = process
+        self.apiClient = apiClient
+        self.onHostAgentProcess = onHostAgentProcess
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -298,6 +316,26 @@ private struct ProcessRow: View {
                     .truncationMode(.middle)
             }
             Spacer()
+            if canHostInLazyTool {
+                Button {
+                    showHostPrompt = true
+                } label: {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.primary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("用 LazyTool 重新托管此项目")
+                .confirmationDialog("在 LazyTool 重新托管？", isPresented: $showHostPrompt) {
+                    Button("打开 Agent 会话") {
+                        onHostAgentProcess?(process)
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("这会用同一项目目录创建新的托管会话，不会迁移或接管当前外部进程。")
+                }
+            }
             Button {
                 showConfirm = true
             } label: {
@@ -322,6 +360,11 @@ private struct ProcessRow: View {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
+    }
+
+    private var canHostInLazyTool: Bool {
+        guard process.isAgent, onHostAgentProcess != nil else { return false }
+        return !(process.workingDir ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func killProcess(force: Bool) {

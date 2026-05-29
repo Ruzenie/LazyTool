@@ -8,6 +8,8 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
     public let pid: Int
     public let transcript: String
     public let error: String?
+    public let waitingInput: Bool
+    public let lastPrompt: String?
     public let startedAt: Date
     public let lastActivity: Date
     public let endedAt: Date?
@@ -18,6 +20,8 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, executor, workdir, status, pid, transcript, error
+        case waitingInput = "waiting_input"
+        case lastPrompt = "last_prompt"
         case startedAt = "started_at"
         case lastActivity = "last_activity"
         case endedAt = "ended_at"

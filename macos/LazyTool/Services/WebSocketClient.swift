@@ -96,7 +96,7 @@ public final class WebSocketClient {
                let task = try? decoder.decode(TaskRecord.self, from: taskData) {
                 Task { @MainActor in self.onTaskCompleted?(task) }
             }
-        case "agent.started", "agent.output", "agent.input", "agent.completed", "agent.failed", "agent.cancelled":
+        case "agent.started", "agent.output", "agent.input", "agent.waiting_input", "agent.completed", "agent.failed", "agent.cancelled":
             if let eventData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
                let event = try? decoder.decode(HostedAgentSessionEvent.self, from: eventData) {
                 Task { @MainActor in self.onAgentSessionEvent?(event) }

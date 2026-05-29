@@ -4,7 +4,8 @@ import AppKit
 public struct ExecutionPanel: View {
     public let discussion: Discussion
     public let appState: AppState
-    @State private var selectedAI: String = ""
+    @State private var selectedExecutor = "codex"
+    @State private var executionWorkdir = ""
     @State private var selectedDeviceIDs: Set<String> = []
     @State private var refinedSteps: [String] = []
     @State private var isRefining = false
@@ -26,9 +27,6 @@ public struct ExecutionPanel: View {
         }
         .background(Theme.workspace)
         .onAppear {
-            if let first = discussion.participants.first {
-                selectedAI = first.id
-            }
             if refinedSteps.isEmpty {
                 refinedSteps = Self.steps(from: discussion.summary)
             }
@@ -183,19 +181,43 @@ public struct ExecutionPanel: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                         }
                     }
-                    stepCard(number: 2, title: "选择目标设备") {
-                        ForEach(appState.deviceVM.devices) { device in
-                            HStack(spacing: 8) {
-                                Image(systemName: selectedDeviceIDs.contains(device.id) ? "checkmark.square.fill" : "square")
-                                    .foregroundStyle(selectedDeviceIDs.contains(device.id) ? Theme.primary : Theme.border)
-                                    .onTapGesture { toggleDevice(device.id) }
-                                Text(device.name)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Theme.textPrimary)
-                                Spacer()
-                                StatusPill(device.isOnline ? "在线" : "离线", color: device.isOnline ? Theme.success : Theme.textTertiary)
+                    stepCard(number: 2, title: "选择托管会话") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                Text("执行器")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.textSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                Picker("", selection: $selectedExecutor) {
+                                    Text("Codex").tag("codex")
+                                    Text("Claude Code").tag("claude-code")
+                                    Text("OpenCode").tag("opencode")
+                                }
+                                .labelsHidden()
+                                .pickerStyle(.segmented)
                             }
-                            .padding(.vertical, 4)
+
+                            DirectoryPickerField("项目目录（可选）", path: $executionWorkdir)
+
+                            if !appState.deviceVM.devices.isEmpty {
+                                Text("关联目标设备（可选，仅写入指令上下文）")
+                                    .font(Theme.metadataFont())
+                                    .foregroundStyle(Theme.textTertiary)
+                                ForEach(appState.deviceVM.devices) { device in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: selectedDeviceIDs.contains(device.id) ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(selectedDeviceIDs.contains(device.id) ? Theme.primary : Theme.border)
+                                            .onTapGesture { toggleDevice(device.id) }
+                                        Text(device.name)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Spacer()
+                                        StatusPill(device.isOnline ? "在线" : "离线", color: device.isOnline ? Theme.success : Theme.textTertiary)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
                         }
                     }
                     stepCard(number: 3, title: "确认并执行") {
@@ -205,17 +227,17 @@ public struct ExecutionPanel: View {
                                     ProgressView()
                                         .controlSize(.small)
                                 } else {
-                                    Image(systemName: "checkmark")
+                                    Image(systemName: "play.fill")
                                 }
-                                Text(isExecuting ? "下发中" : "一键下发执行")
+                                Text(isExecuting ? "启动中" : "启动托管执行")
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(Theme.primary)
-                        .disabled(isExecuting || selectedDeviceIDs.isEmpty || executableSteps.isEmpty)
-                        Text("将向 \(selectedDeviceIDs.count) 台设备下发 \(executableSteps.count) 条指令")
+                        .disabled(isExecuting || executableSteps.isEmpty)
+                        Text("将在 LazyTool Agent 会话中启动 \(selectedExecutorLabel)，并把 \(executableSteps.count) 条步骤作为初始指令。")
                             .font(Theme.metadataFont())
                             .foregroundStyle(Theme.textTertiary)
                         if let executionError {
@@ -406,29 +428,27 @@ public struct ExecutionPanel: View {
                 executionError = nil
             }
             do {
-                for deviceID in selectedDeviceIDs {
-                    _ = try await appState.apiClient.createTask(
-                        prompt: executionPrompt,
-                        deviceID: deviceID,
-                        executor: "codex"
-                    )
-                }
+                let session = try await appState.apiClient.startAgentSession(
+                    executor: selectedExecutor,
+                    workdir: executionWorkdir,
+                    prompt: executionPrompt
+                )
                 await MainActor.run {
+                    appState.hostedAgentVM.select(session)
                     appState.discussionVM.markExecuted(discussion.id)
-                    appState.currentPage = .tasks
+                    appState.currentPage = .agents
                     appState.addNotification(
-                        title: "讨论结果已下发",
-                        message: "已向 \(selectedDeviceIDs.count) 台设备创建执行任务。",
+                        title: "讨论结果已启动托管执行",
+                        message: "已创建 \(selectedExecutorLabel) 会话，实时输出会在 Agent 会话页展示。",
                         level: .success,
-                        page: .tasks
+                        page: .agents
                     )
                 }
-                await appState.taskVM.loadTasks()
             } catch {
                 await MainActor.run {
                     executionError = error.localizedDescription
                     appState.addNotification(
-                        title: "讨论结果下发失败",
+                        title: "讨论结果启动失败",
                         message: error.localizedDescription,
                         level: .error,
                         page: .discussion
@@ -452,6 +472,9 @@ public struct ExecutionPanel: View {
 
         讨论主题：
         \(discussion.topic)
+
+        关联目标设备：
+        \(targetDeviceContext)
 
         最终方案：
         \(discussion.summary ?? "")
@@ -479,8 +502,26 @@ public struct ExecutionPanel: View {
             .filter { !$0.isEmpty }
     }
 
+    private var selectedExecutorLabel: String {
+        switch selectedExecutor {
+        case "claude-code": return "Claude Code"
+        case "opencode": return "OpenCode"
+        default: return "Codex"
+        }
+    }
+
+    private var targetDeviceContext: String {
+        let devices = appState.deviceVM.devices
+            .filter { selectedDeviceIDs.contains($0.id) }
+            .map { "\($0.name) (\($0.platform))" }
+        if devices.isEmpty {
+            return "未指定"
+        }
+        return devices.joined(separator: "、")
+    }
+
     private var completionStatusLabel: String {
-        discussion.status == .executed ? "已下发执行" : "共识已达成"
+        discussion.status == .executed ? "已启动执行" : "共识已达成"
     }
 
     private var completionStatusColor: Color {

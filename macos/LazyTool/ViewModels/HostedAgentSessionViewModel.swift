@@ -25,7 +25,7 @@ public final class HostedAgentSessionViewModel {
     public func loadSessions() async {
         do {
             sessions = try await apiClient.fetchAgentSessions()
-            if selectedSessionID == nil {
+            if !hasSelectedSession {
                 selectedSessionID = sessions.first?.id
             }
             errorMessage = nil
@@ -70,11 +70,62 @@ public final class HostedAgentSessionViewModel {
     }
 
     @MainActor
+    public func sendQuickInput(_ text: String) async {
+        guard let selectedSessionID else { return }
+        do {
+            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text + "\n")
+            upsert(session)
+            inputText = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
     public func stopSelectedSession() async {
         guard let selectedSessionID else { return }
         do {
             let session = try await apiClient.stopAgentSession(id: selectedSessionID)
             upsert(session)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func stopAllSessions() async {
+        do {
+            _ = try await apiClient.stopAllAgentSessions()
+            await loadSessions()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func clearEndedSessions() async {
+        do {
+            _ = try await apiClient.clearEndedAgentSessions()
+            sessions.removeAll { $0.isEnded }
+            if !hasSelectedSession {
+                selectedSessionID = sessions.first?.id
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func removeSelectedSession() async {
+        guard let selectedSessionID else { return }
+        do {
+            _ = try await apiClient.removeAgentSession(id: selectedSessionID)
+            sessions.removeAll { $0.id == selectedSessionID }
+            self.selectedSessionID = sessions.first?.id
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -101,5 +152,16 @@ public final class HostedAgentSessionViewModel {
         } else {
             sessions.insert(session, at: 0)
         }
+    }
+
+    private var hasSelectedSession: Bool {
+        guard let selectedSessionID else { return false }
+        return sessions.contains { $0.id == selectedSessionID }
+    }
+}
+
+private extension HostedAgentSession {
+    var isEnded: Bool {
+        status == .completed || status == .failed || status == .cancelled
     }
 }

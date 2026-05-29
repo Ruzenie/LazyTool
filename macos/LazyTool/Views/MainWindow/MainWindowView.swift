@@ -7,6 +7,7 @@ public struct MainWindowView: View {
     @State private var listSearchText = ""
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
+    @State private var selectedExternalAgentPID: Int?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -318,7 +319,19 @@ public struct MainWindowView: View {
                             )
                             .contentShape(Rectangle())
                             .onTapGesture {
+                                selectedExternalAgentPID = nil
                                 appState.hostedAgentVM.selectedSessionID = session.id
+                            }
+                        }
+                        ForEach(filteredLocalAgentProcesses) { process in
+                            ExternalAgentProcessListItem(
+                                process: process,
+                                isSelected: selectedExternalAgentPID == process.pid,
+                                isCollapsed: appState.isListCollapsed
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                selectedExternalAgentPID = process.pid
                             }
                         }
                     }
@@ -415,7 +428,7 @@ public struct MainWindowView: View {
         case .discussion:
             filteredDiscussions.count
         case .agents:
-            filteredHostedAgentSessions.count
+            filteredHostedAgentSessions.count + filteredLocalAgentProcesses.count
         case .tasks:
             filteredTasks.count
         case .settings:
@@ -464,6 +477,18 @@ public struct MainWindowView: View {
         }
     }
 
+    private var filteredLocalAgentProcesses: [Device.RunningProcess] {
+        localAgentProcesses.filter { process in
+            matches([
+                process.name,
+                process.command,
+                process.args,
+                process.workingDir ?? "",
+                "\(process.pid)"
+            ])
+        }
+    }
+
     private var filteredTasks: [TaskRecord] {
         appState.taskVM.filteredTasks.filter { task in
             matches([
@@ -488,6 +513,25 @@ public struct MainWindowView: View {
         return values.contains { value in
             value.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    private var localAgentProcesses: [Device.RunningProcess] {
+        let processes = appState.deviceVM.devices.flatMap(\.processes)
+        return processes
+            .filter(\.isAgent)
+            .filter { process in
+                !(process.name == "node" && processes.contains { $0.ppid == process.pid && $0.isAgent })
+            }
+            .sorted {
+                let left = ($0.workingDir?.isEmpty == false ? 0 : 1, $0.name.lowercased(), $0.pid)
+                let right = ($1.workingDir?.isEmpty == false ? 0 : 1, $1.name.lowercased(), $1.pid)
+                return left < right
+            }
+    }
+
+    private var selectedExternalAgentProcess: Device.RunningProcess? {
+        guard let selectedExternalAgentPID else { return nil }
+        return localAgentProcesses.first { $0.pid == selectedExternalAgentPID }
     }
 
     private var agentSessionCreateButton: some View {
@@ -530,7 +574,11 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .devices:
             if let device = appState.deviceVM.selectedDevice {
-                DeviceDetailView(device: device, apiClient: appState.apiClient)
+                DeviceDetailView(
+                    device: device,
+                    apiClient: appState.apiClient,
+                    onHostAgentProcess: prepareHostedAgentSession
+                )
             } else {
                 EmptyStateView(
                     icon: "desktopcomputer",
@@ -577,9 +625,16 @@ public struct MainWindowView: View {
                 ) {
                     appState.discussionVM.startNewDiscussion()
             }
-        }
+            }
         case .agents:
-            HostedAgentSessionsView(viewModel: appState.hostedAgentVM)
+            HostedAgentSessionsView(
+                viewModel: appState.hostedAgentVM,
+                selectedLocalAgentProcess: selectedExternalAgentProcess,
+                onHostAgentProcess: prepareHostedAgentSession,
+                onRefreshLocalAgents: {
+                    await appState.deviceVM.loadDevices()
+                }
+            )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tasks:
             if let task = appState.taskVM.selectedTask {
@@ -595,6 +650,31 @@ public struct MainWindowView: View {
             SettingsView(section: appState.selectedSettingsCategory, apiClient: appState.apiClient)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func prepareHostedAgentSession(from process: Device.RunningProcess) {
+        appState.hostedAgentVM.selectedExecutor = executorID(for: process)
+        appState.hostedAgentVM.draftWorkdir = process.workingDir ?? ""
+        appState.hostedAgentVM.draftPrompt = ""
+        selectedExternalAgentPID = nil
+        appState.currentPage = .agents
+        appState.addNotification(
+            title: "已填入托管会话",
+            message: "已使用 \(process.name) 的项目目录，确认后可启动新的 LazyTool 托管会话。",
+            level: .info,
+            page: .agents
+        )
+    }
+
+    private func executorID(for process: Device.RunningProcess) -> String {
+        let value = "\(process.name) \(process.command) \(process.args)".lowercased()
+        if value.contains("claude") {
+            return "claude-code"
+        }
+        if value.contains("opencode") {
+            return "opencode"
+        }
+        return "codex"
     }
 }
 

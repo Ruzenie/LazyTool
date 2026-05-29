@@ -25,12 +25,13 @@ const (
 )
 
 const (
-	EventStarted   = "agent.started"
-	EventOutput    = "agent.output"
-	EventInput     = "agent.input"
-	EventCompleted = "agent.completed"
-	EventFailed    = "agent.failed"
-	EventCancelled = "agent.cancelled"
+	EventStarted      = "agent.started"
+	EventOutput       = "agent.output"
+	EventInput        = "agent.input"
+	EventWaitingInput = "agent.waiting_input"
+	EventCompleted    = "agent.completed"
+	EventFailed       = "agent.failed"
+	EventCancelled    = "agent.cancelled"
 )
 
 type StartRequest struct {
@@ -63,6 +64,8 @@ type SessionSnapshot struct {
 	PID          int           `json:"pid"`
 	Transcript   string        `json:"transcript"`
 	Error        string        `json:"error,omitempty"`
+	WaitingInput bool          `json:"waiting_input"`
+	LastPrompt   string        `json:"last_prompt,omitempty"`
 	StartedAt    time.Time     `json:"started_at"`
 	LastActivity time.Time     `json:"last_activity"`
 	EndedAt      *time.Time    `json:"ended_at,omitempty"`
@@ -223,6 +226,7 @@ func (m *Manager) Input(id, text string) error {
 	if _, err := io.WriteString(input, text); err != nil {
 		return err
 	}
+	session.clearWaitingInput()
 	m.emit(Event{Type: EventInput, SessionID: id, Input: text, Session: session.Snapshot(), Timestamp: time.Now()})
 	return nil
 }
@@ -250,6 +254,57 @@ func (m *Manager) Stop(id string) error {
 	return nil
 }
 
+func (m *Manager) StopAll() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.sessions))
+	for id, session := range m.sessions {
+		snapshot := session.Snapshot()
+		if snapshot.Status == StatusRunning || snapshot.Status == StatusStarting {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.RUnlock()
+	for _, id := range ids {
+		_ = m.Stop(id)
+	}
+	return len(ids)
+}
+
+func (m *Manager) Remove(id string) error {
+	session, ok := m.getSession(id)
+	if !ok {
+		return fmt.Errorf("agent session %q not found", id)
+	}
+	snapshot := session.Snapshot()
+	if snapshot.Status == StatusRunning || snapshot.Status == StatusStarting {
+		return fmt.Errorf("agent session %q is still running", id)
+	}
+	m.mu.Lock()
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) ClearEnded() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := 0
+	for id, session := range m.sessions {
+		snapshot := session.Snapshot()
+		if snapshot.Status == StatusCompleted || snapshot.Status == StatusFailed || snapshot.Status == StatusCancelled {
+			delete(m.sessions, id)
+			removed++
+		}
+	}
+	return removed
+}
+
 func (m *Manager) readLoop(session *Session) {
 	buffer := make([]byte, 4096)
 	for {
@@ -257,7 +312,12 @@ func (m *Manager) readLoop(session *Session) {
 		if n > 0 {
 			chunk := string(buffer[:n])
 			session.appendTranscript(chunk)
-			m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: session.Snapshot(), Timestamp: time.Now()})
+			snapshot := session.Snapshot()
+			m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: snapshot, Timestamp: time.Now()})
+			if prompt, ok := detectWaitingInput(chunk); ok {
+				session.setWaitingInput(prompt)
+				m.emit(Event{Type: EventWaitingInput, SessionID: session.id, Chunk: prompt, Session: session.Snapshot(), Timestamp: time.Now()})
+			}
 		}
 		if err != nil {
 			return
@@ -319,6 +379,8 @@ type Session struct {
 	lastActivity  time.Time
 	endedAt       *time.Time
 	stopRequested bool
+	waitingInput  bool
+	lastPrompt    string
 
 	cmd     *exec.Cmd
 	cancel  context.CancelFunc
@@ -338,6 +400,8 @@ func (s *Session) Snapshot() SessionSnapshot {
 		PID:          s.pid,
 		Transcript:   s.transcript.String(),
 		Error:        s.errText,
+		WaitingInput: s.waitingInput,
+		LastPrompt:   s.lastPrompt,
 		StartedAt:    s.startedAt,
 		LastActivity: s.lastActivity,
 		EndedAt:      s.endedAt,
@@ -351,6 +415,22 @@ func (s *Session) appendTranscript(chunk string) {
 	s.lastActivity = time.Now()
 }
 
+func (s *Session) setWaitingInput(prompt string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waitingInput = true
+	s.lastPrompt = prompt
+	s.lastActivity = time.Now()
+}
+
+func (s *Session) clearWaitingInput() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waitingInput = false
+	s.lastPrompt = ""
+	s.lastActivity = time.Now()
+}
+
 func (s *Session) setStatus(status SessionStatus, errText string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,6 +440,8 @@ func (s *Session) setStatus(status SessionStatus, errText string) {
 	if status == StatusCompleted || status == StatusFailed || status == StatusCancelled {
 		now := time.Now()
 		s.endedAt = &now
+		s.waitingInput = false
+		s.lastPrompt = ""
 	}
 }
 
@@ -367,4 +449,45 @@ type processHandle struct {
 	input   io.WriteCloser
 	output  io.Reader
 	cleanup func() error
+}
+
+func detectWaitingInput(chunk string) (string, bool) {
+	window := chunk
+	if len(window) > 1200 {
+		window = window[len(window)-1200:]
+	}
+	lower := strings.ToLower(window)
+	patterns := []string{
+		"(y/n)",
+		"[y/n]",
+		"yes/no",
+		"proceed?",
+		"continue?",
+		"are you sure",
+		"do you want to",
+		"press enter",
+		"waiting for",
+		"需要确认",
+		"是否继续",
+		"是否执行",
+		"请确认",
+		"确认",
+	}
+	for _, pattern := range patterns {
+		if strings.Contains(lower, pattern) {
+			return trimPrompt(window, chunk), true
+		}
+	}
+	return "", false
+}
+
+func trimPrompt(transcript, chunk string) string {
+	prompt := strings.TrimSpace(chunk)
+	if prompt == "" {
+		prompt = strings.TrimSpace(transcript)
+	}
+	if len(prompt) > 240 {
+		prompt = prompt[len(prompt)-240:]
+	}
+	return strings.TrimSpace(prompt)
 }

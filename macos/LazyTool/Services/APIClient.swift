@@ -179,6 +179,10 @@ public struct TaskCreationResponse: Decodable, Equatable {
     }
 }
 
+public struct AgentSessionBulkResponse: Decodable, Equatable {
+    public let count: Int
+}
+
 public struct AppAgentHistoryItem {
     public let role: String
     public let content: String
@@ -464,6 +468,18 @@ public final class APIClient {
 
     public func stopAgentSession(id: String) async throws -> HostedAgentSession {
         try await post("/api/agent-sessions/\(id)/stop", body: [:])
+    }
+
+    public func stopAllAgentSessions() async throws -> AgentSessionBulkResponse {
+        try await post("/api/agent-sessions/stop-all", body: [:])
+    }
+
+    public func clearEndedAgentSessions() async throws -> AgentSessionBulkResponse {
+        try await post("/api/agent-sessions/clear-ended", body: [:])
+    }
+
+    public func removeAgentSession(id: String) async throws -> HostedAgentSession {
+        try await delete("/api/agent-sessions/\(id)")
     }
 
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {

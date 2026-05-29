@@ -59,6 +59,49 @@ func TestManagerStartInputAndComplete(t *testing.T) {
 	}
 }
 
+func TestManagerDetectsWaitingInput(t *testing.T) {
+	var mu sync.Mutex
+	events := []Event{}
+	manager := NewManager(Options{
+		Resolver: func(StartRequest) (CommandSpec, error) {
+			return CommandSpec{
+				Name: "/bin/sh",
+				Args: []string{"-lc", "printf 'Proceed? (y/n) '; read answer; printf 'answer:%s\\n' \"$answer\""},
+			}, nil
+		},
+		OnEvent: func(event Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			events = append(events, event)
+		},
+	})
+
+	session, err := manager.Start(StartRequest{Executor: "codex"})
+	if err != nil {
+		t.Fatalf("start session: %v", err)
+	}
+
+	waitFor(t, time.Second, func() bool {
+		snapshot, _ := manager.Get(session.ID)
+		return snapshot.WaitingInput && strings.Contains(snapshot.LastPrompt, "Proceed?")
+	})
+
+	if err := manager.Input(session.ID, "y\n"); err != nil {
+		t.Fatalf("send input: %v", err)
+	}
+
+	waitFor(t, 2*time.Second, func() bool {
+		snapshot, _ := manager.Get(session.ID)
+		return snapshot.Status == StatusCompleted && !snapshot.WaitingInput && strings.Contains(snapshot.Transcript, "answer:y")
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !hasEvent(events, EventWaitingInput) {
+		t.Fatalf("expected waiting input event, got %#v", events)
+	}
+}
+
 func TestManagerStopCancelsRunningSession(t *testing.T) {
 	manager := NewManager(Options{
 		Resolver: func(StartRequest) (CommandSpec, error) {

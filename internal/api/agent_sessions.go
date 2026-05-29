@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,6 +20,10 @@ type StartAgentSessionRequest struct {
 
 type AgentSessionInputRequest struct {
 	Text string `json:"text"`
+}
+
+type agentSessionBulkResponse struct {
+	Count int `json:"count"`
 }
 
 func (s *Server) ListAgentSessions(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +84,7 @@ func (s *Server) SendAgentSessionInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if strings.TrimSpace(req.Text) == "" {
+	if req.Text == "" {
 		http.Error(w, "input text is required", http.StatusBadRequest)
 		return
 	}
@@ -107,6 +110,45 @@ func (s *Server) StopAgentSession(w http.ResponseWriter, r *http.Request) {
 	session, _ := s.agentSessions.Get(id)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) StopAllAgentSessions(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	count := s.agentSessions.StopAll()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(agentSessionBulkResponse{Count: count})
+}
+
+func (s *Server) RemoveAgentSession(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	session, ok := s.agentSessions.Get(id)
+	if !ok {
+		http.Error(w, "agent session not found", http.StatusNotFound)
+		return
+	}
+	if err := s.agentSessions.Remove(id); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) ClearEndedAgentSessions(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	count := s.agentSessions.ClearEnded()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(agentSessionBulkResponse{Count: count})
 }
 
 func (s *Server) forwardAgentSessionEvent(event agenthost.Event) {
