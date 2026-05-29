@@ -9,6 +9,33 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/core"
 )
 
+type deviceMetaApp struct {
+	BundleID string
+	Name     string
+	PID      int
+	IsFront  bool
+}
+
+type deviceMetaProcess struct {
+	Name    string
+	Command string
+	Args    string
+	PID     int
+	Kind    string
+	IsAgent bool
+}
+
+type deviceMeta struct {
+	Apps      []deviceMetaApp
+	Processes []deviceMetaProcess
+}
+
+func parseDeviceMeta(raw string) deviceMeta {
+	var meta deviceMeta
+	_ = json.Unmarshal([]byte(raw), &meta)
+	return meta
+}
+
 func (s *Server) agentKnowledge() []AgentKnowledgeItem {
 	items := []AgentKnowledgeItem{
 		{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
@@ -48,19 +75,7 @@ func summarizeDevices(devices []core.Device) string {
 	}
 	parts := make([]string, 0, len(devices))
 	for _, device := range devices {
-		var meta struct {
-			Apps []struct {
-				Name    string
-				PID     int
-				IsFront bool
-			}
-			Processes []struct {
-				Name    string
-				PID     int
-				IsAgent bool
-			}
-		}
-		_ = json.Unmarshal([]byte(device.Meta), &meta)
+		meta := parseDeviceMeta(device.Meta)
 		agents := []string{}
 		for _, process := range meta.Processes {
 			if process.IsAgent {

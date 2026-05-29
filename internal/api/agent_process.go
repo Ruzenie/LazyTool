@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -158,21 +157,7 @@ func findProcessControlCandidates(devices []core.Device, query string) []process
 func allProcessControlCandidates(devices []core.Device) []processControlCandidate {
 	candidates := []processControlCandidate{}
 	for _, device := range devices {
-		var meta struct {
-			Apps []struct {
-				BundleID string
-				Name     string
-				PID      int
-			}
-			Processes []struct {
-				Name    string
-				Command string
-				Args    string
-				PID     int
-				Kind    string
-			}
-		}
-		_ = json.Unmarshal([]byte(device.Meta), &meta)
+		meta := parseDeviceMeta(device.Meta)
 		for _, app := range meta.Apps {
 			if app.PID <= 1 || strings.TrimSpace(app.Name) == "" {
 				continue
