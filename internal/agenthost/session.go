@@ -315,7 +315,7 @@ func (m *Manager) readLoop(session *Session) {
 			session.appendTranscript(chunk)
 			snapshot := session.Snapshot()
 			m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: snapshot, Timestamp: time.Now()})
-			if prompt, ok := detectWaitingInput(chunk); ok {
+			if prompt, ok := detectWaitingInput(snapshot.Transcript, chunk); ok {
 				session.setWaitingInput(prompt)
 				m.emit(Event{Type: EventWaitingInput, SessionID: session.id, Chunk: prompt, Session: session.Snapshot(), Timestamp: time.Now()})
 			}
@@ -452,16 +452,28 @@ type processHandle struct {
 	cleanup func() error
 }
 
-func detectWaitingInput(chunk string) (string, bool) {
-	window := chunk
-	if len(window) > 1200 {
-		window = window[len(window)-1200:]
+func detectWaitingInput(transcript, chunk string) (string, bool) {
+	window := transcript
+	if window == "" {
+		window = chunk
 	}
-	lower := strings.ToLower(window)
+	if len(window) > 6000 {
+		window = window[len(window)-6000:]
+	}
+	cleanWindow := readablePromptWindow(window)
+	lower := strings.ToLower(cleanWindow + "\n" + stripTerminalControlSequences(chunk))
 	patterns := []string{
 		"(y/n)",
 		"[y/n]",
 		"yes/no",
+		"approve",
+		"approval",
+		"allow",
+		"deny",
+		"permission",
+		"permissions",
+		"run command",
+		"execute command",
 		"proceed?",
 		"continue?",
 		"are you sure",
@@ -476,19 +488,97 @@ func detectWaitingInput(chunk string) (string, bool) {
 	}
 	for _, pattern := range patterns {
 		if strings.Contains(lower, pattern) {
-			return trimPrompt(window, chunk), true
+			return trimPrompt(cleanWindow, chunk), true
 		}
 	}
 	return "", false
 }
 
 func trimPrompt(transcript, chunk string) string {
-	prompt := strings.TrimSpace(chunk)
+	prompt := strings.TrimSpace(transcript)
 	if prompt == "" {
-		prompt = strings.TrimSpace(transcript)
+		prompt = strings.TrimSpace(stripTerminalControlSequences(chunk))
 	}
-	if len(prompt) > 240 {
-		prompt = prompt[len(prompt)-240:]
+	if len(prompt) > 1800 {
+		prompt = prompt[len(prompt)-1800:]
 	}
 	return strings.TrimSpace(prompt)
+}
+
+func readablePromptWindow(text string) string {
+	clean := stripTerminalControlSequences(text)
+	clean = strings.ReplaceAll(clean, "\r\n", "\n")
+	clean = strings.ReplaceAll(clean, "\r", "\n")
+	rawLines := strings.Split(clean, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > 260 {
+			line = line[:260] + "…"
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) > 18 {
+		lines = lines[len(lines)-18:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func stripTerminalControlSequences(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] == 0x1b {
+			i = skipEscapeSequence(text, i)
+			continue
+		}
+		if text[i] == 0x9b {
+			i = skipCSISequence(text, i+1)
+			continue
+		}
+		if text[i] < 0x20 && text[i] != '\n' && text[i] != '\r' && text[i] != '\t' {
+			continue
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+func skipEscapeSequence(text string, start int) int {
+	next := start + 1
+	if next >= len(text) {
+		return len(text) - 1
+	}
+	switch text[next] {
+	case '[':
+		return skipCSISequence(text, next+1)
+	case ']':
+		for i := next + 1; i < len(text); i++ {
+			if text[i] == 0x07 {
+				return i
+			}
+			if text[i] == 0x1b && i+1 < len(text) && text[i+1] == '\\' {
+				return i + 1
+			}
+		}
+		return len(text) - 1
+	case '(', ')', '*', '+', '-', '.', '/':
+		if next+1 < len(text) {
+			return next + 1
+		}
+		return next
+	default:
+		return next
+	}
+}
+
+func skipCSISequence(text string, start int) int {
+	for i := start; i < len(text); i++ {
+		if text[i] >= 0x40 && text[i] <= 0x7e {
+			return i
+		}
+	}
+	return len(text) - 1
 }

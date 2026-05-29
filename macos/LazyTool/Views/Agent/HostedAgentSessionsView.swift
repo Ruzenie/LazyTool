@@ -171,11 +171,8 @@ public struct HostedAgentSessionsView: View {
                         if session.waitingInput {
                             VStack(alignment: .leading, spacing: 8) {
                                 StatusPill("等待确认", color: Theme.warning, icon: "questionmark.circle.fill")
-                                if let prompt = session.lastPrompt, !prompt.isEmpty {
-                                    Text(prompt)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.textSecondary)
-                                        .textSelection(.enabled)
+                                if !session.displayLastPrompt.isEmpty {
+                                    confirmationPromptView(session.displayLastPrompt)
                                 }
                                 HStack(spacing: 10) {
                                     quickInputButton("确认", value: "y")
@@ -348,6 +345,24 @@ public struct HostedAgentSessionsView: View {
                 .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
+    }
+
+    private func confirmationPromptView(_ prompt: String) -> some View {
+        ScrollView {
+            Text(prompt)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(10)
+        }
+        .frame(maxHeight: 170)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.warning.opacity(0.25), lineWidth: Theme.hairline)
+        }
     }
 
     private var commandCompletionList: some View {

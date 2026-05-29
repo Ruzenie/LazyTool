@@ -46,6 +46,12 @@ public extension HostedAgentSession {
     var displayTranscript: String {
         TerminalScreenRenderer.render(transcript)
     }
+
+    var displayLastPrompt: String {
+        guard let lastPrompt, !lastPrompt.isEmpty else { return "" }
+        let rendered = TerminalScreenRenderer.render(lastPrompt)
+        return rendered.isEmpty ? lastPrompt : rendered
+    }
 }
 
 private struct TerminalScreenRenderer {

@@ -102,6 +102,23 @@ func TestManagerDetectsWaitingInput(t *testing.T) {
 	}
 }
 
+func TestDetectWaitingInputKeepsPermissionContext(t *testing.T) {
+	transcript := "\x1b[2JPermission request\nRun command:\nrg -n \"token\" .\nThis command wants shell access.\nAllow? (y/n)"
+
+	prompt, ok := detectWaitingInput(transcript, "(y/n)")
+	if !ok {
+		t.Fatal("expected waiting input to be detected")
+	}
+	for _, want := range []string{"Permission request", "Run command:", "rg -n \"token\" .", "Allow? (y/n)"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q: %q", want, prompt)
+		}
+	}
+	if strings.Contains(prompt, "\x1b") {
+		t.Fatalf("prompt should not contain terminal controls: %q", prompt)
+	}
+}
+
 func TestManagerStartsPTYWithUsableWindowSize(t *testing.T) {
 	manager := NewManager(Options{
 		Resolver: func(StartRequest) (CommandSpec, error) {
