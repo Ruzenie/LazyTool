@@ -64,6 +64,92 @@ struct TaskViewModelTests {
     }
 }
 
+@Suite("HostedAgentSession Tests")
+struct HostedAgentSessionTests {
+    @Test("displayTranscript strips terminal control sequences")
+    func displayTranscriptStripsTerminalControlSequences() {
+        let session = HostedAgentSession(
+            id: "s1",
+            executor: "codex",
+            workdir: "/tmp/project",
+            status: .running,
+            pid: 123,
+            transcript: "\u{001B}[?2004h\u{001B}[>4;0m阅读项目\n\u{001B}[31m完成\u{001B}[0m",
+            error: nil,
+            waitingInput: false,
+            lastPrompt: nil,
+            startedAt: Date(),
+            lastActivity: Date(),
+            endedAt: nil
+        )
+
+        #expect(session.displayTranscript == "阅读项目\n完成")
+    }
+
+    @Test("displayTranscript renders terminal cursor rewrites")
+    func displayTranscriptRendersCursorRewrites() {
+        let session = HostedAgentSession(
+            id: "s2",
+            executor: "codex",
+            workdir: "/tmp/project",
+            status: .running,
+            pid: 124,
+            transcript: "\u{001B}[1;1Hold line\u{001B}[1;1Hnew\u{001B}[K\u{001B}[3;4HTip",
+            error: nil,
+            waitingInput: false,
+            lastPrompt: nil,
+            startedAt: Date(),
+            lastActivity: Date(),
+            endedAt: nil
+        )
+
+        #expect(session.displayTranscript == "new\n\n   Tip")
+    }
+
+    @Test("terminal submit uses carriage return for TUI enter")
+    func terminalSubmitUsesCarriageReturnForTUIEnter() {
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("/resume") == "/resume\r")
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("", allowEmpty: true) == "\r")
+        #expect(HostedAgentSessionViewModel.terminalSubmitText("   ") == "")
+    }
+
+    @MainActor
+    @Test("incremental output deltas render identically to a full transcript")
+    func incrementalDeltasMatchFullRender() {
+        let vm = HostedAgentSessionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        let full = "\u{001B}[31m中文\u{001B}[0m line1\nline2\u{001B}[1;1Htop"
+
+        // Feed the transcript split across deltas, including a split that lands
+        // in the middle of an escape sequence (mirrors backend coalescing).
+        let chunks = ["\u{001B}[31m中", "文\u{001B}", "[0m line1\nline2\u{001B}[1;", "1Htop"]
+        var acc = ""
+        for (i, chunk) in chunks.enumerated() {
+            acc += chunk
+            let event = HostedAgentSessionEvent(
+                type: i == 0 ? "agent.started" : "agent.output",
+                sessionID: "s1",
+                chunk: i == 0 ? nil : chunk,
+                input: nil,
+                session: makeSession(id: "s1", transcript: i == 0 ? "" : acc),
+                timestamp: Date()
+            )
+            vm.applyEvent(event)
+        }
+
+        let incremental = vm.renderedTranscript(for: makeSession(id: "s1", transcript: full))
+        #expect(incremental == TerminalScreenRenderer.render(full))
+    }
+
+    @MainActor
+    private func makeSession(id: String, transcript: String) -> HostedAgentSession {
+        HostedAgentSession(
+            id: id, executor: "codex", workdir: "/tmp", status: .running, pid: 1,
+            transcript: transcript, error: nil, waitingInput: false, lastPrompt: nil,
+            startedAt: Date(), lastActivity: Date(), endedAt: nil
+        )
+    }
+}
+
 @Suite("RuleViewModel Tests")
 struct RuleViewModelTests {
     @Test("startNewRule creates welcome message")

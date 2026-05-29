@@ -43,6 +43,7 @@ public final class WebSocketClient {
     private let url: URL
     public var onDeviceUpdate: ((Device) -> Void)?
     public var onTaskCompleted: ((TaskRecord) -> Void)?
+    public var onAgentSessionEvent: ((HostedAgentSessionEvent) -> Void)?
 
     public init(url: URL = URL(string: "ws://localhost:8080/ws")!) {
         self.url = url
@@ -94,6 +95,11 @@ public final class WebSocketClient {
             if let taskData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
                let task = try? decoder.decode(TaskRecord.self, from: taskData) {
                 Task { @MainActor in self.onTaskCompleted?(task) }
+            }
+        case "agent.started", "agent.output", "agent.input", "agent.waiting_input", "agent.message", "agent.completed", "agent.failed", "agent.cancelled":
+            if let eventData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
+               let event = try? decoder.decode(HostedAgentSessionEvent.self, from: eventData) {
+                Task { @MainActor in self.onAgentSessionEvent?(event) }
             }
         default:
             break

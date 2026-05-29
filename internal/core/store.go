@@ -85,6 +85,18 @@ func (s *Store) ListTaskResults(limit int) ([]TaskResult, error) {
 	return results, err
 }
 
+func (s *Store) DeleteTaskResult(taskID string) (bool, error) {
+	res, err := s.db.Exec("DELETE FROM task_results WHERE task_id = ?", taskID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 func migrate(db *sqlx.DB) error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS devices (

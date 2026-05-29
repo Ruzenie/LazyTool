@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/ruzenie/lazy-tool/internal/agenthost"
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
@@ -27,6 +28,7 @@ type Server struct {
 	cfgPath          string
 	cfgMu            sync.RWMutex
 	automationBridge *automation.Bridge
+	agentSessions    *agenthost.Manager
 	cancel           context.CancelFunc
 
 	deviceCacheMu   sync.Mutex
@@ -68,6 +70,9 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 			"dev.run_cli_task":             automation.NewDevTaskAdapter(s),
 		},
 	)
+	s.agentSessions = agenthost.NewManager(agenthost.Options{
+		OnEvent: s.forwardAgentSessionEvent,
+	})
 	go s.forwardEvents(ctx)
 	return s
 }
@@ -82,8 +87,18 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/agent/config", s.GetAgentConfig)
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
+	r.Get("/api/agent-commands", s.ListAgentCommands)
+	r.Get("/api/agent-sessions", s.ListAgentSessions)
+	r.Post("/api/agent-sessions", s.StartAgentSession)
+	r.Post("/api/agent-sessions/stop-all", s.StopAllAgentSessions)
+	r.Post("/api/agent-sessions/clear-ended", s.ClearEndedAgentSessions)
+	r.Get("/api/agent-sessions/{id}", s.GetAgentSession)
+	r.Delete("/api/agent-sessions/{id}", s.RemoveAgentSession)
+	r.Post("/api/agent-sessions/{id}/input", s.SendAgentSessionInput)
+	r.Post("/api/agent-sessions/{id}/stop", s.StopAgentSession)
 	r.Get("/api/tasks", s.ListTasks)
 	r.Post("/api/tasks", s.CreateTask)
+	r.Delete("/api/tasks/{id}", s.DeleteTask)
 	r.Post("/api/automation/preview", s.CreateAutomationPreview)
 	r.Post("/api/automation/execute", s.ExecuteAutomation)
 	r.Get("/api/automation/permissions", s.ListAutomationPermissions)

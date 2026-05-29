@@ -5,6 +5,7 @@ public enum NavigationPage: String, CaseIterable {
     case devices = "设备监控"
     case rules = "规则管理"
     case discussion = "讨论室"
+    case agents = "Agent 会话"
     case tasks = "任务历史"
     case settings = "设置"
 
@@ -14,6 +15,7 @@ public enum NavigationPage: String, CaseIterable {
         case .devices: return "desktopcomputer"
         case .rules: return "list.bullet.rectangle"
         case .discussion: return "bubble.left.and.bubble.right"
+        case .agents: return "terminal"
         case .tasks: return "clock.arrow.circlepath"
         case .settings: return "gearshape"
         }
@@ -113,6 +115,7 @@ public final class AppState {
     public let deviceVM: DeviceViewModel
     public let ruleVM: RuleViewModel
     public let discussionVM: DiscussionViewModel
+    public let hostedAgentVM: HostedAgentSessionViewModel
     public let taskVM: TaskViewModel
     public let agentVM: AppAgentViewModel
 
@@ -156,6 +159,7 @@ public final class AppState {
         deviceVM = DeviceViewModel(apiClient: apiClient)
         ruleVM = RuleViewModel(apiClient: apiClient)
         discussionVM = DiscussionViewModel(apiClient: apiClient)
+        hostedAgentVM = HostedAgentSessionViewModel(apiClient: apiClient)
         taskVM = TaskViewModel(apiClient: apiClient)
         agentVM = AppAgentViewModel(apiClient: apiClient)
     }
@@ -193,6 +197,12 @@ public final class AppState {
                         level: .error,
                         page: .tasks
                     )
+                }
+            }
+            await hostedAgentVM.loadSessions()
+            wsClient.onAgentSessionEvent = { [weak self] event in
+                Task { @MainActor in
+                    self?.hostedAgentVM.applyEvent(event)
                 }
             }
         } catch {
@@ -306,30 +316,29 @@ public final class AppState {
                 if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Task {
                         do {
-                            let queued = try await apiClient.createTask(
-                                prompt: prompt,
-                                deviceID: nil,
+                            let session = try await apiClient.startAgentSession(
                                 executor: executor,
-                                workdir: workdir
+                                workdir: workdir,
+                                prompt: prompt
                             )
-                            currentPage = .tasks
-                            await taskVM.loadTasks()
+                            hostedAgentVM.select(session)
+                            currentPage = .agents
                             addNotification(
-                                title: "已派发给 \(executor)",
-                                message: queued.taskID,
+                                title: "已启动 \(executor)",
+                                message: session.workdir.isEmpty ? "托管会话 \(session.id)" : session.workdir,
                                 level: .info,
-                                page: .tasks
+                                page: .agents
                             )
                         } catch {
                             addNotification(
-                                title: "\(executor) 派发失败",
+                                title: "\(executor) 启动失败",
                                 message: error.localizedDescription,
                                 level: .error,
-                                page: .tasks
+                                page: .agents
                             )
                         }
                     }
-                    executed.append("派发给 \(executor)")
+                    executed.append("启动 \(executor) 托管会话")
                 }
             case "refresh":
                 refreshAgentTarget(action.target)
@@ -484,6 +493,7 @@ public final class AppState {
         case .some("devices"): return .devices
         case .some("rules"): return .rules
         case .some("discussion"): return .discussion
+        case .some("agents"), .some("agent-sessions"): return .agents
         case .some("tasks"): return .tasks
         case .some("settings"): return .settings
         default: return nil
@@ -507,6 +517,8 @@ public final class AppState {
             Task { await deviceVM.loadDevices() }
         case .some("tasks"):
             Task { await taskVM.loadTasks() }
+        case .some("agents"), .some("agent-sessions"):
+            Task { await hostedAgentVM.loadSessions() }
         default:
             break
         }

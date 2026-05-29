@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 )
@@ -65,6 +66,29 @@ func taskSource(taskID string) string {
 	default:
 		return "manual"
 	}
+}
+
+func (s *Server) DeleteTask(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		http.Error(w, "task store is not configured", http.StatusInternalServerError)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if id == "" {
+		http.Error(w, "task id is required", http.StatusBadRequest)
+		return
+	}
+	deleted, err := s.store.DeleteTaskResult(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !deleted {
+		http.Error(w, "task not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"task_id": id, "status": "deleted"})
 }
 
 func (s *Server) CreateTask(w http.ResponseWriter, r *http.Request) {

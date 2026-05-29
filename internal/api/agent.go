@@ -119,4 +119,3 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	response.Knowledge = knowledge
 	writeJSON(w, http.StatusOK, response)
 }
-

@@ -174,7 +174,7 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 				"workdir":  "",
 			},
 		})
-		addNavigate("tasks")
+		addNavigate("agents")
 	case containsAny(lower, "设置", "配置"):
 		addNavigate("settings")
 	case containsAny(lower, "设备", "电脑", "状态", "监控"):

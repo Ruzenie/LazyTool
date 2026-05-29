@@ -86,4 +86,3 @@ func TestEnsureAgentIntentActionsAddsDiscussion(t *testing.T) {
 		t.Error("expected topic to be filled")
 	}
 }
-

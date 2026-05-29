@@ -179,6 +179,27 @@ public struct TaskCreationResponse: Decodable, Equatable {
     }
 }
 
+public struct AgentSessionBulkResponse: Decodable, Equatable {
+    public let count: Int
+}
+
+public struct AgentCommandSuggestion: Decodable, Equatable, Identifiable {
+    public let command: String
+    public let insertText: String
+    public let title: String
+    public let description: String
+    public let source: String
+    public let executor: String
+
+    public var id: String { "\(executor):\(command):\(source)" }
+
+    private enum CodingKeys: String, CodingKey {
+        case command
+        case insertText = "insert_text"
+        case title, description, source, executor
+    }
+}
+
 public struct AppAgentHistoryItem {
     public let role: String
     public let content: String
@@ -443,6 +464,53 @@ public final class APIClient {
             "workdir": workdir
         ]
         return try await post("/api/tasks", body: body)
+    }
+
+    public func deleteTask(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/tasks/\(encodedID)")
+    }
+
+    public func fetchAgentSessions() async throws -> [HostedAgentSession] {
+        try await get("/api/agent-sessions")
+    }
+
+    public func fetchAgentCommandSuggestions(executor: String, workdir: String) async throws -> [AgentCommandSuggestion] {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+")
+        let encodedExecutor = executor.addingPercentEncoding(withAllowedCharacters: allowed) ?? executor
+        let encodedWorkdir = workdir.addingPercentEncoding(withAllowedCharacters: allowed) ?? workdir
+        return try await get("/api/agent-commands?executor=\(encodedExecutor)&workdir=\(encodedWorkdir)")
+    }
+
+    public func startAgentSession(executor: String, workdir: String, prompt: String, mode: String = "terminal") async throws -> HostedAgentSession {
+        let body: [String: Any] = [
+            "executor": executor,
+            "workdir": workdir,
+            "prompt": prompt,
+            "mode": mode
+        ]
+        return try await post("/api/agent-sessions", body: body)
+    }
+
+    public func sendAgentSessionInput(id: String, text: String) async throws -> HostedAgentSession {
+        try await post("/api/agent-sessions/\(id)/input", body: ["text": text])
+    }
+
+    public func stopAgentSession(id: String) async throws -> HostedAgentSession {
+        try await post("/api/agent-sessions/\(id)/stop", body: [:])
+    }
+
+    public func stopAllAgentSessions() async throws -> AgentSessionBulkResponse {
+        try await post("/api/agent-sessions/stop-all", body: [:])
+    }
+
+    public func clearEndedAgentSessions() async throws -> AgentSessionBulkResponse {
+        try await post("/api/agent-sessions/clear-ended", body: [:])
+    }
+
+    public func removeAgentSession(id: String) async throws -> HostedAgentSession {
+        try await delete("/api/agent-sessions/\(id)")
     }
 
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {

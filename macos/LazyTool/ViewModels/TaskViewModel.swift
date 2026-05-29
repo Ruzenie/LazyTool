@@ -35,4 +35,15 @@ public final class TaskViewModel {
             tasks.insert(task, at: 0)
         }
     }
+
+    @MainActor
+    public func deleteTask(id: String) async {
+        do {
+            try await apiClient.deleteTask(id: id)
+            tasks.removeAll { $0.id == id }
+            if selectedTaskID == id {
+                selectedTaskID = nil
+            }
+        } catch {}
+    }
 }
