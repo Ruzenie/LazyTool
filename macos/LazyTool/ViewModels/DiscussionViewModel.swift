@@ -128,6 +128,22 @@ public final class DiscussionViewModel {
         discussions[index].status = .executed
     }
 
+    public func renameDiscussion(_ discussionID: String, topic: String) {
+        let trimmed = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        discussions[index].topic = trimmed
+    }
+
+    public func deleteDiscussion(_ discussionID: String) {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        discussions.remove(at: index)
+        streamingDiscussionIDs.remove(discussionID)
+        if selectedDiscussionID == discussionID {
+            selectedDiscussionID = nil
+        }
+    }
+
     @MainActor
     private func handleStreamEvent(
         _ event: DiscussionStreamEvent,

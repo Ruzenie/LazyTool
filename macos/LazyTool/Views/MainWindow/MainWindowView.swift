@@ -6,6 +6,7 @@ public struct MainWindowView: View {
     @State private var isNotificationPanelVisible = false
     @State private var listSearchText = ""
     @State private var pendingAgentSessionDeletion: AppAgentSession?
+    @State private var pendingDiscussionDeletion: Discussion?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -48,6 +49,21 @@ public struct MainWindowView: View {
         } message: { session in
             Text("将删除“\(session.title)”及其中的全部消息。")
         }
+        .confirmationDialog(
+            "删除讨论？",
+            isPresented: discussionDeletionConfirmation,
+            presenting: pendingDiscussionDeletion
+        ) { discussion in
+            Button("删除", role: .destructive) {
+                appState.discussionVM.deleteDiscussion(discussion.id)
+                pendingDiscussionDeletion = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingDiscussionDeletion = nil
+            }
+        } message: { discussion in
+            Text("将删除“\(discussion.topic)”及其中的全部讨论记录和方案总结。")
+        }
     }
 
     private var agentSessionDeletionConfirmation: Binding<Bool> {
@@ -56,6 +72,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingAgentSessionDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var discussionDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingDiscussionDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingDiscussionDeletion = nil
                 }
             }
         )
@@ -262,7 +289,13 @@ public struct MainWindowView: View {
                                 DiscussionListItem(
                                     discussion: discussion,
                                     isSelected: appState.discussionVM.selectedDiscussionID == discussion.id,
-                                    isCollapsed: appState.isListCollapsed
+                                    isCollapsed: appState.isListCollapsed,
+                                    onRename: { topic in
+                                        appState.discussionVM.renameDiscussion(discussion.id, topic: topic)
+                                    },
+                                    onDelete: {
+                                        pendingDiscussionDeletion = discussion
+                                    }
                                 )
                                 .contentShape(Rectangle())
                                 .onTapGesture {

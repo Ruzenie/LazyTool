@@ -41,6 +41,30 @@ public struct DiscussionChatView: View {
                             Spacer()
                         }
                     }
+                    if let summary = finalSummary {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.text")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(Theme.primary)
+                                Text("方案总结")
+                                    .font(Theme.sectionTitleFont())
+                                    .foregroundStyle(Theme.textPrimary)
+                            }
+                            MarkdownText(summary, color: Theme.textSecondary)
+                                .padding(12)
+                                .background(Theme.primarySoft.opacity(0.65))
+                                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.cardBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                                .stroke(Theme.separator, lineWidth: Theme.hairline)
+                        }
+                    }
                 }
                 .padding(20)
             }
@@ -129,5 +153,11 @@ public struct DiscussionChatView: View {
             return Theme.primary
         }
         return normalizedConsensusScore >= 0.8 ? Theme.success : Theme.primary
+    }
+
+    private var finalSummary: String? {
+        guard let summary = discussion.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !summary.isEmpty else { return nil }
+        return summary
     }
 }

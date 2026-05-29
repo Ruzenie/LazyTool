@@ -6,3 +6,6 @@ data/
 web/node_modules/
 web/dist/
 .superpowers/
+docs/superpowers/
+.vscode/
+macos/build/

@@ -86,3 +86,91 @@ struct RuleViewModelTests {
         #expect(vm.selectedRuleID == "r1")
     }
 }
+
+@Suite("DiscussionViewModel Tests")
+struct DiscussionViewModelTests {
+    @Test("renameDiscussion trims and updates topic")
+    func renameDiscussionUpdatesTopic() {
+        let vm = DiscussionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "旧方案",
+                status: .active,
+                participants: [],
+                currentRound: 0,
+                maxRounds: 3,
+                consensusScore: 0,
+                messages: [],
+                summary: nil,
+                createdAt: Date()
+            )
+        ]
+
+        vm.renameDiscussion("d1", topic: "  新方案  ")
+
+        #expect(vm.discussions[0].topic == "新方案")
+    }
+
+    @Test("renameDiscussion ignores blank topic")
+    func renameDiscussionIgnoresBlankTopic() {
+        let vm = DiscussionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "保留名称",
+                status: .active,
+                participants: [],
+                currentRound: 0,
+                maxRounds: 3,
+                consensusScore: 0,
+                messages: [],
+                summary: nil,
+                createdAt: Date()
+            )
+        ]
+
+        vm.renameDiscussion("d1", topic: "   ")
+
+        #expect(vm.discussions[0].topic == "保留名称")
+    }
+
+    @Test("deleteDiscussion removes discussion and clears selection")
+    func deleteDiscussionRemovesDiscussionAndClearsSelection() {
+        let vm = DiscussionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "待删讨论",
+                status: .active,
+                participants: [],
+                currentRound: 0,
+                maxRounds: 3,
+                consensusScore: 0,
+                messages: [],
+                summary: nil,
+                createdAt: Date()
+            ),
+            Discussion(
+                id: "d2",
+                topic: "保留讨论",
+                status: .consensus,
+                participants: [],
+                currentRound: 3,
+                maxRounds: 3,
+                consensusScore: 0.9,
+                messages: [],
+                summary: "方案",
+                createdAt: Date()
+            )
+        ]
+        vm.selectedDiscussionID = "d1"
+        vm.streamingDiscussionIDs = ["d1"]
+
+        vm.deleteDiscussion("d1")
+
+        #expect(vm.discussions.map(\.id) == ["d2"])
+        #expect(vm.selectedDiscussionID == nil)
+        #expect(vm.streamingDiscussionIDs.isEmpty)
+    }
+}
