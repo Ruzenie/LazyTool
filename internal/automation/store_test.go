@@ -57,6 +57,27 @@ func TestWhitelistRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoreWhitelistKeyIncludesToolFingerprintAndCallerScope(t *testing.T) {
+	store := NewStore(t.TempDir())
+	key := WhitelistKey{
+		ToolName:         "browser.open_url",
+		DeviceID:         "local-mac",
+		CallerScope:      "agent:codex",
+		InputFingerprint: "https://example.com",
+	}
+	if err := store.SetWhitelist(key, true); err != nil {
+		t.Fatal(err)
+	}
+	if !store.IsWhitelisted(key) {
+		t.Fatal("expected exact key to be whitelisted")
+	}
+	other := key
+	other.InputFingerprint = "https://other.example.com"
+	if store.IsWhitelisted(other) {
+		t.Fatal("different input fingerprint should not be whitelisted")
+	}
+}
+
 func TestAuditAppendPersists(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
@@ -141,12 +162,14 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 		Risk:        RiskLow,
 		Permissions: []Permission{PermissionAutomation},
 		Parameters:  map[string]string{"url": "https://example.com"},
+		Input:       map[string]any{"url": "https://example.com"},
 		CreatedAt:   time.Now(),
 		ExpiresAt:   time.Now().Add(time.Minute),
 	}
 
 	store.SavePreview(preview)
 	preview.Parameters["url"] = "https://mutated.example"
+	preview.Input["url"] = "https://mutated.example"
 	preview.Permissions[0] = PermissionShell
 
 	got, ok := store.GetPreview("preview-1")
@@ -156,11 +179,15 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 	if got.Parameters["url"] != "https://example.com" {
 		t.Fatalf("stored parameter mutated: %s", got.Parameters["url"])
 	}
+	if got.Input["url"] != "https://example.com" {
+		t.Fatalf("stored input mutated: %s", got.Input["url"])
+	}
 	if got.Permissions[0] != PermissionAutomation {
 		t.Fatalf("stored permission mutated: %s", got.Permissions[0])
 	}
 
 	got.Parameters["url"] = "https://returned.example"
+	got.Input["url"] = "https://returned.example"
 	got.Permissions[0] = PermissionNetwork
 	gotAgain, ok := store.GetPreview("preview-1")
 	if !ok {
@@ -168,6 +195,9 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 	}
 	if gotAgain.Parameters["url"] != "https://example.com" {
 		t.Fatalf("returned parameter mutated store: %s", gotAgain.Parameters["url"])
+	}
+	if gotAgain.Input["url"] != "https://example.com" {
+		t.Fatalf("returned input mutated store: %s", gotAgain.Input["url"])
 	}
 	if gotAgain.Permissions[0] != PermissionAutomation {
 		t.Fatalf("returned permission mutated store: %s", gotAgain.Permissions[0])

@@ -9,9 +9,12 @@ import (
 )
 
 type WhitelistKey struct {
-	Action   string `json:"action"`
-	Target   string `json:"target"`
-	DeviceID string `json:"device_id"`
+	Action           string `json:"action,omitempty"`
+	Target           string `json:"target,omitempty"`
+	DeviceID         string `json:"device_id"`
+	ToolName         string `json:"tool_name,omitempty"`
+	CallerScope      string `json:"caller_scope,omitempty"`
+	InputFingerprint string `json:"input_fingerprint,omitempty"`
 }
 
 type Store struct {
@@ -164,6 +167,13 @@ func clonePreview(preview Preview) Preview {
 			parameters[key] = value
 		}
 		preview.Parameters = parameters
+	}
+	if preview.Input != nil {
+		input := make(map[string]any, len(preview.Input))
+		for key, value := range preview.Input {
+			input[key] = value
+		}
+		preview.Input = input
 	}
 	if preview.Permissions != nil {
 		preview.Permissions = append([]Permission(nil), preview.Permissions...)

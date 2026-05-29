@@ -12,7 +12,7 @@ func (p ActionPolicy) AllowsWhitelist() bool {
 }
 
 func (p ActionPolicy) RequiresConfirmation(whitelisted bool) bool {
-	if p.Risk == RiskHigh {
+	if p.Risk != RiskLow {
 		return true
 	}
 	return !whitelisted
@@ -29,7 +29,7 @@ var policies = map[string]ActionPolicy{
 		Action:       "macos.read_frontmost_context",
 		Risk:         RiskMedium,
 		Permissions:  []Permission{PermissionAccessibility},
-		CanWhitelist: true,
+		CanWhitelist: false,
 	},
 	"browser.open_url": {
 		Action:       "browser.open_url",
@@ -41,7 +41,7 @@ var policies = map[string]ActionPolicy{
 		Action:       "dev.run_cli_task",
 		Risk:         RiskMedium,
 		Permissions:  []Permission{PermissionShell},
-		CanWhitelist: true,
+		CanWhitelist: false,
 	},
 	"lark.open_search": {
 		Action:       "lark.open_search",
@@ -51,9 +51,9 @@ var policies = map[string]ActionPolicy{
 	},
 	"shortcut.run": {
 		Action:       "shortcut.run",
-		Risk:         RiskLow,
+		Risk:         RiskMedium,
 		Permissions:  []Permission{PermissionShell, PermissionAutomation},
-		CanWhitelist: true,
+		CanWhitelist: false,
 	},
 }
 
