@@ -56,10 +56,10 @@ public struct HostedAgentSessionsView: View {
                     .foregroundStyle(Theme.textTertiary)
             }
             Spacer()
-            headerButton(systemImage: "stop.fill", help: "停止全部运行中的会话", disabled: !hasRunningSessions) {
+            headerButton(title: "停止全部", systemImage: "stop.fill", help: "停止全部运行中的会话", disabled: !hasRunningSessions) {
                 Task { await viewModel.stopAllSessions() }
             }
-            headerButton(systemImage: "trash", help: "清理已结束会话", disabled: !hasEndedSessions) {
+            headerButton(title: "清理结束", systemImage: "trash", help: "清理已结束会话", disabled: !hasEndedSessions) {
                 Task { await viewModel.clearEndedSessions() }
             }
             Button {
@@ -68,10 +68,13 @@ public struct HostedAgentSessionsView: View {
                     await onRefreshLocalAgents()
                 }
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .frame(width: 30, height: 30)
+                Label("刷新", systemImage: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .help("刷新会话")
         }
         .padding(.horizontal, 20)
@@ -275,12 +278,15 @@ public struct HostedAgentSessionsView: View {
         }
     }
 
-    private func headerButton(systemImage: String, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func headerButton(title: String, systemImage: String, help: String, disabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .frame(width: 30, height: 30)
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
         .disabled(disabled)
         .help(help)
     }
