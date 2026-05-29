@@ -143,6 +143,7 @@ func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
 		cmd.Dir = workdir
 	}
 	cmd.Env = os.Environ()
+	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 
 	now := time.Now()
 	session := &Session{

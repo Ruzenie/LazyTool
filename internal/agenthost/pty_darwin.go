@@ -5,6 +5,7 @@ package agenthost
 /*
 #cgo darwin LDFLAGS: -lutil
 #include <stdlib.h>
+#include <sys/ioctl.h>
 #include <util.h>
 */
 import "C"
@@ -47,7 +48,11 @@ func startAttachedProcess(cmd *exec.Cmd) (*processHandle, error) {
 func openPTY() (*os.File, *os.File, error) {
 	var master C.int
 	var slave C.int
-	if _, err := C.openpty(&master, &slave, nil, nil, nil); err != nil {
+	winsize := C.struct_winsize{
+		ws_row: 40,
+		ws_col: 120,
+	}
+	if _, err := C.openpty(&master, &slave, nil, nil, &winsize); err != nil {
 		return nil, nil, fmt.Errorf("open pty: %w", err)
 	}
 	return os.NewFile(uintptr(master), "/dev/ptmx"), os.NewFile(uintptr(slave), "/dev/ttys"), nil

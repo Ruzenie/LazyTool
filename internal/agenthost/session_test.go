@@ -102,6 +102,28 @@ func TestManagerDetectsWaitingInput(t *testing.T) {
 	}
 }
 
+func TestManagerStartsPTYWithUsableWindowSize(t *testing.T) {
+	manager := NewManager(Options{
+		Resolver: func(StartRequest) (CommandSpec, error) {
+			return CommandSpec{Name: "/bin/sh", Args: []string{"-lc", "stty size"}}, nil
+		},
+	})
+	session, err := manager.Start(StartRequest{Executor: "codex"})
+	if err != nil {
+		t.Fatalf("start session: %v", err)
+	}
+
+	waitFor(t, 2*time.Second, func() bool {
+		snapshot, _ := manager.Get(session.ID)
+		return snapshot.Status == StatusCompleted
+	})
+
+	snapshot, _ := manager.Get(session.ID)
+	if !strings.Contains(snapshot.Transcript, "40 120") {
+		t.Fatalf("expected PTY window size 40x120, got transcript %q", snapshot.Transcript)
+	}
+}
+
 func TestManagerStopCancelsRunningSession(t *testing.T) {
 	manager := NewManager(Options{
 		Resolver: func(StartRequest) (CommandSpec, error) {
