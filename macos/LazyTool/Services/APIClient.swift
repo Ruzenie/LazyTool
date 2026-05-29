@@ -445,6 +445,27 @@ public final class APIClient {
         return try await post("/api/tasks", body: body)
     }
 
+    public func fetchAgentSessions() async throws -> [HostedAgentSession] {
+        try await get("/api/agent-sessions")
+    }
+
+    public func startAgentSession(executor: String, workdir: String, prompt: String) async throws -> HostedAgentSession {
+        let body: [String: Any] = [
+            "executor": executor,
+            "workdir": workdir,
+            "prompt": prompt
+        ]
+        return try await post("/api/agent-sessions", body: body)
+    }
+
+    public func sendAgentSessionInput(id: String, text: String) async throws -> HostedAgentSession {
+        try await post("/api/agent-sessions/\(id)/input", body: ["text": text])
+    }
+
+    public func stopAgentSession(id: String) async throws -> HostedAgentSession {
+        try await post("/api/agent-sessions/\(id)/stop", body: [:])
+    }
+
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {
         let body: [String: Any] = [
             "topic": topic,

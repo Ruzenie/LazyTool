@@ -1,0 +1,156 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/ruzenie/lazy-tool/internal/agenthost"
+	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/executors"
+)
+
+type StartAgentSessionRequest struct {
+	Executor string `json:"executor"`
+	Workdir  string `json:"workdir"`
+	Prompt   string `json:"prompt"`
+}
+
+type AgentSessionInputRequest struct {
+	Text string `json:"text"`
+}
+
+func (s *Server) ListAgentSessions(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(s.agentSessions.List())
+}
+
+func (s *Server) StartAgentSession(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	var req StartAgentSessionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	session, err := s.agentSessions.Start(agenthost.StartRequest{
+		Executor: req.Executor,
+		Workdir:  req.Workdir,
+		Prompt:   req.Prompt,
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) GetAgentSession(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	session, ok := s.agentSessions.Get(id)
+	if !ok {
+		http.Error(w, "agent session not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) SendAgentSessionInput(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	var req AgentSessionInputRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if strings.TrimSpace(req.Text) == "" {
+		http.Error(w, "input text is required", http.StatusBadRequest)
+		return
+	}
+	if err := s.agentSessions.Input(id, req.Text); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	session, _ := s.agentSessions.Get(id)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) StopAgentSession(w http.ResponseWriter, r *http.Request) {
+	if s.agentSessions == nil {
+		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if err := s.agentSessions.Stop(id); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	session, _ := s.agentSessions.Get(id)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(session)
+}
+
+func (s *Server) forwardAgentSessionEvent(event agenthost.Event) {
+	if s.hub != nil {
+		s.hub.Broadcast(WSMessage{Type: event.Type, Data: event})
+	}
+	switch event.Type {
+	case agenthost.EventCompleted, agenthost.EventFailed, agenthost.EventCancelled:
+		s.saveAgentSessionTask(event.Session)
+	}
+}
+
+func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
+	if s.store == nil || s.bus == nil {
+		return
+	}
+	taskStatus := string(session.Status)
+	switch session.Status {
+	case agenthost.StatusCompleted:
+		taskStatus = "success"
+	case agenthost.StatusCancelled:
+		taskStatus = "failed"
+	case agenthost.StatusFailed:
+		taskStatus = "failed"
+	}
+	duration := time.Duration(0)
+	if session.EndedAt != nil {
+		duration = session.EndedAt.Sub(session.StartedAt)
+	}
+	taskID := fmt.Sprintf("agent-%s", session.ID)
+	result := executors.Result{
+		TaskID:   taskID,
+		Output:   session.Transcript,
+		Status:   taskStatus,
+		Duration: duration,
+	}
+	if err := s.store.SaveTaskResult(core.TaskResult{
+		TaskID:   result.TaskID,
+		Output:   result.Output,
+		Status:   result.Status,
+		Duration: result.Duration,
+	}); err != nil {
+		result.Output = fmt.Sprintf("save agent session result: %v", err)
+		result.Status = "failed"
+	}
+	s.bus.Publish(core.Event{Type: "task.completed", Payload: result})
+}

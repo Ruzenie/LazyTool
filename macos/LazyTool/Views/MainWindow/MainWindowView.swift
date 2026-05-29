@@ -307,6 +307,23 @@ public struct MainWindowView: View {
                         .padding(.vertical, 10)
                     }
                 }
+            case .agents:
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(filteredHostedAgentSessions) { session in
+                            HostedAgentSessionListItem(
+                                session: session,
+                                isSelected: appState.hostedAgentVM.selectedSessionID == session.id,
+                                isCollapsed: appState.isListCollapsed
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                appState.hostedAgentVM.selectedSessionID = session.id
+                            }
+                        }
+                    }
+                    .padding(.vertical, 10)
+                }
             case .tasks:
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -397,6 +414,8 @@ public struct MainWindowView: View {
             filteredRules.count
         case .discussion:
             filteredDiscussions.count
+        case .agents:
+            filteredHostedAgentSessions.count
         case .tasks:
             filteredTasks.count
         case .settings:
@@ -429,6 +448,19 @@ public struct MainWindowView: View {
             let participantValues = discussion.participants.flatMap { [$0.name, $0.role, $0.model ?? "", $0.provider ?? ""] }
             let messageValues = discussion.messages.map(\.content)
             return matches([discussion.topic, discussion.summary ?? ""] + participantValues + messageValues)
+        }
+    }
+
+    private var filteredHostedAgentSessions: [HostedAgentSession] {
+        appState.hostedAgentVM.sessions.filter { session in
+            matches([
+                session.id,
+                session.executor,
+                session.workdir,
+                session.status.rawValue,
+                "\(session.pid)",
+                session.transcript
+            ])
         }
     }
 
@@ -544,8 +576,11 @@ public struct MainWindowView: View {
                     actionTitle: "新建讨论"
                 ) {
                     appState.discussionVM.startNewDiscussion()
-                }
             }
+        }
+        case .agents:
+            HostedAgentSessionsView(viewModel: appState.hostedAgentVM)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tasks:
             if let task = appState.taskVM.selectedTask {
                 TaskDetailView(task: task)

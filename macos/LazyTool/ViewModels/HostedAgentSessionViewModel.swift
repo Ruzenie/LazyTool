@@ -1,0 +1,105 @@
+import Foundation
+
+@Observable
+public final class HostedAgentSessionViewModel {
+    public var sessions: [HostedAgentSession] = []
+    public var selectedSessionID: String?
+    public var selectedExecutor = "codex"
+    public var draftWorkdir = ""
+    public var draftPrompt = ""
+    public var inputText = ""
+    public var isStarting = false
+    public var errorMessage: String?
+
+    private let apiClient: APIClient
+
+    public init(apiClient: APIClient) {
+        self.apiClient = apiClient
+    }
+
+    public var selectedSession: HostedAgentSession? {
+        sessions.first { $0.id == selectedSessionID }
+    }
+
+    @MainActor
+    public func loadSessions() async {
+        do {
+            sessions = try await apiClient.fetchAgentSessions()
+            if selectedSessionID == nil {
+                selectedSessionID = sessions.first?.id
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func startSession() async {
+        guard !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        do {
+            let session = try await apiClient.startAgentSession(
+                executor: selectedExecutor,
+                workdir: draftWorkdir,
+                prompt: draftPrompt
+            )
+            upsert(session)
+            selectedSessionID = session.id
+            draftPrompt = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func sendInput() async {
+        guard let selectedSessionID else { return }
+        let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        do {
+            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text + "\n")
+            upsert(session)
+            inputText = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func stopSelectedSession() async {
+        guard let selectedSessionID else { return }
+        do {
+            let session = try await apiClient.stopAgentSession(id: selectedSessionID)
+            upsert(session)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func applyEvent(_ event: HostedAgentSessionEvent) {
+        upsert(event.session)
+        if selectedSessionID == nil {
+            selectedSessionID = event.session.id
+        }
+    }
+
+    @MainActor
+    public func select(_ session: HostedAgentSession) {
+        upsert(session)
+        selectedSessionID = session.id
+    }
+
+    private func upsert(_ session: HostedAgentSession) {
+        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            sessions[index] = session
+        } else {
+            sessions.insert(session, at: 0)
+        }
+    }
+}

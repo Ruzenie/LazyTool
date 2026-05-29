@@ -1,0 +1,370 @@
+package agenthost
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type SessionStatus string
+
+const (
+	StatusStarting  SessionStatus = "starting"
+	StatusRunning   SessionStatus = "running"
+	StatusCompleted SessionStatus = "completed"
+	StatusFailed    SessionStatus = "failed"
+	StatusCancelled SessionStatus = "cancelled"
+)
+
+const (
+	EventStarted   = "agent.started"
+	EventOutput    = "agent.output"
+	EventInput     = "agent.input"
+	EventCompleted = "agent.completed"
+	EventFailed    = "agent.failed"
+	EventCancelled = "agent.cancelled"
+)
+
+type StartRequest struct {
+	Executor string
+	Workdir  string
+	Prompt   string
+}
+
+type CommandSpec struct {
+	Name string
+	Args []string
+}
+
+type CommandResolver func(StartRequest) (CommandSpec, error)
+
+type Event struct {
+	Type      string          `json:"type"`
+	SessionID string          `json:"session_id"`
+	Chunk     string          `json:"chunk,omitempty"`
+	Input     string          `json:"input,omitempty"`
+	Session   SessionSnapshot `json:"session"`
+	Timestamp time.Time       `json:"timestamp"`
+}
+
+type SessionSnapshot struct {
+	ID           string        `json:"id"`
+	Executor     string        `json:"executor"`
+	Workdir      string        `json:"workdir"`
+	Status       SessionStatus `json:"status"`
+	PID          int           `json:"pid"`
+	Transcript   string        `json:"transcript"`
+	Error        string        `json:"error,omitempty"`
+	StartedAt    time.Time     `json:"started_at"`
+	LastActivity time.Time     `json:"last_activity"`
+	EndedAt      *time.Time    `json:"ended_at,omitempty"`
+}
+
+type Options struct {
+	Resolver CommandResolver
+	OnEvent  func(Event)
+}
+
+type Manager struct {
+	mu       sync.RWMutex
+	sessions map[string]*Session
+	resolver CommandResolver
+	onEvent  func(Event)
+}
+
+func NewManager(options Options) *Manager {
+	resolver := options.Resolver
+	if resolver == nil {
+		resolver = DefaultCommandResolver
+	}
+	return &Manager{
+		sessions: make(map[string]*Session),
+		resolver: resolver,
+		onEvent:  options.OnEvent,
+	}
+}
+
+func DefaultCommandResolver(req StartRequest) (CommandSpec, error) {
+	executor := strings.TrimSpace(req.Executor)
+	if executor == "" {
+		executor = "codex"
+	}
+	switch executor {
+	case "codex":
+		return CommandSpec{Name: "codex"}, nil
+	case "claude", "claude-code":
+		return CommandSpec{Name: "claude"}, nil
+	case "opencode":
+		return CommandSpec{Name: "opencode"}, nil
+	default:
+		return CommandSpec{}, fmt.Errorf("unsupported hosted agent executor %q", executor)
+	}
+}
+
+func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
+	if m == nil {
+		return SessionSnapshot{}, errors.New("agent session manager is not configured")
+	}
+	spec, err := m.resolver(req)
+	if err != nil {
+		return SessionSnapshot{}, err
+	}
+	if strings.TrimSpace(spec.Name) == "" {
+		return SessionSnapshot{}, errors.New("agent command is empty")
+	}
+	workdir := strings.TrimSpace(req.Workdir)
+	if workdir != "" {
+		if info, statErr := os.Stat(workdir); statErr != nil || !info.IsDir() {
+			if statErr != nil {
+				return SessionSnapshot{}, fmt.Errorf("invalid workdir: %w", statErr)
+			}
+			return SessionSnapshot{}, fmt.Errorf("invalid workdir %q: not a directory", workdir)
+		}
+	}
+
+	executor := strings.TrimSpace(req.Executor)
+	if executor == "" {
+		executor = "codex"
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
+	if workdir != "" {
+		cmd.Dir = workdir
+	}
+	cmd.Env = os.Environ()
+
+	now := time.Now()
+	session := &Session{
+		id:           uuid.NewString(),
+		executor:     executor,
+		workdir:      workdir,
+		status:       StatusStarting,
+		startedAt:    now,
+		lastActivity: now,
+		cancel:       cancel,
+		cmd:          cmd,
+	}
+
+	handle, err := startAttachedProcess(cmd)
+	if err != nil {
+		cancel()
+		return SessionSnapshot{}, err
+	}
+	session.input = handle.input
+	session.output = handle.output
+	session.cleanup = handle.cleanup
+	if cmd.Process != nil {
+		session.pid = cmd.Process.Pid
+	}
+	session.setStatus(StatusRunning, "")
+
+	m.mu.Lock()
+	m.sessions[session.id] = session
+	m.mu.Unlock()
+
+	m.emit(Event{Type: EventStarted, SessionID: session.id, Session: session.Snapshot(), Timestamp: time.Now()})
+
+	go m.readLoop(session)
+	go m.waitLoop(session)
+
+	if prompt := strings.TrimRight(req.Prompt, "\n"); strings.TrimSpace(prompt) != "" {
+		_ = m.Input(session.id, prompt+"\n")
+	}
+
+	return session.Snapshot(), nil
+}
+
+func (m *Manager) List() []SessionSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	items := make([]SessionSnapshot, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		items = append(items, session.Snapshot())
+	}
+	return items
+}
+
+func (m *Manager) Get(id string) (SessionSnapshot, bool) {
+	session, ok := m.getSession(id)
+	if !ok {
+		return SessionSnapshot{}, false
+	}
+	return session.Snapshot(), true
+}
+
+func (m *Manager) Input(id, text string) error {
+	session, ok := m.getSession(id)
+	if !ok {
+		return fmt.Errorf("agent session %q not found", id)
+	}
+	session.mu.Lock()
+	if session.status != StatusRunning {
+		session.mu.Unlock()
+		return fmt.Errorf("agent session %q is not running", id)
+	}
+	input := session.input
+	session.lastActivity = time.Now()
+	session.mu.Unlock()
+
+	if input == nil {
+		return fmt.Errorf("agent session %q has no input stream", id)
+	}
+	if _, err := io.WriteString(input, text); err != nil {
+		return err
+	}
+	m.emit(Event{Type: EventInput, SessionID: id, Input: text, Session: session.Snapshot(), Timestamp: time.Now()})
+	return nil
+}
+
+func (m *Manager) Stop(id string) error {
+	session, ok := m.getSession(id)
+	if !ok {
+		return fmt.Errorf("agent session %q not found", id)
+	}
+	session.mu.Lock()
+	if session.status != StatusRunning && session.status != StatusStarting {
+		session.mu.Unlock()
+		return nil
+	}
+	session.stopRequested = true
+	cancel := session.cancel
+	process := session.cmd.Process
+	session.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if process != nil {
+		_ = process.Kill()
+	}
+	return nil
+}
+
+func (m *Manager) readLoop(session *Session) {
+	buffer := make([]byte, 4096)
+	for {
+		n, err := session.output.Read(buffer)
+		if n > 0 {
+			chunk := string(buffer[:n])
+			session.appendTranscript(chunk)
+			m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: session.Snapshot(), Timestamp: time.Now()})
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (m *Manager) waitLoop(session *Session) {
+	err := session.cmd.Wait()
+	if session.cleanup != nil {
+		_ = session.cleanup()
+	}
+
+	session.mu.Lock()
+	stopRequested := session.stopRequested
+	session.mu.Unlock()
+
+	status := StatusCompleted
+	errText := ""
+	eventType := EventCompleted
+	if stopRequested {
+		status = StatusCancelled
+		eventType = EventCancelled
+	} else if err != nil {
+		status = StatusFailed
+		eventType = EventFailed
+		errText = err.Error()
+	}
+	session.setStatus(status, errText)
+	m.emit(Event{Type: eventType, SessionID: session.id, Session: session.Snapshot(), Timestamp: time.Now()})
+}
+
+func (m *Manager) getSession(id string) (*Session, bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	session, ok := m.sessions[id]
+	return session, ok
+}
+
+func (m *Manager) emit(event Event) {
+	if m != nil && m.onEvent != nil {
+		m.onEvent(event)
+	}
+}
+
+type Session struct {
+	mu            sync.RWMutex
+	id            string
+	executor      string
+	workdir       string
+	status        SessionStatus
+	pid           int
+	transcript    strings.Builder
+	errText       string
+	startedAt     time.Time
+	lastActivity  time.Time
+	endedAt       *time.Time
+	stopRequested bool
+
+	cmd     *exec.Cmd
+	cancel  context.CancelFunc
+	input   io.WriteCloser
+	output  io.Reader
+	cleanup func() error
+}
+
+func (s *Session) Snapshot() SessionSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return SessionSnapshot{
+		ID:           s.id,
+		Executor:     s.executor,
+		Workdir:      s.workdir,
+		Status:       s.status,
+		PID:          s.pid,
+		Transcript:   s.transcript.String(),
+		Error:        s.errText,
+		StartedAt:    s.startedAt,
+		LastActivity: s.lastActivity,
+		EndedAt:      s.endedAt,
+	}
+}
+
+func (s *Session) appendTranscript(chunk string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.transcript.WriteString(chunk)
+	s.lastActivity = time.Now()
+}
+
+func (s *Session) setStatus(status SessionStatus, errText string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = status
+	s.errText = errText
+	s.lastActivity = time.Now()
+	if status == StatusCompleted || status == StatusFailed || status == StatusCancelled {
+		now := time.Now()
+		s.endedAt = &now
+	}
+}
+
+type processHandle struct {
+	input   io.WriteCloser
+	output  io.Reader
+	cleanup func() error
+}
