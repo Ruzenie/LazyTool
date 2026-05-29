@@ -182,10 +182,7 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 		duration = session.EndedAt.Sub(session.StartedAt)
 	}
 	taskID := fmt.Sprintf("agent-%s", session.ID)
-	output := session.Transcript
-	if output == "" && len(session.Messages) > 0 {
-		output = flattenAgentMessages(session.Messages)
-	}
+	output := buildSessionTranscript(session)
 	result := executors.Result{
 		TaskID:   taskID,
 		Output:   output,
@@ -204,7 +201,36 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 	s.bus.Publish(core.Event{Type: "task.completed", Payload: result})
 }
 
-// flattenAgentMessages renders a headless session's structured messages into a
+// buildSessionTranscript produces the stored history record for a session.
+//
+//   - Headless: flatten the structured messages we already captured.
+//   - Terminal: the raw PTY transcript is unreadable ANSI for a full-screen TUI,
+//     so read the agent CLI's own structured session log instead. If that can't
+//     be located, fall back to a short metadata summary rather than storing the
+//     escape-sequence soup.
+func buildSessionTranscript(session agenthost.SessionSnapshot) string {
+	if session.Mode == agenthost.ModeHeadless {
+		if len(session.Messages) > 0 {
+			return flattenAgentMessages(session.Messages)
+		}
+		return ""
+	}
+	if t := resolveNativeTranscript(session.Executor, session.Workdir, session.StartedAt); t != "" {
+		return t
+	}
+	return terminalSessionSummary(session)
+}
+
+// terminalSessionSummary is the fallback when no native session log is found.
+func terminalSessionSummary(session agenthost.SessionSnapshot) string {
+	workdir := session.Workdir
+	if workdir == "" {
+		workdir = "未指定"
+	}
+	return fmt.Sprintf("终端会话 · %s\n目录：%s\n（未找到原生会话记录，仅保留摘要）",
+		session.Executor, workdir)
+}
+
 // concise task-history record: user input and the assistant's text replies, with
 // tool use collapsed to a one-line summary (name only). Thinking, tool inputs and
 // tool results are intentionally dropped — they can be huge (file dumps, skill
@@ -212,8 +238,8 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 // full transcript on disk, so duplicating them in our DB is wasteful.
 func flattenAgentMessages(messages []agenthost.Message) string {
 	const (
-		maxFieldChars  = 4_000
-		maxOutputChars = 50_000
+		maxFieldChars  = maxTranscriptFieldChars
+		maxOutputChars = maxTranscriptOutputChars
 	)
 	var b strings.Builder
 	for _, msg := range messages {

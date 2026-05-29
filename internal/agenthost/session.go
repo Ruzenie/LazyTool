@@ -226,8 +226,12 @@ func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
 	go m.readLoop(session)
 	go m.waitLoop(session)
 
+	// Defer the initial prompt: the TUI is still initializing and would drop
+	// input sent now. readLoop injects it once the prompt line appears.
 	if prompt := strings.TrimRight(req.Prompt, "\r\n"); strings.TrimSpace(prompt) != "" {
-		_ = m.Input(session.id, prompt+"\r")
+		session.mu.Lock()
+		session.pendingPrompt = prompt
+		session.mu.Unlock()
 	}
 
 	return session.Snapshot(), nil
@@ -390,6 +394,7 @@ func (m *Manager) readLoop(session *Session) {
 		// transcript); clients accumulate the transcript from deltas. This keeps
 		// per-chunk work O(delta) instead of O(total transcript).
 		m.emit(Event{Type: EventOutput, SessionID: session.id, Chunk: chunk, Session: session.snapshotMeta(), Timestamp: time.Now()})
+		m.maybeInjectPendingPrompt(session)
 		if prompt, ok := detectWaitingInput(session.transcriptString(), chunk); ok {
 			session.setWaitingInput(prompt)
 			m.emit(Event{Type: EventWaitingInput, SessionID: session.id, Chunk: prompt, Session: session.snapshotMeta(), Timestamp: time.Now()})
@@ -423,6 +428,35 @@ func (m *Manager) readLoop(session *Session) {
 			return
 		}
 	}
+}
+
+// maybeInjectPendingPrompt sends the deferred initial prompt once the CLI's TUI
+// is ready to accept it. Readiness is detected by the prompt-line marker the
+// agent CLIs draw ("›"); injecting before this drops the input into an
+// initializing screen. Sends exactly once.
+func (m *Manager) maybeInjectPendingPrompt(session *Session) {
+	session.mu.Lock()
+	if session.promptSent || session.pendingPrompt == "" {
+		session.mu.Unlock()
+		return
+	}
+	prompt := session.pendingPrompt
+	session.mu.Unlock()
+
+	if !strings.Contains(session.transcriptString(), "›") {
+		return
+	}
+
+	session.mu.Lock()
+	if session.promptSent {
+		session.mu.Unlock()
+		return
+	}
+	session.promptSent = true
+	session.pendingPrompt = ""
+	session.mu.Unlock()
+
+	_ = m.Input(session.id, prompt+"\r")
 }
 
 func (m *Manager) waitLoop(session *Session) {
@@ -483,6 +517,11 @@ type Session struct {
 	stopRequested bool
 	waitingInput  bool
 	lastPrompt    string
+
+	// Terminal-mode deferred prompt: the initial prompt is held until the CLI's
+	// TUI signals it is ready to accept input, then sent exactly once.
+	pendingPrompt string
+	promptSent    bool
 
 	// Headless-mode state.
 	messages          []Message
