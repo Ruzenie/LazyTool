@@ -48,9 +48,13 @@ func startAttachedProcess(cmd *exec.Cmd) (*processHandle, error) {
 func openPTY() (*os.File, *os.File, error) {
 	var master C.int
 	var slave C.int
+	// PTY dimensions MUST match the frontend TerminalScreenRenderer grid
+	// (rowCount × columnCount). The agent CLI lays out its full-screen TUI for
+	// this size using absolute cursor positioning; if the renderer assumes a
+	// different size, every position is off and the UI looks garbled/stuck.
 	winsize := C.struct_winsize{
-		ws_row: 40,
-		ws_col: 120,
+		ws_row: C.ushort(defaultPTYRows),
+		ws_col: C.ushort(defaultPTYCols),
 	}
 	if _, err := C.openpty(&master, &slave, nil, nil, &winsize); err != nil {
 		return nil, nil, fmt.Errorf("open pty: %w", err)

@@ -7,6 +7,7 @@ public struct HostedAgentSessionsView: View {
     public let onCreateNewSession: () -> Void
     public let onRefreshLocalAgents: () async -> Void
     @State private var isRemoveConfirmationVisible = false
+    @State private var isTerminalFocused = false
 
     public init(
         viewModel: HostedAgentSessionViewModel,
@@ -206,7 +207,7 @@ public struct HostedAgentSessionsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                         }
 
-                        if !viewModel.commandSuggestions.isEmpty {
+                        if session.mode != .headless, !viewModel.commandSuggestions.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Text("原生命令")
@@ -235,7 +236,13 @@ public struct HostedAgentSessionsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                             .disabled(!session.acceptsInput)
 
-                        if !viewModel.filteredCommandSuggestions.isEmpty {
+                        // Slash-command suggestions are TUI-only concepts (built-in
+                        // commands like /plugin, plus file-backed templates the TUI
+                        // expands). In headless mode the agent runs via `exec`, where
+                        // a leading "/..." is just literal prompt text and these
+                        // commands are unavailable — so only surface them in terminal
+                        // mode to avoid suggesting things that don't work.
+                        if session.mode != .headless, !viewModel.filteredCommandSuggestions.isEmpty {
                             commandCompletionList
                         }
 
@@ -297,15 +304,7 @@ public struct HostedAgentSessionsView: View {
                 if session.mode == .headless {
                     AgentConversationView(messages: viewModel.messages(for: session), isThinking: session.processing)
                 } else {
-                    ScrollView {
-                        Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundStyle(Theme.textPrimary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .padding(18)
-                    }
-                    .background(Theme.workspace)
+                    terminalSurface(for: session)
                 }
             } else {
                 EmptyStateView(
@@ -320,6 +319,70 @@ public struct HostedAgentSessionsView: View {
 
     private func transcriptText(for session: HostedAgentSession) -> String {
         viewModel.renderedTranscript(for: session)
+    }
+
+    // Terminal output plus a keyboard-capture overlay. Clicking the area grabs
+    // focus so physical keys (arrows, Esc, Tab, Ctrl, …) are encoded and sent to
+    // the PTY — needed to drive interactive menus like codex's /plugin picker.
+    @ViewBuilder
+    private func terminalSurface(for session: HostedAgentSession) -> some View {
+        ZStack(alignment: .topLeading) {
+            ScrollView {
+                Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))
+                    .font(.system(.body, design: .monospaced))
+                    .foregroundStyle(Theme.textPrimary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(18)
+            }
+            .background(Theme.workspace)
+
+            if session.acceptsInput {
+                TerminalKeyCaptureView(
+                    isFocused: isTerminalFocused,
+                    onKey: { bytes in Task { await viewModel.sendRawKey(bytes) } },
+                    onFocusChange: { isTerminalFocused = $0 }
+                )
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if session.acceptsInput { isTerminalFocused = true }
+        }
+        .overlay(alignment: .topTrailing) {
+            terminalFocusBadge
+                .padding(10)
+                .onTapGesture { isTerminalFocused.toggle() }
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(isTerminalFocused ? Theme.primary : Color.clear, lineWidth: 2)
+        }
+        .onChange(of: viewModel.selectedSessionID) { _, _ in
+            isTerminalFocused = false
+        }
+    }
+
+    private var terminalFocusBadge: some View {
+        Group {
+            if isTerminalFocused {
+                Label("键盘已接管 · 方向键/Enter/Esc 直接操作", systemImage: "keyboard.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.primary.opacity(0.12))
+                    .clipShape(Capsule())
+            } else {
+                Label("点击此处用键盘操作终端", systemImage: "keyboard")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Theme.raisedBackground)
+                    .clipShape(Capsule())
+            }
+        }
     }
 
     private func section<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {

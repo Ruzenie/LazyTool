@@ -200,6 +200,23 @@ public final class HostedAgentSessionViewModel {
         }
     }
 
+    /// Sends raw, already-encoded terminal bytes (from keyboard capture) straight
+    /// to the PTY without trimming or appending a carriage return — the encoder
+    /// produces the exact sequence the terminal expects (arrows, Esc, Ctrl, …).
+    @MainActor
+    public func sendRawKey(_ bytes: String) async {
+        guard let selectedSessionID, !bytes.isEmpty else { return }
+        do {
+            let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: bytes)
+            // Preserve the locally-rendered transcript; the echo arrives via the
+            // output stream, so we must not clobber it with the snapshot here.
+            upsert(session, preserveTranscript: true)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     @MainActor
     public func sendCommandSuggestion(_ suggestion: AgentCommandSuggestion) async {
         await sendQuickInput(suggestion.insertText)

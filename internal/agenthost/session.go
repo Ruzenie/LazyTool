@@ -22,6 +22,12 @@ const (
 	// outputFlushInterval coalesces high-frequency PTY output (TUI spinners,
 	// progress bars) into at most one event per interval.
 	outputFlushInterval = 40 * time.Millisecond
+
+	// defaultPTYRows/Cols define the terminal size the agent CLI renders into.
+	// These MUST stay in sync with the frontend TerminalScreenRenderer grid
+	// (rowCount=80, columnCount=160) or the TUI will render misaligned.
+	defaultPTYRows = 80
+	defaultPTYCols = 160
 )
 
 type SessionStatus string

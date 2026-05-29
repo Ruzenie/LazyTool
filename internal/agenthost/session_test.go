@@ -1,6 +1,7 @@
 package agenthost
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -136,8 +137,11 @@ func TestManagerStartsPTYWithUsableWindowSize(t *testing.T) {
 	})
 
 	snapshot, _ := manager.Get(session.ID)
-	if !strings.Contains(snapshot.Transcript, "40 120") {
-		t.Fatalf("expected PTY window size 40x120, got transcript %q", snapshot.Transcript)
+	// stty size prints "rows cols"; it must match the configured PTY size, which
+	// in turn must match the frontend renderer grid.
+	wantSize := fmt.Sprintf("%d %d", defaultPTYRows, defaultPTYCols)
+	if !strings.Contains(snapshot.Transcript, wantSize) {
+		t.Fatalf("expected PTY window size %q, got transcript %q", wantSize, snapshot.Transcript)
 	}
 }
 
