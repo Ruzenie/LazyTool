@@ -235,7 +235,7 @@ public struct HostedAgentSessionsView: View {
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                             .disabled(!session.acceptsInput)
 
-                        if session.mode != .headless, !viewModel.filteredCommandSuggestions.isEmpty {
+                        if !viewModel.filteredCommandSuggestions.isEmpty {
                             commandCompletionList
                         }
 

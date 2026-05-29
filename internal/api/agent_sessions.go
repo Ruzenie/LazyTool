@@ -205,8 +205,14 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 }
 
 // flattenAgentMessages renders a headless session's structured messages into a
-// plain-text transcript for the task history record.
+// plain-text transcript for the task history record. Per-message bodies and the
+// overall result are capped so a single large tool output (file dumps, shell
+// logs) cannot bloat the stored record to megabytes.
 func flattenAgentMessages(messages []agenthost.Message) string {
+	const (
+		maxFieldChars  = 4_000
+		maxOutputChars = 200_000
+	)
 	var b strings.Builder
 	for _, msg := range messages {
 		switch msg.Kind {
@@ -215,16 +221,33 @@ func flattenAgentMessages(messages []agenthost.Message) string {
 			if msg.Role == "user" {
 				prefix = "User"
 			}
-			fmt.Fprintf(&b, "%s: %s\n", prefix, msg.Text)
+			fmt.Fprintf(&b, "%s: %s\n", prefix, clampText(msg.Text, maxFieldChars))
 		case agenthost.MessageThinking:
-			fmt.Fprintf(&b, "[thinking] %s\n", msg.Text)
+			fmt.Fprintf(&b, "[thinking] %s\n", clampText(msg.Text, maxFieldChars))
 		case agenthost.MessageToolCall:
-			fmt.Fprintf(&b, "[tool] %s %s\n", msg.ToolName, msg.ToolInput)
+			fmt.Fprintf(&b, "[tool] %s %s\n", msg.ToolName, clampText(msg.ToolInput, maxFieldChars))
 		case agenthost.MessageToolResult:
-			fmt.Fprintf(&b, "[tool result] %s\n", msg.Text)
+			fmt.Fprintf(&b, "[tool result] %s\n", clampText(msg.Text, maxFieldChars))
 		case agenthost.MessageError:
-			fmt.Fprintf(&b, "[error] %s\n", msg.Text)
+			fmt.Fprintf(&b, "[error] %s\n", clampText(msg.Text, maxFieldChars))
+		}
+		if b.Len() > maxOutputChars {
+			b.WriteString("\n[... 输出过长，已截断 ...]")
+			break
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// clampText truncates s to at most max runes, appending an ellipsis marker when
+// it had to cut. Counting runes (not bytes) keeps multibyte text intact.
+func clampText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…[截断]"
 }

@@ -11,6 +11,37 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 )
 
+func TestFlattenAgentMessagesCapsLargeOutput(t *testing.T) {
+	// A single huge tool result must not bloat the flattened record.
+	huge := strings.Repeat("x", 500_000)
+	messages := []agenthost.Message{
+		{Kind: agenthost.MessageText, Role: "user", Text: "go"},
+		{Kind: agenthost.MessageToolResult, Text: huge},
+		{Kind: agenthost.MessageText, Role: "assistant", Text: "done"},
+	}
+	out := flattenAgentMessages(messages)
+	if len(out) > 210_000 {
+		t.Fatalf("flattened output not capped: %d chars", len(out))
+	}
+	if !strings.Contains(out, "截断") {
+		t.Fatalf("expected truncation marker in output")
+	}
+}
+
+func TestFlattenAgentMessagesSmallPassthrough(t *testing.T) {
+	messages := []agenthost.Message{
+		{Kind: agenthost.MessageText, Role: "user", Text: "hi"},
+		{Kind: agenthost.MessageText, Role: "assistant", Text: "hello"},
+	}
+	out := flattenAgentMessages(messages)
+	if !strings.Contains(out, "User: hi") || !strings.Contains(out, "Assistant: hello") {
+		t.Fatalf("unexpected flatten output: %q", out)
+	}
+	if strings.Contains(out, "截断") {
+		t.Fatalf("small output should not be truncated")
+	}
+}
+
 func TestStopAllAgentSessionsRouteStopsRunningSessions(t *testing.T) {
 	manager := agenthost.NewManager(agenthost.Options{
 		Resolver: func(agenthost.StartRequest) (agenthost.CommandSpec, error) {
