@@ -130,6 +130,25 @@ public struct HostedAgentSessionsView: View {
                         .pickerStyle(.segmented)
                     }
 
+                    HStack(spacing: 10) {
+                        Text("模式")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                        Picker("", selection: $viewModel.selectedMode) {
+                            Text("对话").tag(HostedAgentSession.SessionMode.headless)
+                            Text("终端").tag(HostedAgentSession.SessionMode.terminal)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                    Text(viewModel.selectedMode == .headless
+                         ? "结构化对话:消息气泡 + 工具卡片,适合日常任务。"
+                         : "原始终端:完整 TUI 输出,适合交互式调试。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+
                     DirectoryPickerField("项目目录，例如 /Users/me/code/project", path: $viewModel.draftWorkdir)
 
                     TextField("初始指令", text: $viewModel.draftPrompt, axis: .vertical)
@@ -164,6 +183,7 @@ public struct HostedAgentSessionsView: View {
                 if selectedLocalAgentProcess == nil, let session = viewModel.selectedSession {
                     section("当前会话", icon: "terminal") {
                         metadataRow("执行器", session.executor)
+                        metadataRow("模式", session.mode == .headless ? "对话" : "终端")
                         metadataRow("PID", "\(session.pid)")
                         metadataRow("状态", statusLabel(session.status))
                         metadataRow("目录", session.workdir.isEmpty ? "未指定" : session.workdir)
@@ -206,16 +226,16 @@ public struct HostedAgentSessionsView: View {
                             .disabled(!session.isRunning)
                         }
 
-                        TextField("发送给当前会话", text: $viewModel.inputText, axis: .vertical)
+                        TextField(session.mode == .headless ? "输入消息，回车发送给助手" : "发送给当前会话", text: $viewModel.inputText, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12))
                             .lineLimit(2...5)
                             .padding(10)
                             .background(Theme.raisedBackground)
                             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                            .disabled(!session.isRunning)
+                            .disabled(!session.acceptsInput)
 
-                        if !viewModel.filteredCommandSuggestions.isEmpty {
+                        if session.mode != .headless, !viewModel.filteredCommandSuggestions.isEmpty {
                             commandCompletionList
                         }
 
@@ -228,7 +248,7 @@ public struct HostedAgentSessionsView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(Theme.primary)
-                            .disabled(!session.isRunning || viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!session.acceptsInput || viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                             Button {
                                 Task { await viewModel.stopSelectedSession() }
@@ -274,15 +294,19 @@ public struct HostedAgentSessionsView: View {
                     onHostAgentProcess(process)
                 }
             } else if let session = viewModel.selectedSession {
-                ScrollView {
-                    Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(Theme.textPrimary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(18)
+                if session.mode == .headless {
+                    AgentConversationView(messages: viewModel.messages(for: session))
+                } else {
+                    ScrollView {
+                        Text(transcriptText(for: session).isEmpty ? "等待输出..." : transcriptText(for: session))
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(Theme.textPrimary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .padding(18)
+                    }
+                    .background(Theme.workspace)
                 }
-                .background(Theme.workspace)
             } else {
                 EmptyStateView(
                     icon: "terminal",
@@ -486,6 +510,16 @@ private extension HostedAgentSession {
 
     var isEnded: Bool {
         status == .completed || status == .failed || status == .cancelled
+    }
+
+    /// Whether the input composer should accept new text. Terminal sessions only
+    /// accept input while running; headless sessions can take a follow-up turn
+    /// even after the previous turn completed (the backend resumes them).
+    var acceptsInput: Bool {
+        if mode == .headless {
+            return status != .cancelled
+        }
+        return isRunning
     }
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,6 +17,7 @@ type StartAgentSessionRequest struct {
 	Executor string `json:"executor"`
 	Workdir  string `json:"workdir"`
 	Prompt   string `json:"prompt"`
+	Mode     string `json:"mode"`
 }
 
 type AgentSessionInputRequest struct {
@@ -49,6 +51,7 @@ func (s *Server) StartAgentSession(w http.ResponseWriter, r *http.Request) {
 		Executor: req.Executor,
 		Workdir:  req.Workdir,
 		Prompt:   req.Prompt,
+		Mode:     agenthost.SessionMode(req.Mode),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -179,9 +182,13 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 		duration = session.EndedAt.Sub(session.StartedAt)
 	}
 	taskID := fmt.Sprintf("agent-%s", session.ID)
+	output := session.Transcript
+	if output == "" && len(session.Messages) > 0 {
+		output = flattenAgentMessages(session.Messages)
+	}
 	result := executors.Result{
 		TaskID:   taskID,
-		Output:   session.Transcript,
+		Output:   output,
 		Status:   taskStatus,
 		Duration: duration,
 	}
@@ -195,4 +202,29 @@ func (s *Server) saveAgentSessionTask(session agenthost.SessionSnapshot) {
 		result.Status = "failed"
 	}
 	s.bus.Publish(core.Event{Type: "task.completed", Payload: result})
+}
+
+// flattenAgentMessages renders a headless session's structured messages into a
+// plain-text transcript for the task history record.
+func flattenAgentMessages(messages []agenthost.Message) string {
+	var b strings.Builder
+	for _, msg := range messages {
+		switch msg.Kind {
+		case agenthost.MessageText, agenthost.MessageResult:
+			prefix := "Assistant"
+			if msg.Role == "user" {
+				prefix = "User"
+			}
+			fmt.Fprintf(&b, "%s: %s\n", prefix, msg.Text)
+		case agenthost.MessageThinking:
+			fmt.Fprintf(&b, "[thinking] %s\n", msg.Text)
+		case agenthost.MessageToolCall:
+			fmt.Fprintf(&b, "[tool] %s %s\n", msg.ToolName, msg.ToolInput)
+		case agenthost.MessageToolResult:
+			fmt.Fprintf(&b, "[tool result] %s\n", msg.Text)
+		case agenthost.MessageError:
+			fmt.Fprintf(&b, "[error] %s\n", msg.Text)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

@@ -3,10 +3,12 @@ import Foundation
 public struct HostedAgentSession: Codable, Identifiable, Equatable {
     public let id: String
     public let executor: String
+    public let mode: SessionMode
     public let workdir: String
     public let status: SessionStatus
     public let pid: Int
     public let transcript: String
+    public let messages: [AgentMessage]
     public let error: String?
     public let waitingInput: Bool
     public let lastPrompt: String?
@@ -18,13 +20,53 @@ public struct HostedAgentSession: Codable, Identifiable, Equatable {
         case starting, running, completed, failed, cancelled
     }
 
+    public enum SessionMode: String, Codable, Equatable {
+        case terminal, headless
+
+        public init(from decoder: Decoder) throws {
+            // Backend may omit mode for legacy terminal sessions.
+            let raw = try? decoder.singleValueContainer().decode(String.self)
+            self = SessionMode(rawValue: raw ?? "") ?? .terminal
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, executor, workdir, status, pid, transcript, error
+        case id, executor, mode, workdir, status, pid, transcript, messages, error
         case waitingInput = "waiting_input"
         case lastPrompt = "last_prompt"
         case startedAt = "started_at"
         case lastActivity = "last_activity"
         case endedAt = "ended_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        executor = try c.decode(String.self, forKey: .executor)
+        mode = (try? c.decode(SessionMode.self, forKey: .mode)) ?? .terminal
+        workdir = try c.decode(String.self, forKey: .workdir)
+        status = try c.decode(SessionStatus.self, forKey: .status)
+        pid = (try? c.decode(Int.self, forKey: .pid)) ?? 0
+        transcript = (try? c.decode(String.self, forKey: .transcript)) ?? ""
+        messages = (try? c.decode([AgentMessage].self, forKey: .messages)) ?? []
+        error = try? c.decode(String.self, forKey: .error)
+        waitingInput = (try? c.decode(Bool.self, forKey: .waitingInput)) ?? false
+        lastPrompt = try? c.decode(String.self, forKey: .lastPrompt)
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
+        lastActivity = try c.decode(Date.self, forKey: .lastActivity)
+        endedAt = try? c.decode(Date.self, forKey: .endedAt)
+    }
+
+    public init(
+        id: String, executor: String, mode: SessionMode = .terminal, workdir: String,
+        status: SessionStatus, pid: Int, transcript: String, messages: [AgentMessage] = [],
+        error: String?, waitingInput: Bool, lastPrompt: String?,
+        startedAt: Date, lastActivity: Date, endedAt: Date?
+    ) {
+        self.id = id; self.executor = executor; self.mode = mode; self.workdir = workdir
+        self.status = status; self.pid = pid; self.transcript = transcript; self.messages = messages
+        self.error = error; self.waitingInput = waitingInput; self.lastPrompt = lastPrompt
+        self.startedAt = startedAt; self.lastActivity = lastActivity; self.endedAt = endedAt
     }
 }
 
@@ -33,20 +75,22 @@ public struct HostedAgentSessionEvent: Decodable, Equatable {
     public let sessionID: String
     public let chunk: String?
     public let input: String?
+    public let message: AgentMessage?
     public let session: HostedAgentSession
     public let timestamp: Date
 
-    public init(type: String, sessionID: String, chunk: String?, input: String?, session: HostedAgentSession, timestamp: Date) {
+    public init(type: String, sessionID: String, chunk: String?, input: String?, message: AgentMessage? = nil, session: HostedAgentSession, timestamp: Date) {
         self.type = type
         self.sessionID = sessionID
         self.chunk = chunk
         self.input = input
+        self.message = message
         self.session = session
         self.timestamp = timestamp
     }
 
     private enum CodingKeys: String, CodingKey {
-        case type, chunk, input, session, timestamp
+        case type, chunk, input, message, session, timestamp
         case sessionID = "session_id"
     }
 }
@@ -69,10 +113,33 @@ public extension HostedAgentSession {
         HostedAgentSession(
             id: id,
             executor: executor,
+            mode: mode,
             workdir: workdir,
             status: status,
             pid: pid,
             transcript: transcript,
+            messages: messages,
+            error: error,
+            waitingInput: waitingInput,
+            lastPrompt: lastPrompt,
+            startedAt: startedAt,
+            lastActivity: lastActivity,
+            endedAt: endedAt
+        )
+    }
+
+    /// Returns a copy carrying the given structured messages. Used to retain the
+    /// accumulated headless conversation when applying metadata-only events.
+    func withMessages(_ messages: [AgentMessage]) -> HostedAgentSession {
+        HostedAgentSession(
+            id: id,
+            executor: executor,
+            mode: mode,
+            workdir: workdir,
+            status: status,
+            pid: pid,
+            transcript: transcript,
+            messages: messages,
             error: error,
             waitingInput: waitingInput,
             lastPrompt: lastPrompt,

@@ -34,6 +34,18 @@ const (
 	StatusCancelled SessionStatus = "cancelled"
 )
 
+// SessionMode selects how a session communicates with the underlying CLI.
+type SessionMode string
+
+const (
+	// ModeTerminal runs the CLI in a PTY and streams raw terminal bytes (the
+	// original interactive behavior).
+	ModeTerminal SessionMode = "terminal"
+	// ModeHeadless runs the CLI in structured JSON mode, one process per turn,
+	// and emits normalized chat/tool messages.
+	ModeHeadless SessionMode = "headless"
+)
+
 const (
 	EventStarted      = "agent.started"
 	EventOutput       = "agent.output"
@@ -42,12 +54,17 @@ const (
 	EventCompleted    = "agent.completed"
 	EventFailed       = "agent.failed"
 	EventCancelled    = "agent.cancelled"
+	// EventMessage carries one normalized structured message (headless mode).
+	EventMessage = "agent.message"
 )
 
 type StartRequest struct {
 	Executor string
 	Workdir  string
 	Prompt   string
+	// Mode selects terminal (PTY) or headless (structured JSON). Empty defaults
+	// to terminal for backward compatibility.
+	Mode SessionMode
 }
 
 type CommandSpec struct {
@@ -62,6 +79,7 @@ type Event struct {
 	SessionID string          `json:"session_id"`
 	Chunk     string          `json:"chunk,omitempty"`
 	Input     string          `json:"input,omitempty"`
+	Message   *Message        `json:"message,omitempty"`
 	Session   SessionSnapshot `json:"session"`
 	Timestamp time.Time       `json:"timestamp"`
 }
@@ -69,10 +87,12 @@ type Event struct {
 type SessionSnapshot struct {
 	ID           string        `json:"id"`
 	Executor     string        `json:"executor"`
+	Mode         SessionMode   `json:"mode"`
 	Workdir      string        `json:"workdir"`
 	Status       SessionStatus `json:"status"`
 	PID          int           `json:"pid"`
 	Transcript   string        `json:"transcript"`
+	Messages     []Message     `json:"messages,omitempty"`
 	Error        string        `json:"error,omitempty"`
 	WaitingInput bool          `json:"waiting_input"`
 	LastPrompt   string        `json:"last_prompt,omitempty"`
@@ -84,13 +104,17 @@ type SessionSnapshot struct {
 type Options struct {
 	Resolver CommandResolver
 	OnEvent  func(Event)
+	// HeadlessCommandBuilder overrides how headless turns are launched. Used in
+	// tests to substitute a fake CLI. When nil, buildHeadlessCommand is used.
+	HeadlessCommandBuilder func(executor, prompt, resume string) (CommandSpec, string)
 }
 
 type Manager struct {
-	mu       sync.RWMutex
-	sessions map[string]*Session
-	resolver CommandResolver
-	onEvent  func(Event)
+	mu            sync.RWMutex
+	sessions      map[string]*Session
+	resolver      CommandResolver
+	onEvent       func(Event)
+	headlessBuild func(executor, prompt, resume string) (CommandSpec, string)
 }
 
 func NewManager(options Options) *Manager {
@@ -99,9 +123,10 @@ func NewManager(options Options) *Manager {
 		resolver = DefaultCommandResolver
 	}
 	return &Manager{
-		sessions: make(map[string]*Session),
-		resolver: resolver,
-		onEvent:  options.OnEvent,
+		sessions:      make(map[string]*Session),
+		resolver:      resolver,
+		onEvent:       options.OnEvent,
+		headlessBuild: options.HeadlessCommandBuilder,
 	}
 }
 
@@ -125,6 +150,9 @@ func DefaultCommandResolver(req StartRequest) (CommandSpec, error) {
 func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
 	if m == nil {
 		return SessionSnapshot{}, errors.New("agent session manager is not configured")
+	}
+	if req.Mode == ModeHeadless {
+		return m.startHeadless(req)
 	}
 	spec, err := m.resolver(req)
 	if err != nil {
@@ -222,6 +250,12 @@ func (m *Manager) Input(id, text string) error {
 	if !ok {
 		return fmt.Errorf("agent session %q not found", id)
 	}
+	session.mu.RLock()
+	mode := session.mode
+	session.mu.RUnlock()
+	if mode == ModeHeadless {
+		return m.headlessInput(session, text)
+	}
 	session.mu.Lock()
 	if session.status != StatusRunning {
 		session.mu.Unlock()
@@ -254,13 +288,23 @@ func (m *Manager) Stop(id string) error {
 	}
 	session.stopRequested = true
 	cancel := session.cancel
-	process := session.cmd.Process
+	var process *os.Process
+	if session.cmd != nil {
+		process = session.cmd.Process
+	}
+	headlessIdle := session.mode == ModeHeadless && !session.turnActive
 	session.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if process != nil {
 		_ = process.Kill()
+	}
+	// A headless session with no turn in flight has no process to wait on, so
+	// settle its status directly.
+	if headlessIdle {
+		session.setStatus(StatusCancelled, "")
+		m.emit(Event{Type: EventCancelled, SessionID: id, Session: session.Snapshot(), Timestamp: time.Now()})
 	}
 	return nil
 }
@@ -417,6 +461,7 @@ type Session struct {
 	mu            sync.RWMutex
 	id            string
 	executor      string
+	mode          SessionMode
 	workdir       string
 	status        SessionStatus
 	pid           int
@@ -429,6 +474,11 @@ type Session struct {
 	stopRequested bool
 	waitingInput  bool
 	lastPrompt    string
+
+	// Headless-mode state.
+	messages          []Message
+	providerSessionID string
+	turnActive        bool
 
 	cmd     *exec.Cmd
 	cancel  context.CancelFunc
@@ -455,6 +505,7 @@ func (s *Session) snapshotLocked(includeTranscript bool) SessionSnapshot {
 	snapshot := SessionSnapshot{
 		ID:           s.id,
 		Executor:     s.executor,
+		Mode:         s.mode,
 		Workdir:      s.workdir,
 		Status:       s.status,
 		PID:          s.pid,
@@ -467,6 +518,9 @@ func (s *Session) snapshotLocked(includeTranscript bool) SessionSnapshot {
 	}
 	if includeTranscript {
 		snapshot.Transcript = string(s.transcript)
+		if len(s.messages) > 0 {
+			snapshot.Messages = append([]Message(nil), s.messages...)
+		}
 	}
 	return snapshot
 }

@@ -5,6 +5,7 @@ public final class HostedAgentSessionViewModel {
     public var sessions: [HostedAgentSession] = []
     public var selectedSessionID: String?
     public var selectedExecutor = "codex"
+    public var selectedMode: HostedAgentSession.SessionMode = .headless
     public var draftWorkdir = ""
     public var draftPrompt = ""
     public var inputText = ""
@@ -19,6 +20,10 @@ public final class HostedAgentSessionViewModel {
     // re-parsed from scratch on each SwiftUI body evaluation.
     public private(set) var renderedTranscripts: [String: String] = [:]
     private var renderers: [String: TerminalScreenRenderer] = [:]
+
+    // Accumulated structured messages per headless session, built from
+    // agent.message deltas and reconciled against authoritative snapshots.
+    public private(set) var accumulatedMessages: [String: [AgentMessage]] = [:]
 
     private let apiClient: APIClient
 
@@ -62,6 +67,12 @@ public final class HostedAgentSessionViewModel {
         renderedTranscripts[id] = renderer(for: id).feed(chunk)
     }
 
+    /// Structured conversation messages for a headless session. Reads the
+    /// incrementally-accumulated cache, falling back to the snapshot's messages.
+    public func messages(for session: HostedAgentSession) -> [AgentMessage] {
+        accumulatedMessages[session.id] ?? session.messages
+    }
+
     public static func terminalSubmitText(_ text: String, allowEmpty: Bool = false) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || allowEmpty else { return "" }
@@ -72,9 +83,12 @@ public final class HostedAgentSessionViewModel {
     public func loadSessions() async {
         do {
             sessions = try await apiClient.fetchAgentSessions()
-            // REST snapshots are authoritative; rebuild renderer state from them.
+            // REST snapshots are authoritative; rebuild renderer and message state.
             for session in sessions {
                 resetRenderer(for: session.id, transcript: session.transcript)
+                if session.mode == .headless {
+                    accumulatedMessages[session.id] = session.messages
+                }
             }
             if !hasSelectedSession && !isCreatingNewSession {
                 selectedSessionID = sessions.first?.id
@@ -95,7 +109,8 @@ public final class HostedAgentSessionViewModel {
             let session = try await apiClient.startAgentSession(
                 executor: selectedExecutor,
                 workdir: draftWorkdir,
-                prompt: draftPrompt
+                prompt: draftPrompt,
+                mode: selectedMode.rawValue
             )
             upsert(session)
             selectedSessionID = session.id
@@ -143,7 +158,12 @@ public final class HostedAgentSessionViewModel {
     @MainActor
     public func sendInput() async {
         guard let selectedSessionID else { return }
-        let text = Self.terminalSubmitText(inputText)
+        let isHeadless = selectedSession?.mode == .headless
+        // Headless turns take plain prompt text; terminal sessions need a CR to
+        // submit to the TUI.
+        let text = isHeadless
+            ? inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+            : Self.terminalSubmitText(inputText)
         guard !text.isEmpty else { return }
         do {
             let session = try await apiClient.sendAgentSessionInput(id: selectedSessionID, text: text)
@@ -235,6 +255,7 @@ public final class HostedAgentSessionViewModel {
     private func discardRenderer(_ id: String) {
         renderers[id] = nil
         renderedTranscripts[id] = nil
+        accumulatedMessages[id] = nil
     }
 
     @MainActor
@@ -244,15 +265,28 @@ public final class HostedAgentSessionViewModel {
         case "agent.output":
             // Delta append: feed only the new chunk to the stateful renderer.
             if let chunk = event.chunk { feedDelta(chunk, for: id) }
+        case "agent.message":
+            // Headless delta: append the single structured message.
+            if let message = event.message {
+                var list = accumulatedMessages[id] ?? event.session.messages
+                list.append(message)
+                accumulatedMessages[id] = list
+            }
         case "agent.started", "agent.completed", "agent.failed", "agent.cancelled":
-            // These carry an authoritative full transcript snapshot; reset to it
-            // so any dropped deltas self-heal.
+            // These carry an authoritative full snapshot; reset to it so any
+            // dropped deltas self-heal (transcript for terminal, messages for
+            // headless).
             resetRenderer(for: id, transcript: event.session.transcript)
+            if event.session.mode == .headless, !event.session.messages.isEmpty {
+                accumulatedMessages[id] = event.session.messages
+            }
         default:
-            // agent.input / agent.waiting_input carry no transcript body.
+            // agent.input / agent.waiting_input carry no transcript or message body.
             break
         }
-        upsert(event.session, preserveTranscript: event.type == "agent.output" || event.type == "agent.input" || event.type == "agent.waiting_input")
+        let preserve = event.type == "agent.output" || event.type == "agent.input"
+            || event.type == "agent.waiting_input" || event.type == "agent.message"
+        upsert(event.session, preserveTranscript: preserve)
         if selectedSessionID == nil && !isCreatingNewSession {
             selectedSessionID = event.session.id
         }
@@ -285,6 +319,10 @@ public final class HostedAgentSessionViewModel {
             // Delta/metadata events omit the transcript body; keep the previously
             // accumulated raw transcript so text search still works.
             incoming = session.withTranscript(sessions[index].transcript)
+            // Likewise keep the accumulated structured messages for headless.
+            if let messages = accumulatedMessages[session.id], !messages.isEmpty {
+                incoming = incoming.withMessages(messages)
+            }
         }
         if let index = sessions.firstIndex(where: { $0.id == incoming.id }) {
             sessions[index] = incoming

@@ -483,11 +483,12 @@ public final class APIClient {
         return try await get("/api/agent-commands?executor=\(encodedExecutor)&workdir=\(encodedWorkdir)")
     }
 
-    public func startAgentSession(executor: String, workdir: String, prompt: String) async throws -> HostedAgentSession {
+    public func startAgentSession(executor: String, workdir: String, prompt: String, mode: String = "terminal") async throws -> HostedAgentSession {
         let body: [String: Any] = [
             "executor": executor,
             "workdir": workdir,
-            "prompt": prompt
+            "prompt": prompt,
+            "mode": mode
         ]
         return try await post("/api/agent-sessions", body: body)
     }
