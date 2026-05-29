@@ -118,6 +118,8 @@ func userAutomationDirectory() string {
 func (s *Server) forwardEvents(ctx context.Context) {
 	ch := s.bus.Subscribe("device.update")
 	taskCh := s.bus.Subscribe("task.completed")
+	defer s.bus.Unsubscribe("device.update", ch)
+	defer s.bus.Unsubscribe("task.completed", taskCh)
 	for {
 		select {
 		case <-ctx.Done():
