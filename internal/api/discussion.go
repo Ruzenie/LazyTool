@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -12,6 +15,10 @@ type StartDiscussionRequest struct {
 	Topic        string                   `json:"topic"`
 	Participants []discussion.Participant `json:"participants"`
 	MaxRounds    int                      `json:"max_rounds"`
+	PresetID     string                   `json:"preset_id"`
+	AgentIDs     []string                 `json:"agent_ids"`
+	Provider     string                   `json:"provider"`
+	Model        string                   `json:"model"`
 }
 
 type DiscussionResponse struct {
@@ -62,7 +69,12 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 		ConsensusThresh:  s.discussionCfg.ConsensusThresh,
 	}, llmClient)
 
-	for _, p := range req.Participants {
+	participants, err := s.resolveDiscussionParticipants(req, llmClient)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, p := range participants {
 		room.AddParticipant(p)
 	}
 
@@ -115,7 +127,12 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 		ConsensusThresh:  s.discussionCfg.ConsensusThresh,
 	}, llmClient)
 
-	for _, p := range req.Participants {
+	participants, err := s.resolveDiscussionParticipants(req, llmClient)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, p := range participants {
 		room.AddParticipant(p)
 	}
 
@@ -157,4 +174,77 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 		RoundsUsed:       result.RoundsUsed,
 		FinalPlan:        result.FinalPlan,
 	})
+}
+
+func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
+	if len(req.Participants) > 0 {
+		return req.Participants, nil
+	}
+
+	agentIDs := append([]string(nil), req.AgentIDs...)
+	if len(agentIDs) == 0 && strings.TrimSpace(req.PresetID) != "" {
+		preset, ok := discussion.FindDiscussionPreset(strings.TrimSpace(req.PresetID))
+		if !ok {
+			return nil, fmt.Errorf("unknown discussion preset: %s", req.PresetID)
+		}
+		agentIDs = append(agentIDs, preset.AgentIDs...)
+	}
+	if len(agentIDs) == 0 {
+		return nil, nil
+	}
+
+	defaults, err := discussionParticipantDefaults(req, llmClient)
+	if err != nil {
+		return nil, err
+	}
+	return discussion.ParticipantsFromAgents(agentIDs, defaults)
+}
+
+func discussionParticipantDefaults(req StartDiscussionRequest, llmClient discussion.LLMClient) (discussion.ParticipantDefaults, error) {
+	provider := strings.TrimSpace(req.Provider)
+	model := strings.TrimSpace(req.Model)
+	if provider == "" && model != "" {
+		return discussion.ParticipantDefaults{}, fmt.Errorf("provider is required when model is specified")
+	}
+	if llmClient == nil {
+		return discussion.ParticipantDefaults{}, fmt.Errorf("no LLM providers configured")
+	}
+	providers := llmClient.ListProviders()
+	sort.Slice(providers, func(i, j int) bool {
+		return providers[i].Name < providers[j].Name
+	})
+	if provider != "" {
+		for _, info := range providers {
+			if info.Name != provider {
+				continue
+			}
+			if !info.Available {
+				return discussion.ParticipantDefaults{}, fmt.Errorf("provider is not available: %s", provider)
+			}
+			if model == "" {
+				model = info.DefaultModel
+			}
+			if model == "" {
+				return discussion.ParticipantDefaults{}, fmt.Errorf("no default model configured for provider: %s", provider)
+			}
+			return discussion.ParticipantDefaults{Provider: provider, Model: model}, nil
+		}
+		return discussion.ParticipantDefaults{}, fmt.Errorf("provider is not available: %s", provider)
+	}
+	for _, info := range providers {
+		if !info.Available {
+			continue
+		}
+		provider = info.Name
+		if model == "" {
+			model = info.DefaultModel
+		}
+		if provider != "" && model != "" {
+			return discussion.ParticipantDefaults{Provider: provider, Model: model}, nil
+		}
+	}
+	if provider == "" || model == "" {
+		return discussion.ParticipantDefaults{}, fmt.Errorf("no available LLM provider/model configured")
+	}
+	return discussion.ParticipantDefaults{Provider: provider, Model: model}, nil
 }
