@@ -15,18 +15,36 @@ import (
 	"time"
 )
 
+const maxContentLength = 1 << 20
+
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	hasID   bool
 }
 
 type response struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *responseError  `json:"error,omitempty"`
+	JSONRPC string           `json:"jsonrpc"`
+	ID      *json.RawMessage `json:"id"`
+	Result  any              `json:"result,omitempty"`
+	Error   *responseError   `json:"error,omitempty"`
+}
+
+func (r *request) UnmarshalJSON(data []byte) error {
+	type requestAlias request
+	var alias requestAlias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = request(alias)
+	_, r.hasID = raw["id"]
+	return nil
 }
 
 type responseError struct {
@@ -79,6 +97,9 @@ func runStdio(input io.Reader, output io.Writer, server mcpServer) error {
 			}
 			continue
 		}
+		if !req.hasID {
+			continue
+		}
 		if err := writeMessage(output, server.handle(req)); err != nil {
 			return err
 		}
@@ -104,6 +125,9 @@ func readMessage(reader *bufio.Reader) ([]byte, error) {
 			parsed, err := strconv.Atoi(strings.TrimSpace(value))
 			if err != nil || parsed < 0 {
 				return nil, fmt.Errorf("invalid Content-Length: %s", strings.TrimSpace(value))
+			}
+			if parsed > maxContentLength {
+				return nil, fmt.Errorf("Content-Length %d exceeds maximum %d", parsed, maxContentLength)
 			}
 			contentLength = parsed
 		}
@@ -138,7 +162,7 @@ func (s mcpServer) handle(req request) response {
 	case "initialize":
 		return response{
 			JSONRPC: "2.0",
-			ID:      req.ID,
+			ID:      responseID(req.ID),
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities": map[string]any{
@@ -185,7 +209,7 @@ func (s mcpServer) handleToolsList(req request) response {
 		}
 		tools = append(tools, entry)
 	}
-	return response{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": tools}}
+	return response{JSONRPC: "2.0", ID: responseID(req.ID), Result: map[string]any{"tools": tools}}
 }
 
 func (s mcpServer) handleToolsCall(req request) response {
@@ -236,7 +260,7 @@ func (s mcpServer) handleToolsCall(req request) response {
 	}
 	return response{
 		JSONRPC: "2.0",
-		ID:      req.ID,
+		ID:      responseID(req.ID),
 		Result: map[string]any{
 			"content": []map[string]any{
 				{"type": "text", "text": text},
@@ -304,6 +328,7 @@ func (s mcpServer) doJSON(req *http.Request, out any) error {
 func parseErrorResponse(err error) response {
 	return response{
 		JSONRPC: "2.0",
+		ID:      nil,
 		Error: &responseError{
 			Code:    -32700,
 			Message: "parse error: " + err.Error(),
@@ -318,10 +343,17 @@ func backendErrorResponse(id json.RawMessage, err error) response {
 func errorResponse(id json.RawMessage, code int, message string) response {
 	return response{
 		JSONRPC: "2.0",
-		ID:      id,
+		ID:      responseID(id),
 		Error: &responseError{
 			Code:    code,
 			Message: message,
 		},
 	}
+}
+
+func responseID(id json.RawMessage) *json.RawMessage {
+	if id == nil {
+		return nil
+	}
+	return &id
 }

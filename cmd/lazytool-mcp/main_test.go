@@ -122,7 +122,7 @@ func TestHandleToolsListBackendUnavailable(t *testing.T) {
 
 func TestRunStdioUsesContentLengthFraming(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`)
-	input := bytes.NewBufferString(fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body))
+	input := bytes.NewBufferString(framed(body))
 	var output bytes.Buffer
 
 	server := mcpServer{backendURL: "http://127.0.0.1:1", client: http.DefaultClient}
@@ -137,6 +137,62 @@ func TestRunStdioUsesContentLengthFraming(t *testing.T) {
 	if !strings.Contains(got, `"protocolVersion"`) || !strings.Contains(got, `"serverInfo"`) {
 		t.Fatalf("initialize result missing from output: %q", got)
 	}
+}
+
+func TestRunStdioIgnoresInitializedNotification(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	input := bytes.NewBufferString(framed(body))
+	var output bytes.Buffer
+
+	server := mcpServer{backendURL: "http://127.0.0.1:1", client: http.DefaultClient}
+	if err := runStdio(input, &output, server); err != nil {
+		t.Fatal(err)
+	}
+
+	if output.Len() != 0 {
+		t.Fatalf("notification produced output: %q", output.String())
+	}
+}
+
+func TestRunStdioIgnoresUnknownNotification(t *testing.T) {
+	body := []byte(`{"jsonrpc":"2.0","method":"notifications/unknown"}`)
+	input := bytes.NewBufferString(framed(body))
+	var output bytes.Buffer
+
+	server := mcpServer{backendURL: "http://127.0.0.1:1", client: http.DefaultClient}
+	if err := runStdio(input, &output, server); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(output.String(), `"jsonrpc"`) {
+		t.Fatalf("unknown notification produced JSON-RPC response: %q", output.String())
+	}
+}
+
+func TestRunStdioRejectsOversizedContentLength(t *testing.T) {
+	input := bytes.NewBufferString("Content-Length: 1048577\r\n\r\n")
+	var output bytes.Buffer
+
+	server := mcpServer{backendURL: "http://127.0.0.1:1", client: http.DefaultClient}
+	err := runStdio(input, &output, server)
+	if err == nil {
+		t.Fatal("expected oversized frame error")
+	}
+
+	got := output.String()
+	if !strings.HasPrefix(got, "Content-Length: ") {
+		t.Fatalf("output is not Content-Length framed: %q", got)
+	}
+	if !strings.Contains(got, `"code":-32700`) || !strings.Contains(got, `"id":null`) {
+		t.Fatalf("parse error response missing code or null id: %q", got)
+	}
+	if !strings.Contains(got, "exceeds maximum") {
+		t.Fatalf("parse error did not report size limit: %q", got)
+	}
+}
+
+func framed(body []byte) string {
+	return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
 }
 
 func mustMarshalUnmarshal(t *testing.T, in any, out any) {
