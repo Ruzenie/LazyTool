@@ -8,6 +8,10 @@ public struct NewDiscussionView: View {
     @State private var topic = ""
     @State private var maxRounds = 3
     @State private var providers: [LLMProviderInfo] = []
+    @State private var systemAgents: [SystemAgent] = []
+    @State private var discussionPresets: [DiscussionPreset] = []
+    @State private var selectedPresetID: String?
+    @State private var usePreset = true
     @State private var providerModels: [String: [String]] = [:]
     @State private var roleDrafts = DiscussionRoleDraft.defaults
     @State private var isLoadingProviders = false
@@ -32,6 +36,7 @@ public struct NewDiscussionView: View {
                     discussionStatus(message, color: Theme.danger, icon: "exclamationmark.triangle.fill")
                 }
                 topicPanel
+                presetsPanel
                 rolesPanel
                 actionBar
             }
@@ -41,6 +46,7 @@ public struct NewDiscussionView: View {
         }
         .background(Theme.workspace)
         .task {
+            await loadCatalog()
             await loadProviders()
         }
     }
@@ -111,17 +117,23 @@ public struct NewDiscussionView: View {
                     Text("AI 角色")
                         .font(Theme.sectionTitleFont())
                         .foregroundStyle(Theme.textPrimary)
-                    Text("每个角色单独选择 provider、model 和 system prompt。")
+                    Text(usePreset ? "当前优先使用系统预设；需要手动控制时可切换到自定义角色。" : "每个角色单独选择 provider、model 和 system prompt。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                DiscussionGhostButton(title: "添加角色", icon: "plus") {
-                    addRole()
+                DiscussionGhostButton(title: usePreset ? "改为自定义" : "添加角色", icon: usePreset ? "slider.horizontal.3" : "plus") {
+                    if usePreset {
+                        usePreset = false
+                    } else {
+                        addRole()
+                    }
                 }
             }
 
-            if isLoadingProviders {
+            if usePreset, let preset = selectedPreset {
+                selectedPresetAgents(preset)
+            } else if isLoadingProviders {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
@@ -186,7 +198,11 @@ public struct NewDiscussionView: View {
     }
 
     private var canStart: Bool {
-        !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        let hasTopic = !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if usePreset {
+            return hasTopic && selectedPreset != nil
+        }
+        return hasTopic &&
             roleDrafts.count >= 2 &&
             roleDrafts.allSatisfy { draft in
                 !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -199,7 +215,17 @@ public struct NewDiscussionView: View {
     private func startDiscussion() {
         localError = nil
         guard canStart else {
-            localError = "需要填写讨论目标，并至少配置两个完整 AI 角色。"
+            localError = usePreset ? "需要填写讨论目标，并选择一个讨论预设。" : "需要填写讨论目标，并至少配置两个完整 AI 角色。"
+            return
+        }
+        if usePreset, let preset = selectedPreset {
+            Task {
+                await viewModel.createPresetDiscussion(
+                    topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
+                    preset: preset,
+                    maxRounds: maxRounds
+                )
+            }
             return
         }
         let participants = roleDrafts.map {
@@ -218,6 +244,101 @@ public struct NewDiscussionView: View {
                 maxRounds: maxRounds,
                 participants: participants
             )
+        }
+    }
+
+    private var selectedPreset: DiscussionPreset? {
+        discussionPresets.first { $0.id == selectedPresetID } ?? discussionPresets.first
+    }
+
+    private var presetsPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("讨论预设")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("从系统 Agent 库选择一组已调教角色。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                DiscussionPillButton(title: usePreset ? "使用预设" : "自定义角色", isSelected: usePreset) {
+                    usePreset.toggle()
+                }
+            }
+
+            if discussionPresets.isEmpty {
+                Text("未加载到讨论预设，将使用自定义角色。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], alignment: .leading, spacing: 10) {
+                    ForEach(discussionPresets) { preset in
+                        DiscussionPresetButton(
+                            preset: preset,
+                            agentNames: agentNames(for: preset),
+                            isSelected: selectedPreset?.id == preset.id
+                        ) {
+                            selectedPresetID = preset.id
+                            usePreset = true
+                            maxRounds = preset.recommendedRounds
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .feishuPanel()
+    }
+
+    private func selectedPresetAgents(_ preset: DiscussionPreset) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(preset.agentIDs, id: \.self) { agentID in
+                HStack(spacing: 10) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.primarySoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(agentName(for: agentID))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(agentRole(for: agentID))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(12)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+    }
+
+    @MainActor
+    private func loadCatalog() async {
+        do {
+            async let agents = apiClient.fetchSystemAgents()
+            async let presets = apiClient.fetchDiscussionPresets()
+            systemAgents = try await agents
+            discussionPresets = try await presets
+            if selectedPresetID == nil {
+                selectedPresetID = discussionPresets.first { $0.id == "technical_architecture" }?.id ?? discussionPresets.first?.id
+            }
+            if discussionPresets.isEmpty {
+                usePreset = false
+            }
+        } catch {
+            usePreset = false
         }
     }
 
@@ -253,6 +374,18 @@ public struct NewDiscussionView: View {
     private func modelChoices(for providerName: String) -> [String] {
         guard let provider = providers.first(where: { $0.name == providerName }) else { return [] }
         return providerModels[providerName] ?? provider.models
+    }
+
+    private func agentNames(for preset: DiscussionPreset) -> String {
+        preset.agentIDs.map(agentName(for:)).joined(separator: "、")
+    }
+
+    private func agentName(for id: String) -> String {
+        systemAgents.first { $0.id == id }?.name ?? SystemAgentCatalog.displayName(for: id)
+    }
+
+    private func agentRole(for id: String) -> String {
+        systemAgents.first { $0.id == id }?.role ?? "系统 Agent"
     }
 
     private func applyDefaultProviderIfNeeded() {
@@ -497,6 +630,49 @@ private struct DiscussionProviderButton: View {
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .stroke(isSelected ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionPresetButton: View {
+    let preset: DiscussionPreset
+    let agentNames: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
+                    Text(preset.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                Text(preset.purpose)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(agentNames)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 106, alignment: .topLeading)
+            .padding(12)
+            .background(isSelected ? Theme.primarySoft : Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
             }
         }
         .buttonStyle(.plain)
