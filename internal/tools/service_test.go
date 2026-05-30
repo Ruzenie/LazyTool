@@ -85,6 +85,27 @@ func TestServicePreviewStoresToolMetadata(t *testing.T) {
 	}
 }
 
+func TestDefaultBrowserOpenURLRejectsNonHTTPURL(t *testing.T) {
+	registry := NewRegistry()
+	if err := RegisterDefaults(registry, DefaultExecutors{}); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(registry, automation.NewStore(t.TempDir()), fakePermissionChecker{status: map[automation.Permission]bool{
+		automation.PermissionAutomation: true,
+		automation.PermissionNetwork:    true,
+	}})
+
+	_, toolErr := service.Preview(PreviewRequest{
+		ToolName: "browser.open_url",
+		Input:    map[string]any{"url": "file:///etc/passwd"},
+		Caller:   Caller{Type: "agent", ID: "codex"},
+	})
+
+	if toolErr == nil || toolErr.Code != ErrInvalidInput.Code {
+		t.Fatalf("expected invalid input for non-http URL, got %#v", toolErr)
+	}
+}
+
 func TestServiceExecuteRequiresConfirmationAndDoesNotCallExecutor(t *testing.T) {
 	exec := &recordingExecutor{}
 	service := newTestService(t, exec, RiskLow, true)

@@ -91,6 +91,25 @@ func TestBridgePreviewBuildsConfirmation(t *testing.T) {
 	}
 }
 
+func TestBridgePreviewRejectsNonHTTPBrowserURL(t *testing.T) {
+	store := NewStore(t.TempDir())
+	checker := fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}
+	bridge := NewBridge(store, checker, nil)
+
+	_, err := bridge.Preview(Intent{
+		Capability: "browser.open_url",
+		DeviceID:   "local-mac",
+		Parameters: map[string]string{"url": "file:///etc/passwd"},
+	})
+
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid input for non-http URL, got %v", err)
+	}
+}
+
 func TestBridgeShortcutRunRequiresConfirmationEvenWhenRememberRequested(t *testing.T) {
 	store := NewStore(t.TempDir())
 	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
@@ -158,12 +177,12 @@ func TestIntentFingerprint(t *testing.T) {
 		want   string
 	}{
 		{
-			name: "browser url parses and lowercases parsed string",
+			name: "browser url parses and preserves path/query case",
 			intent: Intent{
 				Capability: "browser.open_url",
 				Parameters: map[string]string{"url": " HTTPS://Example.COM/Mixed Path?Q=Value "},
 			},
-			want: "https://example.com/mixed%20path?q=value",
+			want: "https://example.com/Mixed%20Path?Q=Value",
 		},
 		{
 			name:   "macos open app lowercases trimmed target",

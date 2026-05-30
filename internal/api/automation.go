@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/automation"
+	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
 type automationPreviewRequest struct {
@@ -26,6 +28,14 @@ func (s *Server) CreateAutomationPreview(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	if preview, handled, toolErr := s.previewAutomationTool(req.Intent); handled {
+		if toolErr != nil {
+			writeToolError(w, *toolErr, nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]automation.Preview{"preview": preview})
+		return
+	}
 	preview, err := s.automationBridge.Preview(req.Intent)
 	if err != nil {
 		http.Error(w, err.Error(), statusForAutomationError(err))
@@ -40,7 +50,19 @@ func (s *Server) ExecuteAutomation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	receipt, err := s.automationBridge.Execute(context.Background(), automation.ExecuteRequest{
+	if resp, handled, toolErr := s.executeAutomationTool(r.Context(), req); handled {
+		if toolErr != nil {
+			payload := map[string]any{"error": toolErr.Error()}
+			if resp.Receipt.ID != "" {
+				payload["receipt"] = resp.Receipt
+			}
+			writeJSON(w, statusForToolError(*toolErr), payload)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]automation.Receipt{"receipt": resp.Receipt})
+		return
+	}
+	receipt, err := s.automationBridge.Execute(r.Context(), automation.ExecuteRequest{
 		PreviewID:          req.PreviewID,
 		Confirmed:          req.Confirmed,
 		RememberForLowRisk: req.RememberForLowRisk,
@@ -90,6 +112,8 @@ func statusForAutomationError(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, automation.ErrRemoteDeviceUnsupported):
 		return http.StatusBadRequest
+	case errors.Is(err, automation.ErrInvalidInput):
+		return http.StatusBadRequest
 	case errors.Is(err, automation.ErrPermissionRequired):
 		return http.StatusForbidden
 	case errors.Is(err, automation.ErrConfirmationRequired):
@@ -99,4 +123,48 @@ func statusForAutomationError(err error) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+func (s *Server) previewAutomationTool(intent automation.Intent) (automation.Preview, bool, *tools.ToolError) {
+	if s == nil || s.toolService == nil {
+		return automation.Preview{}, false, nil
+	}
+	if _, ok := s.toolService.Get(strings.TrimSpace(intent.Capability)); !ok {
+		return automation.Preview{}, false, nil
+	}
+	resp, toolErr := s.toolService.Preview(tools.PreviewRequest{
+		ToolName: strings.TrimSpace(intent.Capability),
+		Input:    automationIntentInput(intent),
+		DeviceID: intent.DeviceID,
+	})
+	if toolErr != nil {
+		return automation.Preview{}, true, toolErr
+	}
+	return resp.Preview, true, nil
+}
+
+func (s *Server) executeAutomationTool(ctx context.Context, req automationExecuteRequest) (tools.ExecuteResponse, bool, *tools.ToolError) {
+	if s == nil || s.toolService == nil {
+		return tools.ExecuteResponse{}, false, nil
+	}
+	resp, toolErr := s.toolService.Execute(ctx, tools.ExecuteRequest{
+		PreviewID:          req.PreviewID,
+		Confirmed:          req.Confirmed,
+		RememberForLowRisk: req.RememberForLowRisk,
+	})
+	if toolErr != nil && toolErr.Code == tools.ErrUnsupportedTool.Code {
+		return tools.ExecuteResponse{}, false, nil
+	}
+	return resp, true, toolErr
+}
+
+func automationIntentInput(intent automation.Intent) map[string]any {
+	input := map[string]any{}
+	if strings.TrimSpace(intent.Target) != "" {
+		input["target"] = strings.TrimSpace(intent.Target)
+	}
+	for key, value := range intent.Parameters {
+		input[key] = value
+	}
+	return input
 }

@@ -99,7 +99,7 @@ func browserOpenURLDefinition(executor Executor) ToolDefinition {
 		Description: "Open a URL, optionally in a target browser.",
 		Category:    CategoryBrowser,
 		InputSchema: Schema{Type: "object", Properties: map[string]SchemaProperty{
-			"url":    {Type: "string", Description: "HTTP or HTTPS URL"},
+			"url":    {Type: "string", Description: "HTTP or HTTPS URL", Format: "uri", Schemes: []string{"http", "https"}},
 			"target": {Type: "string", Description: "Optional browser app name"},
 		}, Required: []string{"url"}},
 		Risk:            RiskLow,
@@ -110,7 +110,9 @@ func browserOpenURLDefinition(executor Executor) ToolDefinition {
 			raw := stringInput(input, "url")
 			parsed, err := url.Parse(raw)
 			if err == nil && parsed.Scheme != "" && parsed.Host != "" {
-				return strings.ToLower(parsed.String())
+				parsed.Scheme = strings.ToLower(parsed.Scheme)
+				parsed.Host = strings.ToLower(parsed.Host)
+				return parsed.String()
 			}
 			return strings.ToLower(strings.TrimSpace(raw))
 		},

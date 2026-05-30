@@ -16,6 +16,7 @@ var (
 	ErrConfirmationRequired    = errors.New("confirmation_required")
 	ErrPreviewNotFound         = errors.New("preview_not_found")
 	ErrBridgeNotConfigured     = errors.New("bridge_not_configured")
+	ErrInvalidInput            = errors.New("invalid_input")
 )
 
 type PermissionChecker interface {
@@ -53,6 +54,9 @@ func (b *Bridge) Preview(intent Intent) (Preview, error) {
 	policy, ok := PolicyFor(intent.Capability)
 	if !ok {
 		return Preview{}, ErrUnsupportedCapability
+	}
+	if err := validateIntent(intent); err != nil {
+		return Preview{}, err
 	}
 	for _, permission := range policy.Permissions {
 		if !b.permissions.Granted(permission) {
@@ -239,7 +243,9 @@ func intentFingerprint(intent Intent) string {
 		raw := strings.TrimSpace(intent.Parameters["url"])
 		parsed, err := url.Parse(raw)
 		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
-			return strings.ToLower(parsed.String())
+			parsed.Scheme = strings.ToLower(parsed.Scheme)
+			parsed.Host = strings.ToLower(parsed.Host)
+			return parsed.String()
 		}
 		return strings.ToLower(raw)
 	case "dev.run_cli_task":
@@ -263,4 +269,20 @@ func intentInput(intent Intent) map[string]any {
 		return nil
 	}
 	return input
+}
+
+func validateIntent(intent Intent) error {
+	switch intent.Capability {
+	case "browser.open_url":
+		raw := strings.TrimSpace(intent.Parameters["url"])
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return fmt.Errorf("%w: url must be an absolute HTTP or HTTPS URL", ErrInvalidInput)
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if scheme != "http" && scheme != "https" {
+			return fmt.Errorf("%w: url scheme must be http or https", ErrInvalidInput)
+		}
+	}
+	return nil
 }

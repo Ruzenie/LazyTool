@@ -50,6 +50,33 @@ func TestSchemaValidateRejectsWrongType(t *testing.T) {
 	}
 }
 
+func TestSchemaValidateRejectsUnsupportedURLScheme(t *testing.T) {
+	schema := Schema{
+		Type: "object",
+		Properties: map[string]SchemaProperty{
+			"url": {Type: "string", Format: "uri", Schemes: []string{"http", "https"}},
+		},
+		Required: []string{"url"},
+	}
+	err := schema.Validate(map[string]any{"url": "file:///etc/passwd"})
+	if err == nil || err.Code != ErrInvalidInput.Code {
+		t.Fatalf("expected invalid input for unsupported URL scheme, got %#v", err)
+	}
+}
+
+func TestSchemaValidateAcceptsHTTPSURL(t *testing.T) {
+	schema := Schema{
+		Type: "object",
+		Properties: map[string]SchemaProperty{
+			"url": {Type: "string", Format: "uri", Schemes: []string{"http", "https"}},
+		},
+		Required: []string{"url"},
+	}
+	if err := schema.Validate(map[string]any{"url": "https://example.com/path"}); err != nil {
+		t.Fatalf("expected valid HTTPS URL, got %v", err)
+	}
+}
+
 func TestSchemaValidateRejectsNonFiniteFloat32Number(t *testing.T) {
 	schema := Schema{
 		Type: "object",
@@ -155,6 +182,23 @@ func TestDefaultDefinitionsExposeFiveTools(t *testing.T) {
 	}
 	if shortcut.Risk != RiskMedium || shortcut.AllowWhitelist {
 		t.Fatalf("shortcut.run should be medium risk and not whitelistable: %#v", shortcut)
+	}
+}
+
+func TestDefaultBrowserOpenURLFingerprintPreservesPathAndQueryCase(t *testing.T) {
+	registry := NewRegistry()
+	if err := RegisterDefaults(registry, DefaultExecutors{}); err != nil {
+		t.Fatal(err)
+	}
+	def, ok := registry.Get("browser.open_url")
+	if !ok {
+		t.Fatal("browser.open_url missing")
+	}
+
+	got := def.Fingerprint(map[string]any{"url": " HTTPS://Example.COM/Mixed Path?Q=Value "})
+
+	if got != "https://example.com/Mixed%20Path?Q=Value" {
+		t.Fatalf("fingerprint = %q", got)
 	}
 }
 

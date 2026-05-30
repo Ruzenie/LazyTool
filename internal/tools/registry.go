@@ -139,5 +139,6 @@ func cloneSchema(schema Schema) Schema {
 
 func cloneSchemaProperty(prop SchemaProperty) SchemaProperty {
 	prop.Enum = append([]string(nil), prop.Enum...)
+	prop.Schemes = append([]string(nil), prop.Schemes...)
 	return prop
 }

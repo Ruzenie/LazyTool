@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -64,14 +65,36 @@ func main() {
 	}
 	backend := flag.String("backend", defaultBackend, "LazyTool backend URL")
 	flag.Parse()
+	backendURL, err := normalizeBackendURL(*backend)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	server := mcpServer{
-		backendURL: strings.TrimRight(*backend, "/"),
+		backendURL: backendURL,
 		client:     &http.Client{Timeout: 30 * time.Second},
 	}
 	if err := runStdio(os.Stdin, os.Stdout, server); err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+func normalizeBackendURL(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("backend must be an absolute local HTTP URL")
+	}
+	if strings.ToLower(parsed.Scheme) != "http" {
+		return "", fmt.Errorf("backend must use http")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return strings.TrimRight(parsed.String(), "/"), nil
+	default:
+		return "", fmt.Errorf("backend host must be local loopback")
 	}
 }
 
@@ -248,6 +271,44 @@ func (s mcpServer) handleToolsCall(req request) response {
 	}
 	if err := s.postJSON("/api/tools/preview", body, &backendResp); err != nil {
 		return backendErrorResponse(req.ID, err)
+	}
+
+	if !backendResp.Preview.RequiresConfirmation {
+		var executeResp struct {
+			Receipt struct {
+				ID        string `json:"id"`
+				PreviewID string `json:"preview_id"`
+				Status    string `json:"status"`
+				Summary   string `json:"summary"`
+			} `json:"receipt"`
+		}
+		executeBody := map[string]any{
+			"preview_id": backendResp.Preview.ID,
+			"confirmed":  false,
+		}
+		if err := s.postJSON("/api/tools/execute", executeBody, &executeResp); err != nil {
+			return backendErrorResponse(req.ID, err)
+		}
+		text := executeResp.Receipt.Summary
+		if text == "" {
+			text = fmt.Sprintf("Executed %s", backendResp.Preview.ToolName)
+		}
+		return response{
+			JSONRPC: "2.0",
+			ID:      responseID(req.ID),
+			Result: map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": text},
+				},
+				"structuredContent": map[string]any{
+					"preview_id": backendResp.Preview.ID,
+					"receipt_id": executeResp.Receipt.ID,
+					"tool_name":  backendResp.Preview.ToolName,
+					"status":     executeResp.Receipt.Status,
+					"summary":    executeResp.Receipt.Summary,
+				},
+			},
+		}
 	}
 
 	status := "preview_ready"

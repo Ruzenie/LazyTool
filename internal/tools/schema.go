@@ -3,6 +3,8 @@ package tools
 import (
 	"fmt"
 	"math"
+	"net/url"
+	"strings"
 )
 
 type Schema struct {
@@ -16,6 +18,8 @@ type SchemaProperty struct {
 	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
+	Format      string   `json:"format,omitempty"`
+	Schemes     []string `json:"schemes,omitempty"`
 }
 
 func (s Schema) Validate(input map[string]any) *ToolError {
@@ -68,8 +72,35 @@ func (s Schema) Validate(input map[string]any) *ToolError {
 				return &err
 			}
 		}
+		if prop.Format == "uri" {
+			text, _ := value.(string)
+			if err := validateURI(text, prop.Schemes); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+func validateURI(raw string, allowedSchemes []string) *ToolError {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		toolErr := ErrInvalidInput
+		toolErr.Message = "url must be an absolute URI"
+		return &toolErr
+	}
+	if len(allowedSchemes) == 0 {
+		return nil
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	for _, allowed := range allowedSchemes {
+		if scheme == strings.ToLower(strings.TrimSpace(allowed)) {
+			return nil
+		}
+	}
+	toolErr := ErrInvalidInput
+	toolErr.Message = fmt.Sprintf("url scheme must be one of %v", allowedSchemes)
+	return &toolErr
 }
 
 func matchesType(value any, schemaType string) bool {
