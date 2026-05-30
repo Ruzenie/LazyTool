@@ -11,6 +11,7 @@ public struct NewDiscussionView: View {
     @State private var systemAgents: [SystemAgent] = []
     @State private var discussionPresets: [DiscussionPreset] = []
     @State private var selectedPresetID: String?
+    @State private var selectedSystemAgentIDs: Set<String> = []
     @State private var usePreset = true
     @State private var providerModels: [String: [String]] = [:]
     @State private var roleDrafts = DiscussionRoleDraft.defaults
@@ -117,7 +118,7 @@ public struct NewDiscussionView: View {
                     Text("AI 角色")
                         .font(Theme.sectionTitleFont())
                         .foregroundStyle(Theme.textPrimary)
-                    Text(usePreset ? "当前优先使用系统预设；需要手动控制时可切换到自定义角色。" : "每个角色单独选择 provider、model 和 system prompt。")
+                    Text(usePreset ? "从系统 Agent 库选择已调教角色；需要自定义 prompt 时可切换到自定义角色。" : "每个角色单独选择 provider、model 和 system prompt。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
                 }
@@ -200,7 +201,7 @@ public struct NewDiscussionView: View {
     private var canStart: Bool {
         let hasTopic = !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if usePreset {
-            return hasTopic && selectedPreset != nil
+            return hasTopic && selectedPreset != nil && selectedAgentIDs.count >= 2
         }
         return hasTopic &&
             roleDrafts.count >= 2 &&
@@ -215,7 +216,7 @@ public struct NewDiscussionView: View {
     private func startDiscussion() {
         localError = nil
         guard canStart else {
-            localError = usePreset ? "需要填写讨论目标，并选择一个讨论预设。" : "需要填写讨论目标，并至少配置两个完整 AI 角色。"
+            localError = usePreset ? "需要填写讨论目标，并至少选择两个系统 Agent。" : "需要填写讨论目标，并至少配置两个完整 AI 角色。"
             return
         }
         if usePreset, let preset = selectedPreset {
@@ -223,6 +224,7 @@ public struct NewDiscussionView: View {
                 await viewModel.createPresetDiscussion(
                     topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
                     preset: preset,
+                    selectedAgentIDs: selectedAgentIDs,
                     maxRounds: maxRounds
                 )
             }
@@ -287,6 +289,7 @@ public struct NewDiscussionView: View {
                             selectedPresetID = preset.id
                             usePreset = true
                             maxRounds = preset.recommendedRounds
+                            selectedSystemAgentIDs = Set(preset.agentIDs)
                         }
                     }
                 }
@@ -298,30 +301,62 @@ public struct NewDiscussionView: View {
 
     private func selectedPresetAgents(_ preset: DiscussionPreset) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(preset.agentIDs, id: \.self) { agentID in
-                HStack(spacing: 10) {
-                    Image(systemName: "person.crop.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.primary)
-                        .frame(width: 26, height: 26)
-                        .background(Theme.primarySoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(agentName(for: agentID))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                        Text(agentRole(for: agentID))
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
+            HStack(spacing: 8) {
+                StatusPill("已选 \(selectedAgentIDs.count)", color: selectedAgentIDs.count >= 2 ? Theme.primary : Theme.warning)
+                Text("默认采用“\(preset.name)”的角色组合，可按本次讨论增删。")
+                    .font(Theme.metadataFont())
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                Spacer()
+                DiscussionGhostButton(title: "恢复预设", icon: "arrow.counterclockwise") {
+                    selectedSystemAgentIDs = Set(preset.agentIDs)
                 }
-                .padding(12)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .disabled(selectedSystemAgentIDs == Set(preset.agentIDs))
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], alignment: .leading, spacing: 10) {
+                ForEach(systemAgentChoices(for: preset)) { agent in
+                    systemAgentToggle(agent)
+                }
             }
         }
+    }
+
+    private func systemAgentToggle(_ agent: SystemAgent) -> some View {
+        let isSelected = selectedSystemAgentIDs.contains(agent.id)
+        return Button {
+            toggleSystemAgent(agent.id)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
+                    .frame(width: 22, height: 22)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(agent.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        StatusPill(categoryLabel(agent.category), color: Theme.textTertiary)
+                    }
+                    Text(agent.role)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
+            .background(isSelected ? Theme.primarySoft.opacity(0.64) : Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.2) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     @MainActor
@@ -333,6 +368,9 @@ public struct NewDiscussionView: View {
             discussionPresets = try await presets
             if selectedPresetID == nil {
                 selectedPresetID = discussionPresets.first { $0.id == "technical_architecture" }?.id ?? discussionPresets.first?.id
+            }
+            if selectedSystemAgentIDs.isEmpty, let selectedPreset {
+                selectedSystemAgentIDs = Set(selectedPreset.agentIDs)
             }
             if discussionPresets.isEmpty {
                 usePreset = false
@@ -380,6 +418,35 @@ public struct NewDiscussionView: View {
         preset.agentIDs.map(agentName(for:)).joined(separator: "、")
     }
 
+    private var selectedAgentIDs: [String] {
+        SystemAgentSelection.orderedAgentIDs(
+            selectedIDs: selectedSystemAgentIDs,
+            presetIDs: selectedPreset?.agentIDs ?? [],
+            catalogIDs: systemAgents.map(\.id)
+        )
+    }
+
+    private func systemAgentChoices(for preset: DiscussionPreset) -> [SystemAgent] {
+        if !systemAgents.isEmpty {
+            return systemAgents
+        }
+        return preset.agentIDs.map { id in
+            SystemAgent(
+                id: id,
+                name: SystemAgentCatalog.displayName(for: id),
+                category: "core",
+                role: "系统 Agent",
+                capabilities: [],
+                defaultProvider: nil,
+                defaultModel: nil,
+                systemPrompt: "",
+                styleRules: [],
+                outputContract: "",
+                availableIn: ["discussion"]
+            )
+        }
+    }
+
     private func agentName(for id: String) -> String {
         systemAgents.first { $0.id == id }?.name ?? SystemAgentCatalog.displayName(for: id)
     }
@@ -393,6 +460,28 @@ public struct NewDiscussionView: View {
         for index in roleDrafts.indices where roleDrafts[index].provider.isEmpty {
             roleDrafts[index].provider = provider.name
             roleDrafts[index].model = provider.defaultModel
+        }
+    }
+
+    private func toggleSystemAgent(_ id: String) {
+        if selectedSystemAgentIDs.contains(id) {
+            guard selectedSystemAgentIDs.count > 2 else {
+                localError = "至少保留两个系统 Agent 参与讨论。"
+                return
+            }
+            selectedSystemAgentIDs.remove(id)
+        } else {
+            selectedSystemAgentIDs.insert(id)
+            localError = nil
+        }
+    }
+
+    private func categoryLabel(_ category: String) -> String {
+        switch category {
+        case "core": "核心"
+        case "specialist": "专项"
+        case "execution": "产物"
+        default: category
         }
     }
 

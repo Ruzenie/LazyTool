@@ -47,10 +47,16 @@ public final class DiscussionViewModel {
     }
 
     @MainActor
-    public func createPresetDiscussion(topic: String, preset: DiscussionPreset, maxRounds: Int) async {
+    public func createPresetDiscussion(
+        topic: String,
+        preset: DiscussionPreset,
+        selectedAgentIDs: [String]? = nil,
+        maxRounds: Int
+    ) async {
         guard !isStartingDiscussion else { return }
         let discussionID = UUID().uuidString
-        let participants = preset.agentIDs.map {
+        let agentIDs = normalizedAgentIDs(selectedAgentIDs) ?? preset.agentIDs
+        let participants = agentIDs.map {
             Discussion.Participant(
                 id: $0,
                 name: SystemAgentCatalog.displayName(for: $0),
@@ -82,6 +88,7 @@ public final class DiscussionViewModel {
             try await apiClient.streamDiscussion(
                 topic: topic,
                 presetID: preset.id,
+                agentIDs: agentIDs == preset.agentIDs ? [] : agentIDs,
                 maxRounds: maxRounds
             ) { [weak self] event in
                 await self?.handleStreamEvent(
@@ -98,6 +105,16 @@ public final class DiscussionViewModel {
             isCreatingDiscussion = false
         }
         streamingDiscussionIDs.remove(discussionID)
+    }
+
+    private func normalizedAgentIDs(_ agentIDs: [String]?) -> [String]? {
+        guard let agentIDs else { return nil }
+        var seen = Set<String>()
+        let normalized = agentIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .filter { seen.insert($0).inserted }
+        return normalized.isEmpty ? nil : normalized
     }
 
     private func preferredDiscussionPreset() async throws -> DiscussionPreset? {

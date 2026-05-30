@@ -99,6 +99,30 @@ struct SystemAgentCatalogTests {
     }
 
     @MainActor
+    @Test("APIClient streams discussion with explicit system agent ids")
+    func apiClientStreamsDiscussionWithExplicitSystemAgentIDs() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/stream"] = """
+        {"type":"started","message":"discussion started"}
+        {"type":"final","consensus_reached":true,"consensus_score":0.9,"rounds_used":1,"final_plan":"ok"}
+
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+
+        try await client.streamDiscussion(
+            topic: "系统 Agent 库",
+            presetID: "technical_architecture",
+            agentIDs: ["requirements_analyst", "test_engineer"],
+            maxRounds: 2
+        ) { _ in }
+
+        let body = try #require(recorder.requests["/api/discussions/stream"])
+        #expect(body["preset_id"] as? String == "technical_architecture")
+        #expect(body["agent_ids"] as? [String] == ["requirements_analyst", "test_engineer"])
+        #expect(body["participants"] == nil)
+    }
+
+    @MainActor
     @Test("DiscussionViewModel default discussion uses catalog preset")
     func discussionViewModelDefaultDiscussionUsesCatalogPreset() async throws {
         let recorder = MockURLProtocol.Recorder()
@@ -123,6 +147,96 @@ struct SystemAgentCatalogTests {
         #expect(viewModel.discussions.count == 1)
         #expect(viewModel.discussions[0].participants.map(\.name) == ["需求分析师", "架构工程师"])
         #expect(viewModel.discussions[0].summary == "ok")
+    }
+
+    @MainActor
+    @Test("DiscussionViewModel preset discussion can override selected system agents")
+    func discussionViewModelPresetDiscussionCanOverrideSelectedSystemAgents() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/stream"] = """
+        {"type":"started","message":"discussion started"}
+        {"type":"final","consensus_reached":true,"consensus_score":0.9,"rounds_used":1,"final_plan":"ok"}
+
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+        let viewModel = DiscussionViewModel(apiClient: client)
+        let preset = DiscussionPreset(
+            id: "technical_architecture",
+            name: "技术架构方案",
+            purpose: "评审架构",
+            stages: ["discussion"],
+            agentIDs: ["requirements_analyst", "architecture_engineer"],
+            recommendedRounds: 3,
+            artifactTypes: ["solution_draft"]
+        )
+
+        await viewModel.createPresetDiscussion(
+            topic: "系统 Agent 库",
+            preset: preset,
+            selectedAgentIDs: ["requirements_analyst", "test_engineer"],
+            maxRounds: 2
+        )
+
+        let body = try #require(recorder.requests["/api/discussions/stream"])
+        #expect(body["preset_id"] as? String == "technical_architecture")
+        #expect(body["agent_ids"] as? [String] == ["requirements_analyst", "test_engineer"])
+        #expect(viewModel.discussions[0].participants.map(\.name) == ["需求分析师", "测试工程师"])
+    }
+
+    @MainActor
+    @Test("DiscussionViewModel preset discussion omits override when agent selection matches preset")
+    func discussionViewModelPresetDiscussionOmitsOverrideWhenSelectionMatchesPreset() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/stream"] = """
+        {"type":"started","message":"discussion started"}
+        {"type":"final","consensus_reached":true,"consensus_score":0.9,"rounds_used":1,"final_plan":"ok"}
+
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+        let viewModel = DiscussionViewModel(apiClient: client)
+        let preset = DiscussionPreset(
+            id: "technical_architecture",
+            name: "技术架构方案",
+            purpose: "评审架构",
+            stages: ["discussion"],
+            agentIDs: ["requirements_analyst", "architecture_engineer"],
+            recommendedRounds: 3,
+            artifactTypes: ["solution_draft"]
+        )
+
+        await viewModel.createPresetDiscussion(
+            topic: "系统 Agent 库",
+            preset: preset,
+            selectedAgentIDs: ["requirements_analyst", "architecture_engineer"],
+            maxRounds: 2
+        )
+
+        let body = try #require(recorder.requests["/api/discussions/stream"])
+        #expect(body["preset_id"] as? String == "technical_architecture")
+        #expect(body["agent_ids"] == nil)
+    }
+
+    @Test("system agent selection keeps preset order before catalog extras")
+    func systemAgentSelectionKeepsPresetOrderBeforeCatalogExtras() {
+        let selected: Set<String> = [
+            "test_engineer",
+            "architecture_engineer",
+            "requirements_analyst",
+            "security_engineer"
+        ]
+
+        let ordered = SystemAgentSelection.orderedAgentIDs(
+            selectedIDs: selected,
+            presetIDs: ["requirements_analyst", "architecture_engineer"],
+            catalogIDs: ["security_engineer", "requirements_analyst", "test_engineer", "architecture_engineer"]
+        )
+
+        #expect(ordered == [
+            "requirements_analyst",
+            "architecture_engineer",
+            "security_engineer",
+            "test_engineer"
+        ])
     }
 
     @MainActor
