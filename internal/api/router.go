@@ -15,6 +15,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
 type Server struct {
@@ -28,6 +29,7 @@ type Server struct {
 	cfgPath          string
 	cfgMu            sync.RWMutex
 	automationBridge *automation.Bridge
+	toolService      *tools.Service
 	agentSessions    *agenthost.Manager
 	cancel           context.CancelFunc
 
@@ -58,18 +60,28 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	automationDir := userAutomationDirectory()
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
+	devTaskAdapter := automation.NewDevTaskAdapter(s)
+	permissionChecker := automation.NewMacPermissionChecker()
 	s.automationBridge = automation.NewBridge(
 		automationStore,
-		automation.NewMacPermissionChecker(),
+		permissionChecker,
 		map[string]automation.Adapter{
 			"macos.open_app":               commandAdapter,
 			"macos.read_frontmost_context": commandAdapter,
 			"browser.open_url":             commandAdapter,
 			"lark.open_search":             commandAdapter,
 			"shortcut.run":                 commandAdapter,
-			"dev.run_cli_task":             automation.NewDevTaskAdapter(s),
+			"dev.run_cli_task":             devTaskAdapter,
 		},
 	)
+	toolRegistry := tools.NewRegistry()
+	if err := tools.RegisterDefaults(toolRegistry, tools.DefaultExecutors{
+		Command: tools.AutomationAdapterExecutor{Adapter: commandAdapter},
+		DevTask: tools.AutomationAdapterExecutor{Adapter: devTaskAdapter},
+	}); err != nil {
+		panic(err)
+	}
+	s.toolService = tools.NewService(toolRegistry, automationStore, permissionChecker)
 	s.agentSessions = agenthost.NewManager(agenthost.Options{
 		OnEvent: s.forwardAgentSessionEvent,
 	})
@@ -103,6 +115,11 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/automation/execute", s.ExecuteAutomation)
 	r.Get("/api/automation/permissions", s.ListAutomationPermissions)
 	r.Get("/api/automation/audit", s.ListAutomationAudit)
+	r.Get("/api/tools", s.ListTools)
+	r.Get("/api/tools/audit", s.ListToolAudit)
+	r.Get("/api/tools/{name}", s.GetTool)
+	r.Post("/api/tools/preview", s.PreviewTool)
+	r.Post("/api/tools/execute", s.ExecuteTool)
 	r.Post("/api/process/{pid}/kill", s.KillProcess)
 	r.Get("/api/provider-protocols", s.ListProviderProtocols)
 	r.Get("/api/providers", s.ListProviders)
