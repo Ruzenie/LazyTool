@@ -205,7 +205,7 @@ public final class DiscussionViewModel {
         guard !trimmed.isEmpty else { return }
         let targetID = discussionID ?? selectedDiscussionID
         guard let targetID,
-              let index = discussions.firstIndex(where: { $0.id == targetID }) else { return }
+              discussions.contains(where: { $0.id == targetID }) else { return }
         guard !sendingMessageDiscussionIDs.contains(targetID) else { return }
         sendingMessageDiscussionIDs.insert(targetID)
         Task {
@@ -222,16 +222,21 @@ public final class DiscussionViewModel {
                 }
             } catch {
                 await MainActor.run {
-                    let round = max(self.discussions[index].currentRound, 1)
-                    self.discussions[index].messages.append(
-                        Discussion.DiscussionMessage(
-                            id: "\(targetID)-human-\(UUID().uuidString)",
-                            participantID: Discussion.humanParticipantID,
-                            content: trimmed,
-                            round: round,
-                            timestamp: Date()
+                    // Re-resolve the index here: discussions may have been mutated
+                    // (reload, delete, reorder) during the awaits above, so the
+                    // index captured before the Task would be stale.
+                    if let index = self.discussions.firstIndex(where: { $0.id == targetID }) {
+                        let round = max(self.discussions[index].currentRound, 1)
+                        self.discussions[index].messages.append(
+                            Discussion.DiscussionMessage(
+                                id: "\(targetID)-human-\(UUID().uuidString)",
+                                participantID: Discussion.humanParticipantID,
+                                content: trimmed,
+                                round: round,
+                                timestamp: Date()
+                            )
                         )
-                    )
+                    }
                     self.errorMessage = error.localizedDescription
                     self.sendingMessageDiscussionIDs.remove(targetID)
                 }
@@ -351,16 +356,15 @@ public final class DiscussionViewModel {
 
     @MainActor
     private func revealDiscussionMessage(discussionID: String, messageID: String, content: String) async {
-        var rendered = ""
-        for character in content {
-            rendered.append(character)
-            guard let discussionIndex = discussions.firstIndex(where: { $0.id == discussionID }),
-                  let messageIndex = discussions[discussionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
-                return
-            }
-            discussions[discussionIndex].messages[messageIndex].content = rendered
-            try? await Task.sleep(nanoseconds: 8_000_000)
+        // Render the full content in one assignment. The previous char-by-char
+        // typewriter (8ms/char) was awaited inside the NDJSON read loop, so a long
+        // message stalled reading of all subsequent stream lines (heartbeats and
+        // later messages backed up behind it) and ran two linear scans per char.
+        guard let discussionIndex = discussions.firstIndex(where: { $0.id == discussionID }),
+              let messageIndex = discussions[discussionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
+            return
         }
+        discussions[discussionIndex].messages[messageIndex].content = content
     }
 
     private func updateDiscussion(id: String, response: DiscussionRunResponse, participants: [Discussion.Participant], maxRounds: Int) {
@@ -412,6 +416,9 @@ public final class DiscussionViewModel {
     @MainActor
     private func streamSessionRun(_ action: DiscussionStageActionResponse, maxRounds: Int) async throws {
         streamingDiscussionIDs.insert(action.sessionID)
+        // Always clear the streaming flag, even if the stream throws midway,
+        // otherwise the discussion is stuck showing a spinner forever.
+        defer { streamingDiscussionIDs.remove(action.sessionID) }
         try await apiClient.streamDiscussionSession(
             sessionID: action.sessionID,
             runID: action.runID
@@ -421,7 +428,6 @@ public final class DiscussionViewModel {
         if let session = try? await apiClient.fetchDiscussionSession(id: action.sessionID) {
             applySession(session, insertAtTop: false)
         }
-        streamingDiscussionIDs.remove(action.sessionID)
     }
 
     @MainActor
@@ -556,7 +562,10 @@ public final class DiscussionViewModel {
             status: localStatus(stage: session.stage, status: session.status),
             participants: participants,
             currentRound: currentRound,
-            maxRounds: session.maxRounds ?? 1,
+            maxRounds: max(session.maxRounds ?? currentRound, currentRound, 1),
+            // The session/stage-action flow does not compute a consensus score
+            // (only the legacy Room.Run flow does), and DiscussionSessionResponse
+            // carries no such field, so there is no value to surface here yet.
             consensusScore: 0,
             messages: messages,
             summary: summary,

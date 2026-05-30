@@ -8,11 +8,38 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
+
+// discussionIDCounter disambiguates session IDs created within the same
+// timestamp resolution window. A timestamp alone can collide under rapid
+// creation, which would let two sessions share one store entry.
+var discussionIDCounter uint64
+
+const (
+	// maxDiscussionParticipants bounds how many agents one round can fan out to,
+	// since each participant triggers an LLM call (and Room.runRound spawns one
+	// goroutine per participant). This caps per-round cost and concurrency.
+	maxDiscussionParticipants = 16
+	// maxDiscussionBodyBytes bounds request bodies so a client cannot submit an
+	// arbitrarily large payload (e.g. a huge participant list or topic).
+	maxDiscussionBodyBytes = 1 << 20 // 1 MiB
+)
+
+// decodeDiscussionBody decodes a JSON request body with a size limit applied.
+func decodeDiscussionBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxDiscussionBodyBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func newDiscussionID() string {
+	n := atomic.AddUint64(&discussionIDCounter, 1)
+	return fmt.Sprintf("discussion-%s-%d", time.Now().UTC().Format("20060102150405.000000000"), n)
+}
 
 type StartDiscussionRequest struct {
 	Topic            string                   `json:"topic"`
@@ -97,7 +124,7 @@ type DiscussionStageActionResponse struct {
 
 func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req StartDiscussionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeDiscussionBody(w, r, &req); err != nil {
 		http.Error(w, "invalid request", 400)
 		return
 	}
@@ -142,7 +169,7 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(DiscussionResponse{
-		ID:               "discussion-" + time.Now().Format("20060102150405.000000000"),
+		ID:               newDiscussionID(),
 		ConsensusReached: result.ConsensusReached,
 		ConsensusScore:   result.ConsensusScore,
 		RoundsUsed:       result.RoundsUsed,
@@ -153,7 +180,7 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req StartDiscussionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeDiscussionBody(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -192,7 +219,7 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 		room.AddParticipant(p)
 	}
 
-	id := "discussion-" + time.Now().Format("20060102150405.000000000")
+	id := newDiscussionID()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -258,7 +285,7 @@ func (s *Server) CreateDiscussionSession(w http.ResponseWriter, r *http.Request,
 	}
 
 	now := time.Now().UTC()
-	id := "discussion-" + now.Format("20060102150405.000000000")
+	id := newDiscussionID()
 	maxRounds := req.MaxRounds
 	if maxRounds <= 0 {
 		maxRounds = s.discussionCfg.MaxRounds
@@ -312,7 +339,7 @@ func (s *Server) GetDiscussionSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 	var req DiscussionMessageRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeDiscussionBody(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -364,7 +391,7 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) PostDiscussionStageAction(w http.ResponseWriter, r *http.Request) {
 	var req DiscussionStageActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeDiscussionBody(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -428,7 +455,7 @@ func (s *Server) StreamDiscussionSession(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request) {
 	var req DiscussionArtifactRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeDiscussionBody(w, r, &req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -512,10 +539,8 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 	if !ok {
 		return DiscussionStageActionResponse{}, false, nil
 	}
-	if session.Status == discussion.StatusRunning && action != "pause" {
-		return DiscussionStageActionResponse{}, true, errString("discussion session is already running")
-	}
 	runID := "run-" + time.Now().UTC().Format("20060102150405.000000000")
+	prevRunID := session.ActiveRunID
 	session, err := s.discussionStore().Update(sessionID, func(session *discussion.DiscussionSession) error {
 		if action == "pause" {
 			session.Status = discussion.StatusWaitingUser
@@ -523,12 +548,22 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 			session.SuggestedNextAction = suggestedNextStageAction(session.Stage)
 			return nil
 		}
+		// Atomic check-and-set: the running guard must live inside the mutation
+		// closure (under the store lock) so two concurrent run requests cannot
+		// both observe Idle and both spawn a background run.
+		if session.Status == discussion.StatusRunning {
+			return errString("discussion session is already running")
+		}
 		session.Status = discussion.StatusRunning
 		session.ActiveRunID = runID
 		return nil
 	})
 	if err != nil {
 		return DiscussionStageActionResponse{}, true, err
+	}
+	// Pause must actually stop the in-flight run, not just flip status.
+	if action == "pause" {
+		s.cancelRun(prevRunID)
 	}
 
 	resp := DiscussionStageActionResponse{
@@ -556,17 +591,40 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 }
 
 func (s *Server) completeDiscussionStageAction(sessionID, runID, action, clientRequestID string) {
+	ctx, cleanup := s.registerRunContext(runID)
+	defer cleanup()
+
+	// This runs in a background goroutine outside chi's Recoverer middleware, so
+	// a panic here would crash the whole server. Recover, mark the session
+	// failed, and emit an error event instead.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[discussion] run=%s session=%s action=%s panic: %v", runID, sessionID, action, r)
+			failed, _ := s.discussionStore().Update(sessionID, func(session *discussion.DiscussionSession) error {
+				session.Status = discussion.StatusFailed
+				session.ActiveRunID = ""
+				return nil
+			})
+			s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+				Type:   "error",
+				Stage:  failed.Stage,
+				Status: failed.Status,
+				Text:   fmt.Sprintf("internal error: %v", r),
+			})
+		}
+	}()
+
 	log.Printf("[discussion] run=%s session=%s action=%s started", runID, sessionID, action)
 	var err error
 	switch action {
 	case "run_round":
-		err = s.runSessionRound(sessionID, runID)
+		err = s.runSessionRound(ctx, sessionID, runID)
 	case "generate_solution":
-		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactSolutionDraft, discussion.StageSolution)
+		err = s.createSessionArtifact(ctx, sessionID, runID, discussion.ArtifactSolutionDraft, discussion.StageSolution)
 	case "decompose_plan":
-		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactPlanDraft, discussion.StagePlan)
+		err = s.createSessionArtifact(ctx, sessionID, runID, discussion.ArtifactPlanDraft, discussion.StagePlan)
 	case "draft_dispatch":
-		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactDispatchDraft, discussion.StageDispatch)
+		err = s.createSessionArtifact(ctx, sessionID, runID, discussion.ArtifactDispatchDraft, discussion.StageDispatch)
 	}
 	if err != nil {
 		log.Printf("[discussion] run=%s session=%s action=%s failed: %v", runID, sessionID, action, err)
@@ -597,7 +655,7 @@ func (s *Server) completeDiscussionStageAction(sessionID, runID, action, clientR
 	log.Printf("[discussion] run=%s session=%s action=%s completed stage=%s status=%s", runID, sessionID, action, finalSession.Stage, finalSession.Status)
 }
 
-func (s *Server) runSessionRound(sessionID, runID string) error {
+func (s *Server) runSessionRound(ctx context.Context, sessionID, runID string) error {
 	session, ok := s.discussionStore().Get(sessionID)
 	if !ok {
 		return errString("discussion session not found")
@@ -609,6 +667,10 @@ func (s *Server) runSessionRound(sessionID, runID string) error {
 		return errString("no LLM providers configured")
 	}
 	round := currentSessionRound(session) + 1
+	// Enforce the round cap so a client cannot drive unbounded LLM token cost.
+	if maxRounds := sessionMaxRounds(session, s.discussionCfg.MaxRounds); round > maxRounds {
+		return errString(fmt.Sprintf("discussion already reached the maximum of %d rounds", maxRounds))
+	}
 	participants := participantsForSessionRound(session)
 	for _, participant := range participants {
 		system := fmt.Sprintf("You are %s (role: %s). %s Keep responses concise.", participant.Name, participant.Role, participant.System)
@@ -632,7 +694,7 @@ func (s *Server) runSessionRound(sessionID, runID string) error {
 		}
 		startMessageCopy := startMessage
 		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "message_start", Stage: discussion.StageDiscussion, Status: discussion.StatusRunning, Message: &startMessageCopy})
-		content, err := s.chatDiscussionParticipant(context.Background(), llmClient, participant, system, prompt, runID, sessionID, messageID)
+		content, err := s.chatDiscussionParticipant(ctx, llmClient, participant, system, prompt, runID, sessionID, messageID)
 		if err != nil {
 			log.Printf("[discussion] run=%s session=%s round=%d agent=%s error after=%s: %v", runID, sessionID, round, participant.ID, time.Since(startedAt).Round(time.Millisecond), err)
 			content = fmt.Sprintf("[error: %v]", err)
@@ -711,7 +773,7 @@ func (s *Server) chatDiscussionParticipant(ctx context.Context, llmClient discus
 	return llmClient.Chat(ctx, participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
 }
 
-func (s *Server) createSessionArtifact(sessionID, runID string, artifactType discussion.ArtifactType, stage discussion.DiscussionStage) error {
+func (s *Server) createSessionArtifact(ctx context.Context, sessionID, runID string, artifactType discussion.ArtifactType, stage discussion.DiscussionStage) error {
 	session, ok := s.discussionStore().Get(sessionID)
 	if !ok {
 		return errString("discussion session not found")
@@ -747,7 +809,7 @@ func (s *Server) createSessionArtifact(sessionID, runID string, artifactType dis
 	})
 	startedAt := time.Now()
 	log.Printf("[discussion] run=%s session=%s artifact=%s agent=%s provider=%s model=%s start", runID, sessionID, artifactType, participant.ID, participant.Provider, participant.Model)
-	content, err := llmClient.Chat(context.Background(), participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
+	content, err := llmClient.Chat(ctx, participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
 	if err != nil {
 		log.Printf("[discussion] run=%s session=%s artifact=%s agent=%s error after=%s: %v", runID, sessionID, artifactType, participant.ID, time.Since(startedAt).Round(time.Millisecond), err)
 		return err
@@ -779,6 +841,9 @@ func (s *Server) createSessionArtifact(sessionID, runID string, artifactType dis
 }
 
 func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
+	if len(req.Participants) > maxDiscussionParticipants {
+		return nil, fmt.Errorf("too many participants: %d (max %d)", len(req.Participants), maxDiscussionParticipants)
+	}
 	if len(req.Participants) > 0 {
 		participants := append([]discussion.Participant(nil), req.Participants...)
 		defaults := discussion.ParticipantDefaults{}
@@ -810,6 +875,9 @@ func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmCl
 	}
 	if len(agentIDs) == 0 {
 		return nil, nil
+	}
+	if len(agentIDs) > maxDiscussionParticipants {
+		return nil, fmt.Errorf("too many participants: %d (max %d)", len(agentIDs), maxDiscussionParticipants)
 	}
 
 	defaults, err := discussionParticipantDefaults(req, llmClient)
@@ -921,6 +989,44 @@ func (s *Server) discussionStore() *discussion.SessionStore {
 	return s.discussionSessions
 }
 
+// discussionRunTimeout bounds a single background run so a hung provider cannot
+// pin a session in StatusRunning forever.
+const discussionRunTimeout = 10 * time.Minute
+
+// registerRunContext creates a cancelable, time-bounded context for a run and
+// records its cancel func so pause can stop it. The returned cleanup removes the
+// registry entry and releases the context.
+func (s *Server) registerRunContext(runID string) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.Background(), discussionRunTimeout)
+	s.runCancelMu.Lock()
+	if s.runCancels == nil {
+		s.runCancels = map[string]context.CancelFunc{}
+	}
+	s.runCancels[runID] = cancel
+	s.runCancelMu.Unlock()
+	cleanup := func() {
+		s.runCancelMu.Lock()
+		delete(s.runCancels, runID)
+		s.runCancelMu.Unlock()
+		cancel()
+	}
+	return ctx, cleanup
+}
+
+// cancelRun stops an in-flight run if one is registered for runID.
+func (s *Server) cancelRun(runID string) {
+	if strings.TrimSpace(runID) == "" {
+		return
+	}
+	s.runCancelMu.Lock()
+	cancel := s.runCancels[runID]
+	delete(s.runCancels, runID)
+	s.runCancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (s *Server) maxDiscussionTokens() int {
 	if s.discussionCfg.MaxTokensPerTurn > 0 {
 		return s.discussionCfg.MaxTokensPerTurn
@@ -948,7 +1054,16 @@ func isSupportedDiscussionStageAction(action string) bool {
 func (s *Server) appendDiscussionRunEvent(sessionID, runID string, event discussion.DiscussionRunEvent) {
 	event.ID = sessionID
 	event.RunID = runID
-	s.discussionStore().AppendRunEvent(sessionID, runID, event)
+	// High-frequency, ephemeral events (per-token deltas and "thinking"
+	// heartbeats) are kept in memory for live stream consumers but not persisted
+	// to disk, since persisting each would rewrite the entire store per token.
+	// The durable message_start/message/final events still capture the result.
+	switch event.Type {
+	case "message_delta", "heartbeat":
+		s.discussionStore().AppendRunEventTransient(sessionID, runID, event)
+	default:
+		s.discussionStore().AppendRunEvent(sessionID, runID, event)
+	}
 }
 
 func currentSessionRound(session discussion.DiscussionSession) int {
@@ -959,6 +1074,18 @@ func currentSessionRound(session discussion.DiscussionSession) int {
 		}
 	}
 	return round
+}
+
+// sessionMaxRounds resolves the effective round cap for a session, falling back
+// to the configured default and finally a hard floor.
+func sessionMaxRounds(session discussion.DiscussionSession, configDefault int) int {
+	if session.MaxRounds > 0 {
+		return session.MaxRounds
+	}
+	if configDefault > 0 {
+		return configDefault
+	}
+	return 3
 }
 
 type discussionInputClassification struct {

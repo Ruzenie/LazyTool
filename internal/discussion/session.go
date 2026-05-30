@@ -154,6 +154,15 @@ func NewPersistentSessionStore(path string) (*SessionStore, error) {
 	for _, session := range snapshot.Sessions {
 		cloned := cloneSession(session)
 		repairSessionMessageIDs(&cloned)
+		// A session persisted as "running" had an in-flight background run whose
+		// goroutine did not survive the restart. Leaving it running would wedge
+		// the session forever (every stage action except pause is rejected while
+		// running). Reset it to waiting so the user can resume; the previously
+		// persisted SuggestedNextAction still points at the right next step.
+		if cloned.Status == StatusRunning {
+			cloned.Status = StatusWaitingUser
+			cloned.ActiveRunID = ""
+		}
 		store.sessions[cloned.ID] = &cloned
 	}
 	store.runs = map[string][]DiscussionRunEvent{}
@@ -235,11 +244,25 @@ func (s *SessionStore) SaveRun(sessionID, runID string, events []DiscussionRunEv
 }
 
 func (s *SessionStore) AppendRunEvent(sessionID, runID string, event DiscussionRunEvent) {
+	s.appendRunEvent(sessionID, runID, event, true)
+}
+
+// AppendRunEventTransient appends a run event that is kept in memory (so live
+// stream consumers still see it) but is NOT persisted to disk. This is used for
+// high-frequency events such as per-token message_delta, which otherwise force
+// a full-store rewrite per token and cause O(n²) write amplification.
+func (s *SessionStore) AppendRunEventTransient(sessionID, runID string, event DiscussionRunEvent) {
+	s.appendRunEvent(sessionID, runID, event, false)
+}
+
+func (s *SessionStore) appendRunEvent(sessionID, runID string, event DiscussionRunEvent, persist bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := runKey(sessionID, runID)
 	s.runs[key] = append(s.runs[key], cloneRunEvents([]DiscussionRunEvent{event})[0])
-	_ = s.saveLocked()
+	if persist {
+		_ = s.saveLocked()
+	}
 }
 
 func (s *SessionStore) GetRun(sessionID, runID string) []DiscussionRunEvent {

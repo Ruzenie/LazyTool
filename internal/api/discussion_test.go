@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -57,6 +58,15 @@ func (m *discussionMockLLM) ChatStream(ctx context.Context, provider, model, sys
 		m.streams = m.streams[1:]
 	}
 	m.mu.Unlock()
+	// Honor the block channel so tests can hold a round open mid-flight, matching
+	// Chat's behavior (the round path prefers ChatStream when available).
+	if m.block != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-m.block:
+		}
+	}
 	if len(chunks) == 0 {
 		m.mu.Lock()
 		response := m.nextResponseLocked(system, prompt)
@@ -1143,4 +1153,136 @@ func waitForDiscussionRunFinal(t *testing.T, router http.Handler, id, runID stri
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for discussion run %s", runID)
+}
+
+func TestDiscussionStageActionEnforcesMaxRounds(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"轮次上限",
+		"participants":[{"id":"architecture_engineer","name":"架构工程师","role":"设计","system":"system"}],
+		"max_rounds":1,
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	// First round consumes the single allowed round.
+	postStageAction(t, router, session.ID, "run_round", "round-1")
+
+	// Second round must be rejected: the background run fails and the session
+	// ends in failed status with an error event (not another agent message).
+	resp := postStageActionExpectingFailure(t, router, session.ID, "run_round", "round-2")
+	if resp.Status != string(discussion.StatusRunning) {
+		t.Fatalf("expected running response before failure, got %s", resp.Status)
+	}
+	got := getTestDiscussionSession(t, router, session.ID)
+	if got.Status != discussion.StatusFailed {
+		t.Fatalf("expected failed session after exceeding max rounds, got %s", got.Status)
+	}
+	if currentSessionRound(got) > 1 {
+		t.Fatalf("expected no round beyond max, got round %d", currentSessionRound(got))
+	}
+}
+
+// postStageActionExpectingFailure posts a stage action and waits until the
+// background run ends in an error event, returning the initial action response.
+func postStageActionExpectingFailure(t *testing.T, router http.Handler, id, action, clientRequestID string) DiscussionStageActionResponse {
+	t.Helper()
+	body := `{"action":"` + action + `","client_request_id":"` + clientRequestID + `"}`
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discussions/"+id+"/stage-actions", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stage action %s status %d body %s", action, rec.Code, rec.Body.String())
+	}
+	var resp DiscussionStageActionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got := getTestDiscussionSession(t, router, id)
+		if got.Status == discussion.StatusFailed {
+			return resp
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for run %s to fail", resp.RunID)
+	return resp
+}
+
+func TestPersistentStoreResetsRunningSessionOnLoad(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/sessions.json"
+	store, err := discussion.NewPersistentSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Save(discussion.DiscussionSession{ID: "s1", Status: discussion.StatusRunning, ActiveRunID: "run-x"})
+
+	reloaded, err := discussion.NewPersistentSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reloaded.Get("s1")
+	if !ok {
+		t.Fatal("session not reloaded")
+	}
+	if got.Status != discussion.StatusWaitingUser || got.ActiveRunID != "" {
+		t.Fatalf("expected running session reset on load, got status=%s activeRun=%q", got.Status, got.ActiveRunID)
+	}
+}
+
+func TestDiscussionStageActionAtomicConcurrentRun(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+		block:     block,
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 5, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"并发竞争",
+		"participants":[{"id":"architecture_engineer","name":"架构工程师","role":"设计","system":"system"}],
+		"max_rounds":5,
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	// Fire two run_round requests concurrently against a fresh idle session.
+	// Exactly one must win; the other must be rejected with 409. Without the
+	// atomic check-and-set both could observe Idle and spawn duplicate runs.
+	const n = 2
+	codes := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"action":"run_round","client_request_id":"race-%d"}`, i)
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/stage-actions", strings.NewReader(body)))
+			codes <- rec.Code
+		}(i)
+	}
+	wg.Wait()
+	close(codes)
+
+	ok, conflict := 0, 0
+	for code := range codes {
+		switch code {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+			conflict++
+		default:
+			t.Fatalf("unexpected status %d", code)
+		}
+	}
+	if ok != 1 || conflict != 1 {
+		t.Fatalf("expected exactly 1 ok and 1 conflict, got ok=%d conflict=%d", ok, conflict)
+	}
 }

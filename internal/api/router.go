@@ -34,6 +34,11 @@ type Server struct {
 	agentSessions      *agenthost.Manager
 	cancel             context.CancelFunc
 
+	// runCancels maps an active discussion runID to its cancel func so pause can
+	// actually stop the in-flight background run (and its LLM calls).
+	runCancelMu sync.Mutex
+	runCancels  map[string]context.CancelFunc
+
 	deviceCacheMu   sync.Mutex
 	deviceCacheTime time.Time
 	deviceCacheVal  string
@@ -65,6 +70,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		llmClient:          llm,
 		cancel:             cancel,
 		discussionSessions: discussionStore,
+		runCancels:         map[string]context.CancelFunc{},
 	}
 	automationDir := userAutomationDirectory()
 	automationStore := automation.NewStore(automationDir)
