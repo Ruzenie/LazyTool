@@ -8,6 +8,7 @@ public final class DiscussionViewModel {
     public var isStartingDiscussion = false
     public var errorMessage: String?
     public var streamingDiscussionIDs: Set<String> = []
+    public var artifactGenerationIDs: Set<String> = []
     private let apiClient: APIClient
 
     public init(apiClient: APIClient) {
@@ -191,6 +192,37 @@ public final class DiscussionViewModel {
         streamingDiscussionIDs.contains(discussionID)
     }
 
+    public func isGeneratingArtifact(_ discussionID: String, type: DiscussionArtifactType) -> Bool {
+        artifactGenerationIDs.contains(artifactGenerationKey(discussionID, type: type))
+    }
+
+    @MainActor
+    public func generateArtifact(_ type: DiscussionArtifactType, for discussionID: String) async {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        let discussion = discussions[index]
+        let key = artifactGenerationKey(discussionID, type: type)
+        guard !artifactGenerationIDs.contains(key) else { return }
+
+        artifactGenerationIDs.insert(key)
+        errorMessage = nil
+        defer { artifactGenerationIDs.remove(key) }
+
+        do {
+            let response = try await apiClient.createDiscussionArtifact(
+                topic: discussion.topic,
+                artifactType: type,
+                summary: discussion.summary,
+                solutionDraft: discussion.solutionDraft,
+                planDraft: discussion.planDraft,
+                messages: discussion.messages,
+                participants: discussion.participants
+            )
+            applyArtifact(response, to: discussionID)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     @MainActor
     public func markExecuted(_ discussionID: String) {
         guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
@@ -208,6 +240,7 @@ public final class DiscussionViewModel {
         guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
         discussions.remove(at: index)
         streamingDiscussionIDs.remove(discussionID)
+        artifactGenerationIDs = artifactGenerationIDs.filter { !$0.hasPrefix("\(discussionID):") }
         if selectedDiscussionID == discussionID {
             selectedDiscussionID = nil
         }
@@ -307,6 +340,22 @@ public final class DiscussionViewModel {
                 timestamp: Date()
             )
         ]
+    }
+
+    private func applyArtifact(_ response: DiscussionArtifactResponse, to discussionID: String) {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        switch response.artifactType {
+        case .solution:
+            discussions[index].solutionDraft = response.content
+        case .plan:
+            discussions[index].planDraft = response.content
+        case .dispatch:
+            discussions[index].dispatchDraft = response.content
+        }
+    }
+
+    private func artifactGenerationKey(_ discussionID: String, type: DiscussionArtifactType) -> String {
+        "\(discussionID):\(type.rawValue)"
     }
 
     private static func defaultParticipants(provider: String, model: String) -> [Discussion.Participant] {

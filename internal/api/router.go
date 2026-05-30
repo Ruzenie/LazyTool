@@ -133,6 +133,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/discussion-presets", s.ListDiscussionPresets)
 	r.Post("/api/discussions", s.StartDiscussion)
 	r.Post("/api/discussions/stream", s.StreamDiscussion)
+	r.Post("/api/discussions/artifacts", s.CreateDiscussionArtifact)
 
 	return r
 }

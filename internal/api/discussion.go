@@ -43,6 +43,24 @@ type DiscussionStreamEvent struct {
 	Message          string  `json:"message,omitempty"`
 }
 
+type DiscussionArtifactRequest struct {
+	Topic         string                    `json:"topic"`
+	ArtifactType  string                    `json:"artifact_type"`
+	Summary       string                    `json:"summary"`
+	SolutionDraft string                    `json:"solution_draft"`
+	PlanDraft     string                    `json:"plan_draft"`
+	Messages      []discussion.RoundMessage `json:"messages"`
+	Provider      string                    `json:"provider"`
+	Model         string                    `json:"model"`
+}
+
+type DiscussionArtifactResponse struct {
+	ArtifactType string `json:"artifact_type"`
+	Content      string `json:"content"`
+	AgentID      string `json:"agent_id"`
+	AgentName    string `json:"agent_name"`
+}
+
 func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req StartDiscussionRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -176,6 +194,68 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request) {
+	var req DiscussionArtifactRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+
+	artifactType := strings.TrimSpace(req.ArtifactType)
+	agentID, ok := discussionArtifactAgentID(artifactType)
+	if !ok {
+		http.Error(w, "unsupported discussion artifact type", http.StatusBadRequest)
+		return
+	}
+	topic := strings.TrimSpace(req.Topic)
+	if topic == "" {
+		http.Error(w, "topic is required", http.StatusBadRequest)
+		return
+	}
+
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	s.cfgMu.RUnlock()
+	if llmClient == nil {
+		http.Error(w, "no LLM providers configured", http.StatusServiceUnavailable)
+		return
+	}
+
+	defaults, err := discussionParticipantDefaults(StartDiscussionRequest{
+		Provider: req.Provider,
+		Model:    req.Model,
+	}, llmClient)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	participants, err := discussion.ParticipantsFromAgents([]string{agentID}, defaults)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	participant := participants[0]
+	prompt := buildDiscussionArtifactPrompt(req)
+	maxTokens := s.discussionCfg.MaxTokensPerTurn
+	if maxTokens <= 0 {
+		maxTokens = 1200
+	}
+	system := fmt.Sprintf("You are %s (role: %s). %s Keep output concise and structured.", participant.Name, participant.Role, participant.System)
+	content, err := llmClient.Chat(r.Context(), participant.Provider, participant.Model, system, prompt, maxTokens)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, DiscussionArtifactResponse{
+		ArtifactType: artifactType,
+		Content:      strings.TrimSpace(content),
+		AgentID:      agentID,
+		AgentName:    participant.Name,
+	})
+}
+
 func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
 	if len(req.Participants) > 0 {
 		return req.Participants, nil
@@ -198,6 +278,52 @@ func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmCl
 		return nil, err
 	}
 	return discussion.ParticipantsFromAgents(agentIDs, defaults)
+}
+
+func discussionArtifactAgentID(artifactType string) (string, bool) {
+	switch artifactType {
+	case "solution":
+		return "solution_writer", true
+	case "plan":
+		return "plan_decomposer", true
+	case "dispatch":
+		return "task_dispatcher", true
+	default:
+		return "", false
+	}
+}
+
+func buildDiscussionArtifactPrompt(req DiscussionArtifactRequest) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "讨论主题：%s\n\n", strings.TrimSpace(req.Topic))
+	if summary := strings.TrimSpace(req.Summary); summary != "" {
+		fmt.Fprintf(&sb, "讨论共识摘要：\n%s\n\n", summary)
+	}
+	if solutionDraft := strings.TrimSpace(req.SolutionDraft); solutionDraft != "" {
+		fmt.Fprintf(&sb, "方案草案：\n%s\n\n", solutionDraft)
+	}
+	if planDraft := strings.TrimSpace(req.PlanDraft); planDraft != "" {
+		fmt.Fprintf(&sb, "计划草案：\n%s\n\n", planDraft)
+	}
+	if len(req.Messages) > 0 {
+		sb.WriteString("讨论记录：\n")
+		for _, message := range req.Messages {
+			participant := strings.TrimSpace(message.Participant)
+			if participant == "" {
+				participant = "未知"
+			}
+			fmt.Fprintf(&sb, "[第 %d 轮][%s] %s\n\n", message.Round, participant, strings.TrimSpace(message.Content))
+		}
+	}
+	switch strings.TrimSpace(req.ArtifactType) {
+	case "solution":
+		sb.WriteString("请生成结构化方案。必须包含：目标、约束、推荐方案、关键取舍、风险、待确认问题、验收标准。")
+	case "plan":
+		sb.WriteString("请把方案拆成可执行计划。必须包含：阶段、任务、依赖、涉及模块、验证方式、回滚点。")
+	case "dispatch":
+		sb.WriteString("请整理成可下发任务单草案，但不要执行。必须包含：任务标题、目标、上下文、建议执行者、验证命令、风险提示。")
+	}
+	return sb.String()
 }
 
 func discussionParticipantDefaults(req StartDiscussionRequest, llmClient discussion.LLMClient) (discussion.ParticipantDefaults, error) {

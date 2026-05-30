@@ -169,6 +169,26 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
     }
 }
 
+public enum DiscussionArtifactType: String, Codable, Equatable, CaseIterable, Sendable {
+    case solution
+    case plan
+    case dispatch
+}
+
+public struct DiscussionArtifactResponse: Decodable, Equatable {
+    public let artifactType: DiscussionArtifactType
+    public let content: String
+    public let agentID: String
+    public let agentName: String
+
+    private enum CodingKeys: String, CodingKey {
+        case content
+        case artifactType = "artifact_type"
+        case agentID = "agent_id"
+        case agentName = "agent_name"
+    }
+}
+
 public struct SystemAgent: Decodable, Equatable, Identifiable {
     public let id: String
     public let name: String
@@ -609,6 +629,44 @@ public final class APIClient {
             body["model"] = model
         }
         try await streamDiscussion(body: body, onEvent: onEvent)
+    }
+
+    public func createDiscussionArtifact(
+        topic: String,
+        artifactType: DiscussionArtifactType,
+        summary: String?,
+        solutionDraft: String?,
+        planDraft: String?,
+        messages: [Discussion.DiscussionMessage],
+        participants: [Discussion.Participant]
+    ) async throws -> DiscussionArtifactResponse {
+        let participantNames = Dictionary(uniqueKeysWithValues: participants.map { ($0.id, $0.name) })
+        let modelParticipant = participants.first { participant in
+            !(participant.provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        var body: [String: Any] = [
+            "topic": topic,
+            "artifact_type": artifactType.rawValue,
+            "summary": summary ?? "",
+            "solution_draft": solutionDraft ?? "",
+            "plan_draft": planDraft ?? "",
+            "messages": messages.map { message in
+                [
+                    "participant": participantNames[message.participantID] ?? "未知",
+                    "content": message.content,
+                    "round": message.round
+                ] as [String: Any]
+            }
+        ]
+        if let provider = modelParticipant?.provider?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !provider.isEmpty {
+            body["provider"] = provider
+        }
+        if let model = modelParticipant?.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !model.isEmpty {
+            body["model"] = model
+        }
+        return try await post("/api/discussions/artifacts", body: body)
     }
 
     private func streamDiscussion(

@@ -639,11 +639,7 @@ public struct MainWindowView: View {
                     appState.selectedSettingsCategory = .api
                 }
             } else if let discussion = appState.discussionVM.selectedDiscussion {
-                if discussion.status == .consensus || discussion.status == .executed {
-                    ExecutionPanel(discussion: discussion, appState: appState)
-                } else {
-                    DiscussionChatView(discussion: discussion)
-                }
+                DiscussionChatView(discussion: discussion, appState: appState)
             } else {
                 EmptyStateView(
                     icon: "bubble.left.and.bubble.right",

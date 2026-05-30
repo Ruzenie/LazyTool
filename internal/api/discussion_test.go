@@ -254,3 +254,68 @@ func TestStreamDiscussionExpandsPreset(t *testing.T) {
 		t.Fatalf("system prompt missing catalog contract: %q", first.system)
 	}
 }
+
+func TestCreateDiscussionArtifactUsesSpecializedAgent(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+	}
+	server := &Server{
+		llmClient: llm,
+		discussionCfg: DiscussionCfg{
+			MaxTokensPerTurn: 512,
+		},
+	}
+	body := strings.NewReader(`{
+		"topic":"讨论室优化",
+		"artifact_type":"plan",
+		"summary":"方案：改造讨论室为方案指挥台",
+		"plan_draft":"阶段一：实现指挥台",
+		"messages":[{"participant":"架构工程师","content":"需要拆分阶段","round":1}]
+	}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
+	rec := httptest.NewRecorder()
+
+	server.CreateDiscussionArtifact(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	output := rec.Body.String()
+	if !strings.Contains(output, `"artifact_type":"plan"`) {
+		t.Fatalf("response missing artifact type: %s", output)
+	}
+	if !strings.Contains(output, `"content":"mock response"`) {
+		t.Fatalf("response missing generated content: %s", output)
+	}
+	calls := llm.lastCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected one artifact LLM call, got %d", len(calls))
+	}
+	if calls[0].provider != "openai" || calls[0].model != "gpt-4o" {
+		t.Fatalf("provider/model not used in artifact call: %#v", calls[0])
+	}
+	if !strings.Contains(calls[0].system, "计划拆解员") {
+		t.Fatalf("artifact call did not use plan decomposer: %q", calls[0].system)
+	}
+	if !strings.Contains(calls[0].prompt, "讨论室优化") || !strings.Contains(calls[0].prompt, "需要拆分阶段") {
+		t.Fatalf("artifact prompt missing discussion context: %q", calls[0].prompt)
+	}
+	if !strings.Contains(calls[0].prompt, "阶段一：实现指挥台") {
+		t.Fatalf("artifact prompt missing plan draft: %q", calls[0].prompt)
+	}
+}
+
+func TestCreateDiscussionArtifactRejectsUnknownType(t *testing.T) {
+	server := &Server{}
+	body := strings.NewReader(`{"topic":"讨论室优化","artifact_type":"execute"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
+	rec := httptest.NewRecorder()
+
+	server.CreateDiscussionArtifact(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}

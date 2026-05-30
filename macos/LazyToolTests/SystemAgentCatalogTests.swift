@@ -124,6 +124,122 @@ struct SystemAgentCatalogTests {
         #expect(viewModel.discussions[0].participants.map(\.name) == ["需求分析师", "架构工程师"])
         #expect(viewModel.discussions[0].summary == "ok")
     }
+
+    @MainActor
+    @Test("APIClient creates discussion artifact")
+    func apiClientCreatesDiscussionArtifact() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/artifacts"] = """
+        {"artifact_type":"plan","content":"1. 拆分任务","agent_id":"plan_decomposer","agent_name":"计划拆解员"}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+
+        let response = try await client.createDiscussionArtifact(
+            topic: "讨论室优化",
+            artifactType: .plan,
+            summary: "方案",
+            solutionDraft: "方案草案",
+            planDraft: "计划草案",
+            messages: [
+                Discussion.DiscussionMessage(
+                    id: "m1",
+                    participantID: "architect",
+                    content: "需要拆分计划",
+                    round: 1,
+                    timestamp: Date()
+                )
+            ],
+            participants: [
+                Discussion.Participant(id: "architect", name: "架构工程师", role: "方案", provider: "openai", model: "gpt-4o")
+            ]
+        )
+
+        let body = try #require(recorder.requests["/api/discussions/artifacts"])
+        #expect(body["topic"] as? String == "讨论室优化")
+        #expect(body["artifact_type"] as? String == "plan")
+        #expect(body["solution_draft"] as? String == "方案草案")
+        #expect(body["plan_draft"] as? String == "计划草案")
+        #expect(body["provider"] as? String == "openai")
+        #expect(body["model"] as? String == "gpt-4o")
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        #expect(messages[0]["participant"] as? String == "架构工程师")
+        #expect(response.artifactType == .plan)
+        #expect(response.content == "1. 拆分任务")
+    }
+
+    @MainActor
+    @Test("DiscussionViewModel stores generated artifact drafts")
+    func discussionViewModelStoresGeneratedArtifactDrafts() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/artifacts"] = """
+        {"artifact_type":"dispatch","content":"任务单草案","agent_id":"task_dispatcher","agent_name":"任务调度员"}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+        let viewModel = DiscussionViewModel(apiClient: client)
+        viewModel.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "讨论室优化",
+                status: .consensus,
+                participants: [
+                    Discussion.Participant(id: "planner", name: "计划拆解员", role: "拆分")
+                ],
+                currentRound: 1,
+                maxRounds: 3,
+                consensusScore: 0.9,
+                messages: [
+                    Discussion.DiscussionMessage(
+                        id: "m1",
+                        participantID: "planner",
+                        content: "拆任务",
+                        round: 1,
+                        timestamp: Date()
+                    )
+                ],
+                summary: "方案",
+                planDraft: "计划草案",
+                createdAt: Date()
+            )
+        ]
+
+        await viewModel.generateArtifact(.dispatch, for: "d1")
+
+        #expect(viewModel.discussions[0].dispatchDraft == "任务单草案")
+        let body = try #require(recorder.requests["/api/discussions/artifacts"])
+        #expect(body["plan_draft"] as? String == "计划草案")
+        #expect(viewModel.artifactGenerationIDs.isEmpty)
+    }
+
+    @MainActor
+    @Test("DiscussionViewModel stores generated solution as draft without changing lifecycle")
+    func discussionViewModelStoresGeneratedSolutionAsDraft() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions/artifacts"] = """
+        {"artifact_type":"solution","content":"方案草案","agent_id":"solution_writer","agent_name":"方案整理员"}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+        let viewModel = DiscussionViewModel(apiClient: client)
+        viewModel.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "讨论室优化",
+                status: .active,
+                participants: [],
+                currentRound: 1,
+                maxRounds: 3,
+                consensusScore: 0.2,
+                messages: [],
+                summary: nil,
+                createdAt: Date()
+            )
+        ]
+
+        await viewModel.generateArtifact(.solution, for: "d1")
+
+        #expect(viewModel.discussions[0].solutionDraft == "方案草案")
+        #expect(viewModel.discussions[0].summary == nil)
+        #expect(viewModel.discussions[0].status == .active)
+    }
 }
 
 private func mockSession(recorder: MockURLProtocol.Recorder) -> URLSession {

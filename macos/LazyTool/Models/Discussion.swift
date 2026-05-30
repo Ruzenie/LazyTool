@@ -10,10 +10,17 @@ public struct Discussion: Codable, Identifiable, Equatable {
     public var consensusScore: Double
     public var messages: [DiscussionMessage]
     public var summary: String?
+    public var solutionDraft: String?
+    public var planDraft: String?
+    public var dispatchDraft: String?
     public var createdAt: Date
 
     public enum DiscussionStatus: String, Codable, Equatable {
         case active, consensus, executed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, topic, status, participants, currentRound, maxRounds, consensusScore, messages, summary, solutionDraft, planDraft, dispatchDraft, createdAt
     }
 
     public struct Participant: Codable, Identifiable, Equatable {
@@ -38,9 +45,9 @@ public struct Discussion: Codable, Identifiable, Equatable {
         public let timestamp: Date
     }
 
-    public init(id: String, topic: String, status: DiscussionStatus, participants: [Participant], currentRound: Int, maxRounds: Int, consensusScore: Double, messages: [DiscussionMessage], summary: String?, createdAt: Date) {
+    public init(id: String, topic: String, status: DiscussionStatus, participants: [Participant], currentRound: Int, maxRounds: Int, consensusScore: Double, messages: [DiscussionMessage], summary: String?, solutionDraft: String? = nil, planDraft: String? = nil, dispatchDraft: String? = nil, createdAt: Date) {
         self.id = id; self.topic = topic; self.status = status; self.participants = participants
         self.currentRound = currentRound; self.maxRounds = maxRounds; self.consensusScore = consensusScore
-        self.messages = messages; self.summary = summary; self.createdAt = createdAt
+        self.messages = messages; self.summary = summary; self.solutionDraft = solutionDraft; self.planDraft = planDraft; self.dispatchDraft = dispatchDraft; self.createdAt = createdAt
     }
 }
