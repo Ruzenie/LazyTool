@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -64,7 +63,7 @@ func (s *Server) ExecuteTool(w http.ResponseWriter, r *http.Request) {
 		writeToolError(w, toolErr, nil)
 		return
 	}
-	resp, toolErr := s.toolService.Execute(context.Background(), req)
+	resp, toolErr := s.toolService.Execute(r.Context(), req)
 	if toolErr != nil {
 		writeToolError(w, *toolErr, &resp)
 		return

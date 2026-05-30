@@ -12,6 +12,8 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
+type toolContextKey string
+
 func newToolTestServer(t *testing.T) *Server {
 	t.Helper()
 	registry := tools.NewRegistry()
@@ -138,6 +140,60 @@ func TestPreviewToolInvalidInputReturnsStructuredBadRequest(t *testing.T) {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
 	assertToolErrorCode(t, rec, "invalid_input")
+}
+
+func TestExecuteToolPropagatesRequestContext(t *testing.T) {
+	const traceKey toolContextKey = "trace"
+	observed := make(chan any, 1)
+	registry := tools.NewRegistry()
+	exec := tools.ExecutorFunc(func(ctx context.Context, toolCtx tools.Context, preview automation.Preview) (automation.Receipt, error) {
+		observed <- ctx.Value(traceKey)
+		return automation.Receipt{Status: "success", Summary: "ok"}, nil
+	})
+	if err := tools.RegisterDefaults(registry, tools.DefaultExecutors{Command: exec, DevTask: exec}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{toolService: tools.NewService(registry, automation.NewStore(t.TempDir()), testPermissions{})}
+	preview := createToolPreview(t, server)
+
+	body := bytes.NewBufferString(`{"preview_id":"` + preview.Preview.ID + `","confirmed":true}`)
+	ctx := context.WithValue(context.Background(), traceKey, "request-trace")
+	req := httptest.NewRequest(http.MethodPost, "/api/tools/execute", body).WithContext(ctx)
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if got := <-observed; got != "request-trace" {
+		t.Fatalf("executor context value = %#v, want request-trace", got)
+	}
+}
+
+func TestListToolAuditRouteIsNotShadowedByNamedToolRoute(t *testing.T) {
+	server := newToolTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/tools/audit", nil)
+	rec := httptest.NewRecorder()
+
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Audit []tools.AuditEntry `json:"audit"`
+		Error *tools.ToolError   `json:"error,omitempty"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Audit == nil {
+		t.Fatalf("expected audit array, got body %s", rec.Body.String())
+	}
+	if resp.Error != nil {
+		t.Fatalf("audit route was handled as error: %#v", resp.Error)
+	}
 }
 
 func TestListToolsMissingServiceReturnsStructuredUnavailable(t *testing.T) {
