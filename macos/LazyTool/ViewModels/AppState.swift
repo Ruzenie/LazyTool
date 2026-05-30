@@ -188,6 +188,7 @@ public final class AppState {
                 self?.deviceVM.updateDevice(device)
             }
             await taskVM.loadTasks()
+            await discussionVM.loadSessions()
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
                 if task.status == .failed {

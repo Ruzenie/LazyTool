@@ -35,11 +35,13 @@ public struct DiscussionCommandSnapshot: Equatable, Sendable {
     public let progressLabel: String
     public let planSteps: [String]
     public let finalSummary: String?
+    public let workingNote: String?
     public let solutionDraft: String?
     public let planDraft: String?
     public let dispatchDraft: String?
     public let unresolvedQuestions: [String]
     public let divergentSignals: [String]
+    public let progressDetail: String?
     public let isPreparing: Bool
     public let isStreaming: Bool
 }
@@ -49,6 +51,7 @@ public extension Discussion {
         let currentStage = commandStage
         let normalizedScore = normalizedConsensusScore
         let finalSummary = trimmedSummary
+        let workingNote = Self.trimmedOptional(workingNote)
         let solutionDraft = Self.trimmedOptional(solutionDraft)
         let planDraft = Self.trimmedOptional(planDraft)
         let dispatchDraft = Self.trimmedOptional(dispatchDraft)
@@ -69,11 +72,13 @@ public extension Discussion {
             progressLabel: progressLabel(normalizedScore: normalizedScore),
             planSteps: planSteps,
             finalSummary: finalSummary,
+            workingNote: workingNote,
             solutionDraft: solutionDraft,
             planDraft: planDraft,
             dispatchDraft: dispatchDraft,
             unresolvedQuestions: Self.extractQuestions(from: messages),
             divergentSignals: Self.extractDivergentSignals(from: messages),
+            progressDetail: Self.trimmedOptional(backendProgress),
             isPreparing: isPreparing,
             isStreaming: isStreaming
         )

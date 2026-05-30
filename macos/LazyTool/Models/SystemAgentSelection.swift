@@ -46,3 +46,76 @@ public enum DiscussionRoundSelection {
         return normalized(value)
     }
 }
+
+public enum DiscussionPresetSelection {
+    public enum Mode {
+        case systemPreset
+        case customRoles
+    }
+
+    public static let customID = "custom_roles"
+
+    public static func isCustom(_ id: String?) -> Bool {
+        id == customID
+    }
+
+    public static func mode(for id: String?) -> Mode {
+        isCustom(id) ? .customRoles : .systemPreset
+    }
+}
+
+public enum DiscussionParticipantBuilder {
+    public struct CustomRole: Equatable {
+        public let id: String
+        public let name: String
+        public let role: String
+        public let provider: String
+        public let model: String
+        public let system: String
+
+        public init(id: String, name: String, role: String, provider: String, model: String, system: String) {
+            self.id = id
+            self.name = name
+            self.role = role
+            self.provider = provider
+            self.model = model
+            self.system = system
+        }
+    }
+
+    public static func customParticipants(
+        selectedSystemAgentIDs: Set<String>,
+        systemAgents: [SystemAgent],
+        customRoles: [CustomRole]
+    ) -> [Discussion.Participant] {
+        let selectedAgents = SystemAgentSelection.orderedAgentIDs(
+            selectedIDs: selectedSystemAgentIDs,
+            presetIDs: [],
+            catalogIDs: systemAgents.map(\.id)
+        )
+        .compactMap { id in systemAgents.first { $0.id == id } }
+        .map { agent in
+            Discussion.Participant(
+                id: agent.id,
+                name: agent.name,
+                role: agent.role,
+                provider: agent.defaultProvider,
+                model: agent.defaultModel,
+                system: agent.systemPrompt
+            )
+        }
+
+        let customParticipants = customRoles.map { role in
+            Discussion.Participant(
+                id: role.id,
+                name: role.name,
+                role: role.role,
+                provider: role.provider,
+                model: role.model,
+                system: role.system
+            )
+        }
+
+        return selectedAgents + customParticipants
+    }
+}

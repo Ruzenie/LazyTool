@@ -272,6 +272,53 @@ struct SystemAgentCatalogTests {
         #expect(restored == Set(["requirements_analyst", "architecture_engineer"]))
     }
 
+    @Test("discussion preset selector treats custom role as a catalog option")
+    func discussionPresetSelectorTreatsCustomRoleAsCatalogOption() {
+        #expect(DiscussionPresetSelection.customID == "custom_roles")
+        #expect(DiscussionPresetSelection.isCustom("custom_roles"))
+        #expect(!DiscussionPresetSelection.isCustom("technical_architecture"))
+        #expect(DiscussionPresetSelection.mode(for: "custom_roles") == .customRoles)
+        #expect(DiscussionPresetSelection.mode(for: "technical_architecture") == .systemPreset)
+    }
+
+    @Test("custom role selection combines system agents and hand written roles")
+    func customRoleSelectionCombinesSystemAgentsAndHandWrittenRoles() {
+        let participants = DiscussionParticipantBuilder.customParticipants(
+            selectedSystemAgentIDs: ["architecture_engineer"],
+            systemAgents: [
+                SystemAgent(
+                    id: "architecture_engineer",
+                    name: "架构工程师",
+                    category: "core",
+                    role: "设计模块边界",
+                    capabilities: ["architecture"],
+                    defaultProvider: "openai",
+                    defaultModel: "gpt-4o",
+                    systemPrompt: "系统 prompt",
+                    styleRules: [],
+                    outputContract: "输出架构方案",
+                    availableIn: ["discussion"]
+                )
+            ],
+            customRoles: [
+                DiscussionParticipantBuilder.CustomRole(
+                    id: "custom-risk",
+                    name: "风险审查",
+                    role: "反方质疑",
+                    provider: "anthropic",
+                    model: "claude",
+                    system: "找风险"
+                )
+            ]
+        )
+
+        #expect(participants.map(\.id) == ["architecture_engineer", "custom-risk"])
+        #expect(participants[0].provider == "openai")
+        #expect(participants[0].model == "gpt-4o")
+        #expect(participants[0].system == "系统 prompt")
+        #expect(participants[1].name == "风险审查")
+    }
+
     @Test("local system agent catalog exposes display roles")
     func localSystemAgentCatalogExposesDisplayRoles() {
         #expect(SystemAgentCatalog.displayRole(for: "requirements_analyst") == "澄清目标、约束、边界、验收标准，识别未定义问题")

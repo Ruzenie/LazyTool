@@ -13,7 +13,7 @@ public struct NewDiscussionView: View {
     @State private var discussionPresets: [DiscussionPreset] = []
     @State private var selectedPresetID: String?
     @State private var selectedSystemAgentIDs: Set<String> = []
-    @State private var usePreset = true
+    @State private var selectionMode: DiscussionPresetSelection.Mode = .systemPreset
     @State private var providerModels: [String: [String]] = [:]
     @State private var roleDrafts = DiscussionRoleDraft.defaults
     @State private var isLoadingProviders = false
@@ -120,45 +120,16 @@ public struct NewDiscussionView: View {
                     Text("AI 角色")
                         .font(Theme.sectionTitleFont())
                         .foregroundStyle(Theme.textPrimary)
-                    Text(usePreset ? "从系统 Agent 库选择已调教角色；需要自定义 prompt 时可切换到自定义角色。" : "每个角色单独选择 provider、model 和 system prompt。")
+                    Text(usePreset ? "从系统 Agent 库选择已调教角色；也可在上方选择自定义角色。" : "从系统 Agent 中勾选预设角色，也可以继续添加手写角色。")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                if usePreset {
-                    DiscussionGhostButton(title: "改为自定义", icon: "slider.horizontal.3") {
-                        usePreset = false
-                    }
-                } else {
-                    if !discussionPresets.isEmpty {
-                        DiscussionGhostButton(title: "使用预设", icon: "rectangle.stack") {
-                            restorePresetMode()
-                        }
-                    }
+                if !usePreset {
                     DiscussionGhostButton(title: "添加角色", icon: "plus") {
                         addRole()
                     }
                 }
-            }
-
-            if !usePreset, !discussionPresets.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text("当前为自定义角色，可随时切回已调教的系统 Agent 预设。")
-                        .font(Theme.metadataFont())
-                    Spacer()
-                    Button("使用预设") {
-                        restorePresetMode()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .background(Theme.primarySoft.opacity(0.4))
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
 
             if usePreset, let preset = selectedPreset {
@@ -190,27 +161,57 @@ public struct NewDiscussionView: View {
                 .background(Theme.raisedBackground)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             } else {
-                VStack(spacing: 12) {
-                    ForEach(roleDrafts.indices, id: \.self) { index in
-                        DiscussionRoleEditor(
-                            draft: $roleDrafts[index],
-                            providers: providers,
-                            modelChoices: modelChoices(for: roleDrafts[index].provider),
-                            isLoadingModels: loadingModelProviders.contains(roleDrafts[index].provider),
-                            canRemove: roleDrafts.count > 2,
-                            onRemove: {
-                                removeRole(id: roleDrafts[index].id)
-                            },
-                            onLoadModels: {
-                                Task { await loadModels(for: roleDrafts[index].provider) }
-                            }
-                        )
-                    }
-                }
+                customRoleComposer
             }
         }
         .padding(16)
         .feishuPanel()
+    }
+
+    private var customRoleComposer: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    StatusPill("系统 Agent \(selectedSystemAgentIDs.count)", color: selectedSystemAgentIDs.isEmpty ? Theme.textTertiary : Theme.primary)
+                    Text("可从已调教角色中勾选，也可不选。")
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                    Spacer()
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], alignment: .leading, spacing: 10) {
+                    ForEach(systemAgentChoicesForCustomMode) { agent in
+                        systemAgentToggle(agent, enforceMinimum: false)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    StatusPill("手写角色 \(activeCustomRoleDrafts.count)", color: activeCustomRoleDrafts.isEmpty ? Theme.textTertiary : Theme.primary)
+                    Text("需要特殊 prompt 或指定模型时在这里添加。")
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                    Spacer()
+                }
+
+                ForEach(roleDrafts.indices, id: \.self) { index in
+                    DiscussionRoleEditor(
+                        draft: $roleDrafts[index],
+                        providers: providers,
+                        modelChoices: modelChoices(for: roleDrafts[index].provider),
+                        isLoadingModels: loadingModelProviders.contains(roleDrafts[index].provider),
+                        canRemove: roleDrafts.count > 1,
+                        onRemove: {
+                            removeRole(id: roleDrafts[index].id)
+                        },
+                        onLoadModels: {
+                            Task { await loadModels(for: roleDrafts[index].provider) }
+                        }
+                    )
+                }
+            }
+        }
     }
 
     private var actionBar: some View {
@@ -232,9 +233,8 @@ public struct NewDiscussionView: View {
         if usePreset {
             return hasTopic && selectedPreset != nil && selectedAgentIDs.count >= 2
         }
-        return hasTopic &&
-            roleDrafts.count >= 2 &&
-            roleDrafts.allSatisfy { draft in
+        return hasTopic && customModeParticipants.count >= 2 &&
+            activeCustomRoleDrafts.allSatisfy { draft in
                 !draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                     !draft.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                     !draft.provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -261,16 +261,7 @@ public struct NewDiscussionView: View {
             }
             return
         }
-        let participants = roleDrafts.map {
-            Discussion.Participant(
-                id: $0.id,
-                name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                role: $0.role.trimmingCharacters(in: .whitespacesAndNewlines),
-                provider: $0.provider.trimmingCharacters(in: .whitespacesAndNewlines),
-                model: $0.model.trimmingCharacters(in: .whitespacesAndNewlines),
-                system: $0.system.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        }
+        let participants = customModeParticipants
         Task {
             await viewModel.createDiscussion(
                 topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -281,7 +272,12 @@ public struct NewDiscussionView: View {
     }
 
     private var selectedPreset: DiscussionPreset? {
-        discussionPresets.first { $0.id == selectedPresetID } ?? discussionPresets.first
+        guard usePreset else { return nil }
+        return discussionPresets.first { $0.id == selectedPresetID } ?? discussionPresets.first
+    }
+
+    private var usePreset: Bool {
+        selectionMode == .systemPreset
     }
 
     private var presetsPanel: some View {
@@ -296,11 +292,6 @@ public struct NewDiscussionView: View {
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                if !usePreset, !discussionPresets.isEmpty {
-                    DiscussionGhostButton(title: "返回预设", icon: "rectangle.stack") {
-                        restorePresetMode()
-                    }
-                }
             }
 
             if discussionPresets.isEmpty {
@@ -317,12 +308,19 @@ public struct NewDiscussionView: View {
                         DiscussionPresetButton(
                             preset: preset,
                             agentNames: agentNames(for: preset),
-                            isSelected: selectedPreset?.id == preset.id
+                            isSelected: usePreset && selectedPreset?.id == preset.id
                         ) {
                             selectedPresetID = preset.id
-                            usePreset = true
+                            selectionMode = .systemPreset
                             setMaxRounds(preset.recommendedRounds)
                             selectedSystemAgentIDs = Set(preset.agentIDs)
+                        }
+                    }
+                    DiscussionCustomPresetButton(isSelected: !usePreset) {
+                        selectedPresetID = DiscussionPresetSelection.customID
+                        selectionMode = .customRoles
+                        if selectedSystemAgentIDs.isEmpty, let selectedPreset {
+                            selectedSystemAgentIDs = Set(selectedPreset.agentIDs)
                         }
                     }
                 }
@@ -356,9 +354,13 @@ public struct NewDiscussionView: View {
     }
 
     private func systemAgentToggle(_ agent: SystemAgent) -> some View {
+        systemAgentToggle(agent, enforceMinimum: true)
+    }
+
+    private func systemAgentToggle(_ agent: SystemAgent, enforceMinimum: Bool) -> some View {
         let isSelected = selectedSystemAgentIDs.contains(agent.id)
         return Button {
-            toggleSystemAgent(agent.id)
+            toggleSystemAgent(agent.id, enforceMinimum: enforceMinimum)
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: isSelected ? "checkmark.square.fill" : "square")
@@ -407,10 +409,10 @@ public struct NewDiscussionView: View {
                 setMaxRounds(selectedPreset.recommendedRounds)
             }
             if discussionPresets.isEmpty {
-                usePreset = false
+                selectionMode = .customRoles
             }
         } catch {
-            usePreset = false
+            selectionMode = .customRoles
         }
     }
 
@@ -460,6 +462,41 @@ public struct NewDiscussionView: View {
         )
     }
 
+    private var systemAgentChoicesForCustomMode: [SystemAgent] {
+        if !systemAgents.isEmpty {
+            return systemAgents
+        }
+        if let preset = discussionPresets.first(where: { $0.id != DiscussionPresetSelection.customID }) {
+            return systemAgentChoices(for: preset)
+        }
+        return []
+    }
+
+    private var customModeParticipants: [Discussion.Participant] {
+        DiscussionParticipantBuilder.customParticipants(
+            selectedSystemAgentIDs: selectedSystemAgentIDs,
+            systemAgents: systemAgents,
+            customRoles: activeCustomRoleDrafts.map { draft in
+                DiscussionParticipantBuilder.CustomRole(
+                    id: draft.id,
+                    name: draft.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    role: draft.role.trimmingCharacters(in: .whitespacesAndNewlines),
+                    provider: draft.provider.trimmingCharacters(in: .whitespacesAndNewlines),
+                    model: draft.model.trimmingCharacters(in: .whitespacesAndNewlines),
+                    system: draft.system.trimmingCharacters(in: .whitespacesAndNewlines)
+                )
+            }
+        )
+    }
+
+    private var activeCustomRoleDrafts: [DiscussionRoleDraft] {
+        roleDrafts.filter { draft in
+            [draft.name, draft.role, draft.provider, draft.model, draft.system].contains {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+    }
+
     private func systemAgentChoices(for preset: DiscussionPreset) -> [SystemAgent] {
         if !systemAgents.isEmpty {
             return systemAgents
@@ -497,9 +534,9 @@ public struct NewDiscussionView: View {
         }
     }
 
-    private func toggleSystemAgent(_ id: String) {
+    private func toggleSystemAgent(_ id: String, enforceMinimum: Bool = true) {
         if selectedSystemAgentIDs.contains(id) {
-            guard selectedSystemAgentIDs.count > 2 else {
+            guard !enforceMinimum || selectedSystemAgentIDs.count > 2 else {
                 localError = "至少保留两个系统 Agent 参与讨论。"
                 return
             }
@@ -557,17 +594,6 @@ public struct NewDiscussionView: View {
         setMaxRounds(DiscussionRoundSelection.normalized(maxRoundsText, fallback: maxRounds))
     }
 
-    private func restorePresetMode() {
-        usePreset = true
-        guard let selectedPreset else { return }
-        selectedSystemAgentIDs = SystemAgentSelection.restoredPresetIDs(
-            presetIDs: selectedPreset.agentIDs,
-            currentIDs: selectedAgentIDs
-        )
-        setMaxRounds(selectedPreset.recommendedRounds)
-        localError = nil
-    }
-
     private func categoryLabel(_ category: String) -> String {
         switch category {
         case "core": "核心"
@@ -591,7 +617,7 @@ public struct NewDiscussionView: View {
     }
 
     private func removeRole(id: String) {
-        guard roleDrafts.count > 2 else { return }
+        guard roleDrafts.count > 1 else { return }
         roleDrafts.removeAll { $0.id == id }
     }
 
@@ -842,6 +868,47 @@ private struct DiscussionPresetButton: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(agentNames)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 106, alignment: .topLeading)
+            .padding(12)
+            .background(isSelected ? Theme.primarySoft : Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isSelected ? Theme.primary.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionCustomPresetButton: View {
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
+                    Text("自定义角色")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                Text("混搭系统 Agent 和手写角色，自由决定本次讨论成员。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("可勾选已调教角色，也可新增自定义 prompt")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(2)

@@ -32,6 +32,22 @@ public final class DiscussionViewModel {
     }
 
     @MainActor
+    public func loadSessions() async {
+        do {
+            let sessions = try await apiClient.fetchDiscussionSessions()
+            discussions = sessions.map(localDiscussion(from:))
+            if selectedDiscussionID == nil || !discussions.contains(where: { $0.id == selectedDiscussionID }) {
+                selectedDiscussionID = discussions.first?.id
+            }
+            if !discussions.isEmpty {
+                isCreatingDiscussion = false
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
     public func createDefaultDiscussion(topic: String, maxRounds: Int = 3) async {
         let trimmedTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTopic.isEmpty else {
@@ -420,7 +436,21 @@ public final class DiscussionViewModel {
             if let status = event.status {
                 discussions[index].backendStatus = status
             }
+            if let progress = event.messageText?.trimmingCharacters(in: .whitespacesAndNewlines), !progress.isEmpty {
+                discussions[index].backendProgress = progress
+            }
         case "message":
+            guard let message = event.sessionMessage else { return }
+            streamingDiscussionIDs.insert(discussionID)
+            discussions[index].currentRound = max(discussions[index].currentRound, message.round)
+            let local = localMessage(from: message)
+            if let messageIndex = discussions[index].messages.firstIndex(where: { $0.id == local.id }) {
+                discussions[index].messages[messageIndex].content = local.content
+            } else {
+                discussions[index].messages.append(local)
+            }
+            discussions[index].backendProgress = nil
+        case "message_start":
             guard let message = event.sessionMessage else { return }
             streamingDiscussionIDs.insert(discussionID)
             discussions[index].currentRound = max(discussions[index].currentRound, message.round)
@@ -428,10 +458,22 @@ public final class DiscussionViewModel {
             if !discussions[index].messages.contains(where: { $0.id == local.id }) {
                 discussions[index].messages.append(local)
             }
+        case "message_delta":
+            guard let message = event.sessionMessage,
+                  let delta = event.messageText else { return }
+            streamingDiscussionIDs.insert(discussionID)
+            if let messageIndex = discussions[index].messages.firstIndex(where: { $0.id == message.id }) {
+                discussions[index].messages[messageIndex].content += delta
+            } else {
+                var local = localMessage(from: message)
+                local.content = delta
+                discussions[index].messages.append(local)
+            }
         case "artifact_updated":
             if let artifact = event.artifact {
                 applySessionArtifact(artifact, to: discussionID)
             }
+            discussions[index].backendProgress = nil
         case "suggestion":
             discussions[index].suggestedNextAction = event.suggestedAction
         case "stage_changed":
@@ -449,6 +491,7 @@ public final class DiscussionViewModel {
                 discussions[index].backendStatus = status
             }
             discussions[index].maxRounds = maxRounds
+            discussions[index].backendProgress = nil
             streamingDiscussionIDs.remove(discussionID)
             isCreatingDiscussion = false
         case "error":
@@ -485,6 +528,7 @@ public final class DiscussionViewModel {
             )
         }
         var summary: String?
+        var workingNote: String?
         var solutionDraft: String?
         var planDraft: String?
         var dispatchDraft: String?
@@ -492,6 +536,8 @@ public final class DiscussionViewModel {
             switch artifact.type {
             case "consensus":
                 summary = artifact.content
+            case "working_note":
+                workingNote = artifact.content
             case "solution_draft":
                 solutionDraft = artifact.content
             case "plan_draft":
@@ -514,11 +560,13 @@ public final class DiscussionViewModel {
             consensusScore: 0,
             messages: messages,
             summary: summary,
+            workingNote: workingNote,
             solutionDraft: solutionDraft,
             planDraft: planDraft,
             dispatchDraft: dispatchDraft,
             backendStage: session.stage,
             backendStatus: session.status,
+            backendProgress: nil,
             suggestedNextAction: session.suggestedNextAction,
             createdAt: session.createdAt
         )
@@ -538,6 +586,8 @@ public final class DiscussionViewModel {
     private func applySessionArtifact(_ artifact: DiscussionSessionArtifact, to discussionID: String) {
         guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
         switch artifact.type {
+        case "working_note":
+            discussions[index].workingNote = artifact.content
         case "solution_draft":
             discussions[index].solutionDraft = artifact.content
         case "plan_draft":

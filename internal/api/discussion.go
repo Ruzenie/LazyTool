@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -295,6 +296,10 @@ func (s *Server) CreateDiscussionSession(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusCreated, session)
 }
 
+func (s *Server) ListDiscussionSessions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.discussionStore().List())
+}
+
 func (s *Server) GetDiscussionSession(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	session, ok := s.discussionStore().Get(id)
@@ -386,18 +391,38 @@ func (s *Server) StreamDiscussionSession(w http.ResponseWriter, r *http.Request)
 	if runID == "" {
 		runID = session.ActiveRunID
 	}
-	events := s.discussionStore().GetRun(id, runID)
-	if len(events) == 0 {
-		events = []discussion.DiscussionRunEvent{
-			{Type: "started", ID: session.ID, RunID: runID, Stage: session.Stage, Status: session.Status},
-			{Type: "final", ID: session.ID, RunID: runID, Stage: session.Stage, Status: session.Status},
-		}
-	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	encoder := json.NewEncoder(w)
-	for _, event := range events {
-		_ = encoder.Encode(event)
+	flusher, _ := w.(http.Flusher)
+	sent := 0
+	deadline := time.NewTimer(10 * time.Minute)
+	defer deadline.Stop()
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		events := s.discussionStore().GetRun(id, runID)
+		for sent < len(events) {
+			event := events[sent]
+			if err := encoder.Encode(event); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			sent++
+			if event.Type == "final" || event.Type == "error" {
+				return
+			}
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline.C:
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -470,6 +495,9 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 	if action == "" {
 		return DiscussionStageActionResponse{}, true, errString("action is required")
 	}
+	if !isSupportedDiscussionStageAction(action) {
+		return DiscussionStageActionResponse{}, true, errString("unsupported discussion stage action")
+	}
 	if replay, ok := s.discussionStore().GetReplay(sessionID, action, req.ClientRequestID); ok {
 		return DiscussionStageActionResponse{
 			SessionID: sessionID,
@@ -503,90 +531,144 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 		return DiscussionStageActionResponse{}, true, err
 	}
 
-	var events []discussion.DiscussionRunEvent
-	events = append(events, discussion.DiscussionRunEvent{Type: "started", ID: session.ID, RunID: runID, Stage: session.Stage, Status: session.Status})
+	resp := DiscussionStageActionResponse{
+		SessionID: sessionID,
+		RunID:     runID,
+		Stage:     string(session.Stage),
+		Status:    string(session.Status),
+		StreamURL: discussionSessionStreamURL(sessionID, runID),
+	}
+	started := discussion.DiscussionRunEvent{Type: "started", ID: session.ID, RunID: runID, Stage: session.Stage, Status: session.Status}
+	s.discussionStore().SaveRun(sessionID, runID, []discussion.DiscussionRunEvent{started})
+	s.discussionStore().SaveReplay(sessionID, action, req.ClientRequestID, discussion.StageActionReplay{
+		RunID:     resp.RunID,
+		Stage:     session.Stage,
+		Status:    session.Status,
+		StreamURL: resp.StreamURL,
+	})
+	if action == "pause" {
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "stage_changed", Stage: session.Stage, Status: discussion.StatusWaitingUser})
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "final", Stage: session.Stage, Status: discussion.StatusWaitingUser})
+		return resp, true, nil
+	}
+	go s.completeDiscussionStageAction(sessionID, runID, action, req.ClientRequestID)
+	return resp, true, nil
+}
+
+func (s *Server) completeDiscussionStageAction(sessionID, runID, action, clientRequestID string) {
+	log.Printf("[discussion] run=%s session=%s action=%s started", runID, sessionID, action)
+	var err error
 	switch action {
 	case "run_round":
-		events, err = s.runSessionRound(session.ID, runID, events)
+		err = s.runSessionRound(sessionID, runID)
 	case "generate_solution":
-		events, err = s.createSessionArtifact(session.ID, runID, discussion.ArtifactSolutionDraft, discussion.StageSolution, events)
+		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactSolutionDraft, discussion.StageSolution)
 	case "decompose_plan":
-		events, err = s.createSessionArtifact(session.ID, runID, discussion.ArtifactPlanDraft, discussion.StagePlan, events)
+		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactPlanDraft, discussion.StagePlan)
 	case "draft_dispatch":
-		events, err = s.createSessionArtifact(session.ID, runID, discussion.ArtifactDispatchDraft, discussion.StageDispatch, events)
-	case "pause":
-		events = append(events, discussion.DiscussionRunEvent{Type: "stage_changed", ID: session.ID, RunID: runID, Stage: session.Stage, Status: discussion.StatusWaitingUser})
-	default:
-		err = errString("unsupported discussion stage action")
+		err = s.createSessionArtifact(sessionID, runID, discussion.ArtifactDispatchDraft, discussion.StageDispatch)
 	}
 	if err != nil {
-		_, _ = s.discussionStore().Update(sessionID, func(session *discussion.DiscussionSession) error {
+		log.Printf("[discussion] run=%s session=%s action=%s failed: %v", runID, sessionID, action, err)
+		failed, _ := s.discussionStore().Update(sessionID, func(session *discussion.DiscussionSession) error {
 			session.Status = discussion.StatusFailed
 			session.ActiveRunID = ""
 			return nil
 		})
-		return DiscussionStageActionResponse{}, true, err
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+			Type:   "error",
+			Stage:  failed.Stage,
+			Status: failed.Status,
+			Text:   err.Error(),
+		})
+		return
 	}
 	finalSession, ok := s.discussionStore().Get(sessionID)
 	if !ok {
-		return DiscussionStageActionResponse{}, false, nil
+		return
 	}
-	events = append(events, discussion.DiscussionRunEvent{Type: "final", ID: sessionID, RunID: runID, Stage: finalSession.Stage, Status: finalSession.Status})
-	s.discussionStore().SaveRun(sessionID, runID, events)
-	resp := DiscussionStageActionResponse{
-		SessionID: sessionID,
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "final", Stage: finalSession.Stage, Status: finalSession.Status})
+	s.discussionStore().SaveReplay(sessionID, action, clientRequestID, discussion.StageActionReplay{
 		RunID:     runID,
-		Stage:     string(finalSession.Stage),
-		Status:    string(finalSession.Status),
-		StreamURL: discussionSessionStreamURL(sessionID, runID),
-	}
-	s.discussionStore().SaveReplay(sessionID, action, req.ClientRequestID, discussion.StageActionReplay{
-		RunID:     resp.RunID,
 		Stage:     finalSession.Stage,
 		Status:    finalSession.Status,
-		StreamURL: resp.StreamURL,
+		StreamURL: discussionSessionStreamURL(sessionID, runID),
 	})
-	return resp, true, nil
+	log.Printf("[discussion] run=%s session=%s action=%s completed stage=%s status=%s", runID, sessionID, action, finalSession.Stage, finalSession.Status)
 }
 
-func (s *Server) runSessionRound(sessionID, runID string, events []discussion.DiscussionRunEvent) ([]discussion.DiscussionRunEvent, error) {
+func (s *Server) runSessionRound(sessionID, runID string) error {
 	session, ok := s.discussionStore().Get(sessionID)
 	if !ok {
-		return events, errString("discussion session not found")
+		return errString("discussion session not found")
 	}
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		return events, errString("no LLM providers configured")
+		return errString("no LLM providers configured")
 	}
 	round := currentSessionRound(session) + 1
 	participants := participantsForSessionRound(session)
 	for _, participant := range participants {
 		system := fmt.Sprintf("You are %s (role: %s). %s Keep responses concise.", participant.Name, participant.Role, participant.System)
 		prompt := buildSessionRoundPrompt(session, participant, round)
-		content, err := llmClient.Chat(context.Background(), participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
-		if err != nil {
-			content = fmt.Sprintf("[error: %v]", err)
-		}
-		message := discussion.DiscussionMessage{
-			ID:         fmt.Sprintf("%s-msg-%d", session.ID, len(session.Messages)+len(events)+1),
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+			Type:   "heartbeat",
+			Stage:  discussion.StageDiscussion,
+			Status: discussion.StatusRunning,
+			Text:   fmt.Sprintf("%s思考中", participant.Name),
+		})
+		startedAt := time.Now()
+		log.Printf("[discussion] run=%s session=%s round=%d agent=%s provider=%s model=%s start", runID, sessionID, round, participant.ID, participant.Provider, participant.Model)
+		messageID := fmt.Sprintf("%s-msg-%d", session.ID, len(session.Messages)+1)
+		startMessage := discussion.DiscussionMessage{
+			ID:         messageID,
 			SenderType: discussion.SenderAgent,
 			SenderID:   participant.ID,
-			Content:    strings.TrimSpace(content),
 			Round:      round,
 			Stage:      discussion.StageDiscussion,
 			CreatedAt:  time.Now().UTC(),
 		}
-		messageCopy := message
-		events = append(events, discussion.DiscussionRunEvent{Type: "message", ID: session.ID, RunID: runID, Stage: discussion.StageDiscussion, Status: discussion.StatusRunning, Message: &messageCopy})
+		startMessageCopy := startMessage
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "message_start", Stage: discussion.StageDiscussion, Status: discussion.StatusRunning, Message: &startMessageCopy})
+		content, err := s.chatDiscussionParticipant(context.Background(), llmClient, participant, system, prompt, runID, sessionID, messageID)
+		if err != nil {
+			log.Printf("[discussion] run=%s session=%s round=%d agent=%s error after=%s: %v", runID, sessionID, round, participant.ID, time.Since(startedAt).Round(time.Millisecond), err)
+			content = fmt.Sprintf("[error: %v]", err)
+		} else {
+			log.Printf("[discussion] run=%s session=%s round=%d agent=%s done after=%s chars=%d", runID, sessionID, round, participant.ID, time.Since(startedAt).Round(time.Millisecond), len(strings.TrimSpace(content)))
+		}
+		var message discussion.DiscussionMessage
 		_, err = s.discussionStore().Update(session.ID, func(session *discussion.DiscussionSession) error {
+			message = discussion.DiscussionMessage{
+				ID:         messageID,
+				SenderType: discussion.SenderAgent,
+				SenderID:   participant.ID,
+				Content:    strings.TrimSpace(content),
+				Round:      round,
+				Stage:      discussion.StageDiscussion,
+				CreatedAt:  time.Now().UTC(),
+			}
 			session.Messages = append(session.Messages, message)
 			return nil
 		})
 		if err != nil {
-			return events, err
+			return err
 		}
+		var workingNote discussion.DiscussionArtifact
+		updated, err := s.discussionStore().Update(session.ID, func(session *discussion.DiscussionSession) error {
+			workingNote = upsertWorkingNoteArtifact(session)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		messageCopy := message
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "message", Stage: discussion.StageDiscussion, Status: discussion.StatusRunning, Message: &messageCopy})
+		workingNoteCopy := workingNote
+		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "artifact_updated", Stage: updated.Stage, Status: updated.Status, Artifact: &workingNoteCopy})
+		session = updated
 	}
 	updated, err := s.discussionStore().Update(session.ID, func(session *discussion.DiscussionSession) error {
 		session.Stage = discussion.StageDiscussion
@@ -596,22 +678,46 @@ func (s *Server) runSessionRound(sessionID, runID string, events []discussion.Di
 		return nil
 	})
 	if err != nil {
-		return events, err
+		return err
 	}
-	events = append(events,
-		discussion.DiscussionRunEvent{Type: "suggestion", ID: session.ID, RunID: runID, Stage: updated.Stage, Status: updated.Status, SuggestedAction: updated.SuggestedNextAction, Text: "可以进入生成方案。"},
-		discussion.DiscussionRunEvent{Type: "stage_changed", ID: session.ID, RunID: runID, Stage: updated.Stage, Status: updated.Status},
-	)
-	return events, nil
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "suggestion", Stage: updated.Stage, Status: updated.Status, SuggestedAction: updated.SuggestedNextAction, Text: "可以进入生成方案。"})
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "stage_changed", Stage: updated.Stage, Status: updated.Status})
+	return nil
 }
 
-func (s *Server) createSessionArtifact(sessionID, runID string, artifactType discussion.ArtifactType, stage discussion.DiscussionStage, events []discussion.DiscussionRunEvent) ([]discussion.DiscussionRunEvent, error) {
+func (s *Server) chatDiscussionParticipant(ctx context.Context, llmClient discussion.LLMClient, participant discussion.Participant, system, prompt, runID, sessionID, messageID string) (string, error) {
+	if streaming, ok := llmClient.(discussion.StreamingLLMClient); ok {
+		return streaming.ChatStream(ctx, participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens(), func(delta string) error {
+			delta = strings.TrimRight(delta, "\x00")
+			if delta == "" {
+				return nil
+			}
+			s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+				Type:   "message_delta",
+				Stage:  discussion.StageDiscussion,
+				Status: discussion.StatusRunning,
+				Message: &discussion.DiscussionMessage{
+					ID:         messageID,
+					SenderType: discussion.SenderAgent,
+					SenderID:   participant.ID,
+					Content:    "",
+					Stage:      discussion.StageDiscussion,
+				},
+				Text: delta,
+			})
+			return nil
+		})
+	}
+	return llmClient.Chat(ctx, participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
+}
+
+func (s *Server) createSessionArtifact(sessionID, runID string, artifactType discussion.ArtifactType, stage discussion.DiscussionStage) error {
 	session, ok := s.discussionStore().Get(sessionID)
 	if !ok {
-		return events, errString("discussion session not found")
+		return errString("discussion session not found")
 	}
 	if !canRunArtifactAction(session.Stage, artifactType) {
-		return events, fmt.Errorf("cannot create %s from stage %s", artifactType, session.Stage)
+		return fmt.Errorf("cannot create %s from stage %s", artifactType, session.Stage)
 	}
 	agentID := artifactAgentForType(artifactType)
 	defaults := discussion.ParticipantDefaults{}
@@ -621,22 +727,32 @@ func (s *Server) createSessionArtifact(sessionID, runID string, artifactType dis
 	}
 	participants, err := discussion.ParticipantsFromAgents([]string{agentID}, defaults)
 	if err != nil {
-		return events, err
+		return err
 	}
 	participant := participants[0]
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		return events, errString("no LLM providers configured")
+		return errString("no LLM providers configured")
 	}
 	req := artifactRequestFromSession(session, artifactType)
 	prompt := buildDiscussionArtifactPrompt(req)
 	system := fmt.Sprintf("You are %s (role: %s). %s Keep output concise and structured.", participant.Name, participant.Role, participant.System)
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+		Type:   "heartbeat",
+		Stage:  stage,
+		Status: discussion.StatusRunning,
+		Text:   fmt.Sprintf("正在生成 %s", artifactType),
+	})
+	startedAt := time.Now()
+	log.Printf("[discussion] run=%s session=%s artifact=%s agent=%s provider=%s model=%s start", runID, sessionID, artifactType, participant.ID, participant.Provider, participant.Model)
 	content, err := llmClient.Chat(context.Background(), participant.Provider, participant.Model, system, prompt, s.maxDiscussionTokens())
 	if err != nil {
-		return events, err
+		log.Printf("[discussion] run=%s session=%s artifact=%s agent=%s error after=%s: %v", runID, sessionID, artifactType, participant.ID, time.Since(startedAt).Round(time.Millisecond), err)
+		return err
 	}
+	log.Printf("[discussion] run=%s session=%s artifact=%s agent=%s done after=%s chars=%d", runID, sessionID, artifactType, participant.ID, time.Since(startedAt).Round(time.Millisecond), len(strings.TrimSpace(content)))
 	contentJSON := structuredArtifactContent(string(artifactRequestType(artifactType)), content)
 	displayContent := artifactDisplayContent(string(artifactRequestType(artifactType)), contentJSON, content)
 	sourceIDs := make([]string, 0, len(session.Messages))
@@ -653,20 +769,35 @@ func (s *Server) createSessionArtifact(sessionID, runID string, artifactType dis
 		return nil
 	})
 	if err != nil {
-		return events, err
+		return err
 	}
 	artifactCopy := artifact
-	events = append(events,
-		discussion.DiscussionRunEvent{Type: "artifact_updated", ID: session.ID, RunID: runID, Stage: updated.Stage, Status: updated.Status, Artifact: &artifactCopy},
-		discussion.DiscussionRunEvent{Type: "suggestion", ID: session.ID, RunID: runID, Stage: updated.Stage, Status: updated.Status, SuggestedAction: updated.SuggestedNextAction},
-		discussion.DiscussionRunEvent{Type: "stage_changed", ID: session.ID, RunID: runID, Stage: updated.Stage, Status: updated.Status},
-	)
-	return events, nil
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "artifact_updated", Stage: updated.Stage, Status: updated.Status, Artifact: &artifactCopy})
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "suggestion", Stage: updated.Stage, Status: updated.Status, SuggestedAction: updated.SuggestedNextAction})
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "stage_changed", Stage: updated.Stage, Status: updated.Status})
+	return nil
 }
 
 func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
 	if len(req.Participants) > 0 {
-		return req.Participants, nil
+		participants := append([]discussion.Participant(nil), req.Participants...)
+		defaults := discussion.ParticipantDefaults{}
+		if llmClient != nil {
+			var err error
+			defaults, err = discussionParticipantDefaults(req, llmClient)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for index := range participants {
+			if strings.TrimSpace(participants[index].Provider) == "" {
+				participants[index].Provider = defaults.Provider
+			}
+			if strings.TrimSpace(participants[index].Model) == "" {
+				participants[index].Model = defaults.Model
+			}
+		}
+		return participants, nil
 	}
 
 	agentIDs := append([]string(nil), req.AgentIDs...)
@@ -803,6 +934,21 @@ func discussionSessionStreamURL(sessionID, runID string) string {
 		url += "?run_id=" + runID
 	}
 	return url
+}
+
+func isSupportedDiscussionStageAction(action string) bool {
+	switch action {
+	case "run_round", "generate_solution", "decompose_plan", "draft_dispatch", "pause":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) appendDiscussionRunEvent(sessionID, runID string, event discussion.DiscussionRunEvent) {
+	event.ID = sessionID
+	event.RunID = runID
+	s.discussionStore().AppendRunEvent(sessionID, runID, event)
 }
 
 func currentSessionRound(session discussion.DiscussionSession) int {
@@ -987,6 +1133,23 @@ func buildSessionRoundPrompt(session discussion.DiscussionSession, participant d
 	if lastUser := lastUserSessionMessage(session); lastUser != nil {
 		fmt.Fprintf(&sb, "User input: %s\n\n", lastUser.Content)
 	}
+	if workingNote := sessionArtifactContent(session, discussion.ArtifactWorkingNote); workingNote != "" {
+		fmt.Fprintf(&sb, "Working note for this discussion:\n%s\n\n", workingNote)
+		recent := recentPromptMessages(session, participant.ID, 2)
+		if len(recent) > 0 {
+			sb.WriteString("Recent source messages only:\n")
+			for _, message := range recent {
+				fmt.Fprintf(&sb, "[%s][round %d] %s\n", message.SenderID, message.Round, trimForPrompt(message.Content, 700))
+			}
+			sb.WriteString("\n")
+		}
+		if round <= 1 {
+			sb.WriteString("Give your proposal from your role, update the working note mentally, and avoid repeating settled points.")
+		} else {
+			sb.WriteString("Respond to the latest user input using the working note as the shared context. Avoid repeating settled points.")
+		}
+		return sb.String()
+	}
 	if len(session.Messages) > 0 {
 		sb.WriteString("Current discussion context:\n")
 		for _, message := range session.Messages {
@@ -1003,6 +1166,42 @@ func buildSessionRoundPrompt(session discussion.DiscussionSession, participant d
 		sb.WriteString("Respond to the latest user input and update your position. Avoid repeating settled points.")
 	}
 	return sb.String()
+}
+
+func sessionArtifactContent(session discussion.DiscussionSession, artifactType discussion.ArtifactType) string {
+	for _, artifact := range session.Artifacts {
+		if artifact.Type == artifactType && artifact.Status == discussion.ArtifactReady {
+			return strings.TrimSpace(artifact.Content)
+		}
+	}
+	return ""
+}
+
+func recentPromptMessages(session discussion.DiscussionSession, participantID string, limit int) []discussion.DiscussionMessage {
+	if limit <= 0 {
+		return nil
+	}
+	result := make([]discussion.DiscussionMessage, 0, limit)
+	for index := len(session.Messages) - 1; index >= 0 && len(result) < limit; index-- {
+		message := session.Messages[index]
+		if message.SenderType == discussion.SenderAgent && message.SenderID == participantID {
+			continue
+		}
+		result = append(result, message)
+	}
+	for left, right := 0, len(result)-1; left < right; left, right = left+1, right-1 {
+		result[left], result[right] = result[right], result[left]
+	}
+	return result
+}
+
+func trimForPrompt(content string, limit int) string {
+	content = strings.TrimSpace(content)
+	if limit <= 0 || len([]rune(content)) <= limit {
+		return content
+	}
+	runes := []rune(content)
+	return string(runes[:limit]) + "..."
 }
 
 func artifactAgentForType(artifactType discussion.ArtifactType) string {
@@ -1133,6 +1332,129 @@ func artifactDisplayContent(artifactType string, contentJSON map[string]any, raw
 		}
 	}
 	return strings.TrimSpace(raw)
+}
+
+func upsertWorkingNoteArtifact(session *discussion.DiscussionSession) discussion.DiscussionArtifact {
+	contentJSON := buildWorkingNoteContent(session)
+	content := renderWorkingNoteContent(contentJSON)
+	sourceIDs := make([]string, 0, len(session.Messages))
+	for _, message := range session.Messages {
+		sourceIDs = append(sourceIDs, message.ID)
+	}
+	return upsertSessionArtifact(session, discussion.ArtifactWorkingNote, discussion.StageDiscussion, content, contentJSON, sourceIDs)
+}
+
+func buildWorkingNoteContent(session *discussion.DiscussionSession) map[string]any {
+	notes := map[string][]string{
+		"key_points":     {},
+		"constraints":    {},
+		"risks":          {},
+		"open_questions": {},
+		"next_steps":     {},
+	}
+	for _, message := range session.Messages {
+		if message.SenderType == discussion.SenderUser {
+			addUniqueNote(notes, "key_points", "用户补充："+trimForPrompt(message.Content, 180))
+			continue
+		}
+		for _, line := range normalizedNoteLines(message.Content) {
+			category := workingNoteCategory(line)
+			addUniqueNote(notes, category, trimForPrompt(line, 180))
+		}
+	}
+	return map[string]any{
+		"topic":          strings.TrimSpace(session.Topic),
+		"key_points":     capStringList(notes["key_points"], 8),
+		"constraints":    capStringList(notes["constraints"], 6),
+		"risks":          capStringList(notes["risks"], 6),
+		"open_questions": capStringList(notes["open_questions"], 6),
+		"next_steps":     capStringList(notes["next_steps"], 5),
+		"message_count":  len(session.Messages),
+	}
+}
+
+func renderWorkingNoteContent(contentJSON map[string]any) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "主题：%s\n\n", stringValue(contentJSON["topic"], ""))
+	writeWorkingNoteSection(&sb, "关键结论", stringList(contentJSON["key_points"]))
+	writeWorkingNoteSection(&sb, "约束", stringList(contentJSON["constraints"]))
+	writeWorkingNoteSection(&sb, "风险", stringList(contentJSON["risks"]))
+	writeWorkingNoteSection(&sb, "待确认", stringList(contentJSON["open_questions"]))
+	writeWorkingNoteSection(&sb, "下一步", stringList(contentJSON["next_steps"]))
+	return strings.TrimSpace(sb.String())
+}
+
+func writeWorkingNoteSection(sb *strings.Builder, title string, values []string) {
+	if len(values) == 0 {
+		return
+	}
+	fmt.Fprintf(sb, "## %s\n", title)
+	for _, value := range values {
+		fmt.Fprintf(sb, "- %s\n", value)
+	}
+	sb.WriteString("\n")
+}
+
+func normalizedNoteLines(content string) []string {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	result := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.TrimLeft(line, "-*•0123456789.、)） \t")
+		if line == "" || line == "---" || strings.HasPrefix(line, "```") {
+			continue
+		}
+		if len([]rune(line)) > 220 {
+			sentences := strings.FieldsFunc(line, func(r rune) bool {
+				return r == '。' || r == '；' || r == ';'
+			})
+			for _, sentence := range sentences {
+				sentence = strings.TrimSpace(sentence)
+				if sentence != "" {
+					result = append(result, sentence)
+				}
+			}
+			continue
+		}
+		result = append(result, line)
+	}
+	return result
+}
+
+func workingNoteCategory(line string) string {
+	lower := strings.ToLower(line)
+	switch {
+	case strings.Contains(line, "待确认") || strings.Contains(line, "需要确认") || strings.Contains(line, "问题") || strings.Contains(line, "？") || strings.Contains(line, "?"):
+		return "open_questions"
+	case strings.Contains(line, "风险") || strings.Contains(line, "回滚") || strings.Contains(line, "不建议") || strings.Contains(line, "瓶颈") || strings.Contains(line, "失败"):
+		return "risks"
+	case strings.Contains(line, "约束") || strings.Contains(line, "必须") || strings.Contains(line, "限制") || strings.Contains(lower, "must"):
+		return "constraints"
+	case strings.Contains(line, "下一步") || strings.Contains(line, "建议") || strings.Contains(line, "执行") || strings.Contains(line, "验证"):
+		return "next_steps"
+	default:
+		return "key_points"
+	}
+}
+
+func addUniqueNote(notes map[string][]string, category, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	for _, existing := range notes[category] {
+		if existing == value {
+			return
+		}
+	}
+	notes[category] = append(notes[category], value)
+}
+
+func capStringList(values []string, limit int) []string {
+	if limit <= 0 || len(values) <= limit {
+		return append([]string(nil), values...)
+	}
+	return append([]string(nil), values[len(values)-limit:]...)
 }
 
 func stringValue(value any, fallback string) string {

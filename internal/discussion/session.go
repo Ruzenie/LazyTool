@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ const (
 	ArtifactConsensus     ArtifactType = "consensus"
 	ArtifactDivergence    ArtifactType = "divergence"
 	ArtifactQuestions     ArtifactType = "questions"
+	ArtifactWorkingNote   ArtifactType = "working_note"
 	ArtifactSolutionDraft ArtifactType = "solution_draft"
 	ArtifactPlanDraft     ArtifactType = "plan_draft"
 	ArtifactDispatchDraft ArtifactType = "dispatch_draft"
@@ -151,6 +153,7 @@ func NewPersistentSessionStore(path string) (*SessionStore, error) {
 	}
 	for _, session := range snapshot.Sessions {
 		cloned := cloneSession(session)
+		repairSessionMessageIDs(&cloned)
 		store.sessions[cloned.ID] = &cloned
 	}
 	store.runs = map[string][]DiscussionRunEvent{}
@@ -161,6 +164,7 @@ func NewPersistentSessionStore(path string) (*SessionStore, error) {
 	if store.replays == nil {
 		store.replays = map[string]StageActionReplay{}
 	}
+	_ = store.saveLocked()
 	return store, nil
 }
 
@@ -183,6 +187,30 @@ func (s *SessionStore) Get(id string) (DiscussionSession, bool) {
 	return cloneSession(*session), true
 }
 
+func (s *SessionStore) List() []DiscussionSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sessions := make([]DiscussionSession, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		sessions = append(sessions, cloneSession(*session))
+	}
+	sort.SliceStable(sessions, func(i, j int) bool {
+		left := sessions[i].UpdatedAt
+		if left.IsZero() {
+			left = sessions[i].CreatedAt
+		}
+		right := sessions[j].UpdatedAt
+		if right.IsZero() {
+			right = sessions[j].CreatedAt
+		}
+		if left.Equal(right) {
+			return sessions[i].ID > sessions[j].ID
+		}
+		return left.After(right)
+	})
+	return sessions
+}
+
 func (s *SessionStore) Update(id string, fn func(*DiscussionSession) error) (DiscussionSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,6 +231,14 @@ func (s *SessionStore) SaveRun(sessionID, runID string, events []DiscussionRunEv
 	defer s.mu.Unlock()
 	key := runKey(sessionID, runID)
 	s.runs[key] = cloneRunEvents(events)
+	_ = s.saveLocked()
+}
+
+func (s *SessionStore) AppendRunEvent(sessionID, runID string, event DiscussionRunEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runKey(sessionID, runID)
+	s.runs[key] = append(s.runs[key], cloneRunEvents([]DiscussionRunEvent{event})[0])
 	_ = s.saveLocked()
 }
 
@@ -234,13 +270,58 @@ func (s *SessionStore) GetReplay(sessionID, action, clientRequestID string) (Sta
 
 func cloneSession(session DiscussionSession) DiscussionSession {
 	session.Participants = append([]Participant(nil), session.Participants...)
-	session.Messages = append([]DiscussionMessage(nil), session.Messages...)
-	session.Artifacts = append([]DiscussionArtifact(nil), session.Artifacts...)
+	session.Messages = append([]DiscussionMessage{}, session.Messages...)
+	session.Artifacts = append([]DiscussionArtifact{}, session.Artifacts...)
 	for i := range session.Artifacts {
 		session.Artifacts[i].SourceMessageIDs = append([]string(nil), session.Artifacts[i].SourceMessageIDs...)
 		session.Artifacts[i].ContentJSON = cloneMap(session.Artifacts[i].ContentJSON)
 	}
 	return session
+}
+
+func repairSessionMessageIDs(session *DiscussionSession) {
+	if session == nil || len(session.Messages) == 0 {
+		return
+	}
+	seen := map[string]bool{}
+	messageIDsByOriginal := map[string][]string{}
+	nextCandidate := 1
+	uniqueID := func(preferred int) string {
+		if preferred > nextCandidate {
+			nextCandidate = preferred
+		}
+		for {
+			id := fmt.Sprintf("%s-msg-%d", session.ID, nextCandidate)
+			nextCandidate++
+			if !seen[id] {
+				return id
+			}
+		}
+	}
+	for index := range session.Messages {
+		originalID := session.Messages[index].ID
+		if strings.TrimSpace(originalID) == "" || seen[originalID] {
+			session.Messages[index].ID = uniqueID(index + 1)
+		}
+		seen[session.Messages[index].ID] = true
+		if strings.TrimSpace(originalID) != "" {
+			messageIDsByOriginal[originalID] = append(messageIDsByOriginal[originalID], session.Messages[index].ID)
+		}
+	}
+	for artifactIndex := range session.Artifacts {
+		usedRewrite := map[string]int{}
+		for sourceIndex, sourceID := range session.Artifacts[artifactIndex].SourceMessageIDs {
+			candidates := messageIDsByOriginal[sourceID]
+			if len(candidates) == 0 {
+				continue
+			}
+			used := usedRewrite[sourceID]
+			if used < len(candidates) {
+				session.Artifacts[artifactIndex].SourceMessageIDs[sourceIndex] = candidates[used]
+				usedRewrite[sourceID] = used + 1
+			}
+		}
+	}
 }
 
 func cloneRunEvents(events []DiscussionRunEvent) []DiscussionRunEvent {

@@ -4,6 +4,7 @@ public enum APIClientError: Error, LocalizedError {
     case invalidResponse
     case httpStatus(Int, String)
     case automationReceipt(AutomationReceipt, String)
+    case decoding(String)
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +19,8 @@ public enum APIClientError: Error, LocalizedError {
             if message.isEmpty {
                 return receipt.error ?? "Automation failed"
             }
+            return message
+        case let .decoding(message):
             return message
         }
     }
@@ -761,6 +764,10 @@ public final class APIClient {
         try await get("/api/discussion-presets")
     }
 
+    public func fetchDiscussionSessions() async throws -> [DiscussionSessionResponse] {
+        try await get("/api/discussions")
+    }
+
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {
         let body: [String: Any] = [
             "topic": topic,
@@ -1044,7 +1051,7 @@ public final class APIClient {
         let url = URL(string: baseURL + path)!
         let (data, response) = try await session.data(from: url)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
@@ -1069,7 +1076,7 @@ public final class APIClient {
         request.httpMethod = "DELETE"
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func send<T: Decodable>(_ path: String, method: String, body: [String: Any]) async throws -> T {
@@ -1080,7 +1087,7 @@ public final class APIClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func sendAutomationExecute(body: [String: Any]) async throws -> AutomationReceiptResponse {
@@ -1101,7 +1108,36 @@ public final class APIClient {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw APIClientError.httpStatus(httpResponse.statusCode, message)
         }
-        return try decoder.decode(AutomationReceiptResponse.self, from: data)
+        return try decode(AutomationReceiptResponse.self, from: data, context: "/api/automation/execute")
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data, context: String) throws -> T {
+        do {
+            return try decoder.decode(type, from: data)
+        } catch let error as DecodingError {
+            throw APIClientError.decoding("Decode failed for \(context): \(Self.describeDecodingError(error))")
+        } catch {
+            throw error
+        }
+    }
+
+    private static func describeDecodingError(_ error: DecodingError) -> String {
+        switch error {
+        case let .keyNotFound(key, context):
+            return "missing '\(key.stringValue)' at \(codingPath(context.codingPath))"
+        case let .typeMismatch(type, context):
+            return "type mismatch for \(type) at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        case let .valueNotFound(type, context):
+            return "missing value for \(type) at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        case let .dataCorrupted(context):
+            return "data corrupted at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
+    }
+
+    private static func codingPath(_ path: [CodingKey]) -> String {
+        path.isEmpty ? "<root>" : path.map(\.stringValue).joined(separator: ".")
     }
 
     private func validate(response: URLResponse, data: Data) throws {

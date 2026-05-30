@@ -56,6 +56,12 @@ public struct DiscussionChatView: View {
                     .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
+                if let progressDetail = snapshot.progressDetail {
+                    Text(progressDetail)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                        .lineLimit(1)
+                }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 5) {
@@ -210,8 +216,11 @@ public struct DiscussionChatView: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     if discussion.messages.isEmpty {
-                        emptyBlock("暂无讨论记录")
+                        thinkingBlock(snapshot.progressDetail ?? "暂无讨论记录")
                     } else {
+                        if let progressDetail = snapshot.progressDetail, !isLastMessageStreaming {
+                            inlineThinkingRow(progressDetail)
+                        }
                         ForEach(discussion.messages) { message in
                             messageRow(message)
                         }
@@ -224,6 +233,17 @@ public struct DiscussionChatView: View {
         }
         .frame(minWidth: 360, maxWidth: .infinity)
         .background(Theme.workspace)
+    }
+
+    private var isLastMessageStreaming: Bool {
+        guard let progress = discussion.backendProgress,
+              progress.hasSuffix("思考中"),
+              let lastMessage = discussion.messages.last,
+              !lastMessage.isHumanInput else {
+            return false
+        }
+        let activeName = String(progress.dropLast("思考中".count))
+        return activeName == participant(for: lastMessage)?.name
     }
 
     private func messageRow(_ message: Discussion.DiscussionMessage) -> some View {
@@ -252,20 +272,70 @@ public struct DiscussionChatView: View {
                         Spacer(minLength: 0)
                     }
                 }
-                MarkdownText(message.content, color: Theme.textSecondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(isHuman ? Theme.primarySoft.opacity(0.82) : Theme.cardBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                            .stroke(isHuman ? Theme.primary.opacity(0.18) : Theme.separator, lineWidth: Theme.hairline)
-                    }
+                messageContent(message, participant: participant, isHuman: isHuman)
             }
             if !isHuman {
                 Spacer(minLength: 60)
             }
         }
+    }
+
+    @ViewBuilder
+    private func messageContent(_ message: Discussion.DiscussionMessage, participant: Discussion.Participant?, isHuman: Bool) -> some View {
+        if message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !isHuman,
+           isThinkingMessage(message, participant: participant) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("\(participant?.name ?? "Agent")思考中")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.primary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+        } else {
+            MarkdownText(message.content, color: Theme.textSecondary)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(isHuman ? Theme.primarySoft.opacity(0.82) : Theme.cardBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                        .stroke(isHuman ? Theme.primary.opacity(0.18) : Theme.separator, lineWidth: Theme.hairline)
+                }
+        }
+    }
+
+    private func isThinkingMessage(_ message: Discussion.DiscussionMessage, participant: Discussion.Participant?) -> Bool {
+        guard let progress = discussion.backendProgress,
+              progress.hasSuffix("思考中"),
+              let participant,
+              message.id == discussion.messages.last?.id else {
+            return false
+        }
+        return String(progress.dropLast("思考中".count)) == participant.name
+    }
+
+    private func inlineThinkingRow(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
     private func composerBar(_ snapshot: DiscussionCommandSnapshot) -> some View {
@@ -398,6 +468,14 @@ public struct DiscussionChatView: View {
                     MarkdownText(dispatchDraft, color: Theme.textSecondary)
                 } else {
                     artifactEmptyBlock("暂无任务单草案", actionTitle: "整理任务单", type: .dispatch)
+                }
+            }
+        case .working:
+            artifactSection(title: "工作文档", icon: "doc.plaintext") {
+                if let workingNote = snapshot.workingNote {
+                    MarkdownText(workingNote, color: Theme.textSecondary)
+                } else {
+                    emptyBlock("暂无工作文档")
                 }
             }
         case .risks:
@@ -646,6 +724,21 @@ public struct DiscussionChatView: View {
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
+    private func thinkingBlock(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            if title.hasSuffix("思考中") {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            Text(title)
+                .font(.system(size: 12, weight: title.hasSuffix("思考中") ? .medium : .regular))
+                .foregroundStyle(title.hasSuffix("思考中") ? Theme.primary : Theme.textTertiary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 70)
+        .background(Theme.hoverBackground.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+
     private func actionButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -844,6 +937,7 @@ public struct DiscussionChatView: View {
     }
 
     private enum ArtifactTab: String, CaseIterable, Identifiable {
+        case working
         case solution
         case plan
         case dispatch
@@ -853,6 +947,7 @@ public struct DiscussionChatView: View {
 
         var title: String {
             switch self {
+            case .working: "文档"
             case .solution: "方案"
             case .plan: "计划"
             case .dispatch: "下发"

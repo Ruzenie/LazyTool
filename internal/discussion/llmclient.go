@@ -1,6 +1,7 @@
 package discussion
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,6 +18,10 @@ type LLMClient interface {
 	Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error)
 	ListProviders() []ProviderInfo
 	ListModels(ctx context.Context, provider string) ([]string, error)
+}
+
+type StreamingLLMClient interface {
+	ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error)
 }
 
 type ProviderInfo struct {
@@ -80,6 +85,32 @@ func (c *MultiLLMClient) Chat(ctx context.Context, provider, model, system, prom
 		return c.chatGemini(ctx, p, model, system, prompt, maxTokens)
 	default:
 		return c.chatOpenAI(ctx, p, model, system, prompt, maxTokens)
+	}
+}
+
+func (c *MultiLLMClient) ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {
+	p, ok := c.providers[provider]
+	if !ok {
+		return "", fmt.Errorf("unknown provider: %s", provider)
+	}
+	if p.APIKey == "" {
+		return "", fmt.Errorf("provider %s has no API key configured", provider)
+	}
+
+	switch p.Protocol {
+	case "openai", "openai_chat", "openai_chat_completions", "":
+		return c.chatOpenAIStream(ctx, p, model, system, prompt, maxTokens, onDelta)
+	default:
+		content, err := c.Chat(ctx, provider, model, system, prompt, maxTokens)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(content) != "" && onDelta != nil {
+			if err := onDelta(content); err != nil {
+				return content, err
+			}
+		}
+		return content, nil
 	}
 }
 
@@ -167,6 +198,80 @@ func (c *MultiLLMClient) chatOpenAI(ctx context.Context, p config.Provider, mode
 		return "", fmt.Errorf("empty response")
 	}
 	return result.Choices[0].Message.Content, nil
+}
+
+func (c *MultiLLMClient) chatOpenAIStream(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {
+	if model == "" {
+		model = p.DefaultModel
+	}
+	body := map[string]any{
+		"model":      model,
+		"max_tokens": maxTokens,
+		"stream":     true,
+		"messages": []map[string]string{
+			{"role": "system", "content": system},
+			{"role": "user", "content": prompt},
+		},
+	}
+	data, _ := json.Marshal(body)
+
+	url := p.BaseURL + "/chat/completions"
+	req, _ := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(data))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("%s API %d: %s", model, resp.StatusCode, string(respBody))
+	}
+
+	var full strings.Builder
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			break
+		}
+		var event struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return full.String(), fmt.Errorf("parse openai stream event: %w (event: %s)", err, payload)
+		}
+		for _, choice := range event.Choices {
+			if choice.Delta.Content == "" {
+				continue
+			}
+			full.WriteString(choice.Delta.Content)
+			if onDelta != nil {
+				if err := onDelta(choice.Delta.Content); err != nil {
+					return full.String(), err
+				}
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return full.String(), err
+	}
+	return full.String(), nil
 }
 
 func (c *MultiLLMClient) chatOpenAIResponses(ctx context.Context, p config.Provider, model, system, prompt string, maxTokens int) (string, error) {

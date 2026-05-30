@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
@@ -18,6 +19,8 @@ type discussionMockLLM struct {
 	calls     []discussionLLMCall
 	providers []discussion.ProviderInfo
 	responses []string
+	streams   [][]string
+	block     <-chan struct{}
 }
 
 type discussionLLMCall struct {
@@ -29,17 +32,65 @@ type discussionLLMCall struct {
 
 func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	m.mu.Unlock()
+
+	if m.block != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-m.block:
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nextResponseLocked(system, prompt), nil
+}
+
+func (m *discussionMockLLM) ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {
+	m.mu.Lock()
+	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	var chunks []string
+	if len(m.streams) > 0 {
+		chunks = append([]string(nil), m.streams[0]...)
+		m.streams = m.streams[1:]
+	}
+	m.mu.Unlock()
+	if len(chunks) == 0 {
+		m.mu.Lock()
+		response := m.nextResponseLocked(system, prompt)
+		m.mu.Unlock()
+		if strings.TrimSpace(response) != "" {
+			if err := onDelta(response); err != nil {
+				return response, err
+			}
+		}
+		return response, nil
+	}
+	var full strings.Builder
+	for _, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return full.String(), err
+		}
+		full.WriteString(chunk)
+		if err := onDelta(chunk); err != nil {
+			return full.String(), err
+		}
+	}
+	return full.String(), nil
+}
+
+func (m *discussionMockLLM) nextResponseLocked(system, prompt string) string {
 	if len(m.responses) > 0 {
 		response := m.responses[0]
 		m.responses = m.responses[1:]
-		return response, nil
+		return response
 	}
 	if strings.Contains(system, "consensus") || strings.Contains(prompt, "consensus") {
-		return "0.90", nil
+		return "0.90"
 	}
-	return "mock response", nil
+	return "mock response"
 }
 
 func (m *discussionMockLLM) ListProviders() []discussion.ProviderInfo {
@@ -71,6 +122,32 @@ func TestResolveDiscussionParticipantsKeepsManualParticipants(t *testing.T) {
 	}
 	if len(participants) != 1 || participants[0].Name != "Manual" {
 		t.Fatalf("manual participants were not preserved: %#v", participants)
+	}
+}
+
+func TestResolveDiscussionParticipantsFillsManualParticipantDefaults(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "ds", DefaultModel: "deepseek-v4-pro", Available: true},
+		},
+	}
+	req := StartDiscussionRequest{
+		Participants: []discussion.Participant{
+			{ID: "architecture_engineer", Name: "架构工程师", Role: "设计模块边界", System: "system"},
+			{ID: "custom-risk", Name: "风险审查", Role: "反方质疑", Provider: "manual", Model: "model", System: "risk"},
+		},
+	}
+	server := &Server{}
+
+	participants, err := server.resolveDiscussionParticipants(req, llm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if participants[0].Provider != "ds" || participants[0].Model != "deepseek-v4-pro" {
+		t.Fatalf("manual participant defaults not applied: %#v", participants[0])
+	}
+	if participants[1].Provider != "manual" || participants[1].Model != "model" {
+		t.Fatalf("explicit manual provider/model should be preserved: %#v", participants[1])
 	}
 }
 
@@ -431,6 +508,94 @@ func TestCreateDiscussionSessionCanStartIdleFromPreset(t *testing.T) {
 	if session.StreamURL == "" {
 		t.Fatalf("session missing stream url: %#v", session)
 	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if messages, ok := raw["messages"].([]any); !ok || len(messages) != 0 {
+		t.Fatalf("messages must be an empty array, got %#v", raw["messages"])
+	}
+	if artifacts, ok := raw["artifacts"].([]any); !ok || len(artifacts) != 0 {
+		t.Fatalf("artifacts must be an empty array, got %#v", raw["artifacts"])
+	}
+}
+
+func TestListDiscussionSessionsReturnsPersistedSessions(t *testing.T) {
+	server := &Server{
+		discussionCfg:      DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100},
+		discussionSessions: discussion.NewSessionStore(),
+		llmClient: &discussionMockLLM{
+			providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+		},
+	}
+	server.discussionSessions.Save(discussion.DiscussionSession{
+		ID:        "discussion-old",
+		Topic:     "第一场",
+		Stage:     discussion.StageDiscussion,
+		Status:    discussion.StatusWaitingUser,
+		CreatedAt: time.Now().Add(-time.Minute).UTC(),
+		UpdatedAt: time.Now().Add(-time.Minute).UTC(),
+	})
+	server.discussionSessions.Save(discussion.DiscussionSession{
+		ID:        "discussion-new",
+		Topic:     "第二场",
+		Stage:     discussion.StageDiscussion,
+		Status:    discussion.StatusWaitingUser,
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	})
+	router := server.Router()
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/discussions", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var sessions []discussion.DiscussionSession
+	if err := json.Unmarshal(rec.Body.Bytes(), &sessions); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) != 2 || sessions[0].ID != "discussion-new" || sessions[1].ID != "discussion-old" {
+		t.Fatalf("expected recent sessions first, got %#v", sessions)
+	}
+}
+
+func TestListDiscussionSessionsIncludesCreatedSessions(t *testing.T) {
+	server := &Server{
+		discussionCfg:      DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100},
+		discussionSessions: discussion.NewSessionStore(),
+		llmClient: &discussionMockLLM{
+			providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+		},
+	}
+	router := server.Router()
+	first := createTestDiscussionSession(t, router, `{
+		"topic":"第一场",
+		"participants":[{"id":"requirements_analyst","name":"需求分析师","role":"澄清目标","system":"system"}],
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+	second := createTestDiscussionSession(t, router, `{
+		"topic":"第二场",
+		"participants":[{"id":"architecture_engineer","name":"架构工程师","role":"设计方案","system":"system"}],
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/discussions", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var sessions []discussion.DiscussionSession
+	if err := json.Unmarshal(rec.Body.Bytes(), &sessions); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessions) < 2 || sessions[0].ID != second.ID || sessions[1].ID != first.ID {
+		t.Fatalf("expected recent sessions first, got %#v", sessions)
+	}
 }
 
 func TestDiscussionSessionRunRoundStopsAtWaitingUser(t *testing.T) {
@@ -462,9 +627,10 @@ func TestDiscussionSessionRunRoundStopsAtWaitingUser(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &actionResp); err != nil {
 		t.Fatal(err)
 	}
-	if actionResp.Stage != string(discussion.StageDiscussion) || actionResp.Status != string(discussion.StatusWaitingUser) {
-		t.Fatalf("expected discussion waiting_user, got %#v", actionResp)
+	if actionResp.Stage != string(discussion.StageDiscussion) || actionResp.Status != string(discussion.StatusRunning) {
+		t.Fatalf("expected discussion running response, got %#v", actionResp)
 	}
+	waitForDiscussionRunFinal(t, router, session.ID, actionResp.RunID)
 	got := getTestDiscussionSession(t, router, session.ID)
 	if got.Status != discussion.StatusWaitingUser || got.Stage != discussion.StageDiscussion {
 		t.Fatalf("session did not stop for user confirmation: %s/%s", got.Stage, got.Status)
@@ -475,8 +641,209 @@ func TestDiscussionSessionRunRoundStopsAtWaitingUser(t *testing.T) {
 	if len(got.Messages) != 4 {
 		t.Fatalf("expected one message per implementation_plan participant, got %d", len(got.Messages))
 	}
-	if len(got.Artifacts) != 0 {
-		t.Fatalf("run_round should not auto-generate artifacts before confirmation: %#v", got.Artifacts)
+	if findTestArtifact(got, discussion.ArtifactWorkingNote) == nil {
+		t.Fatalf("run_round should maintain a working note artifact: %#v", got.Artifacts)
+	}
+	if findTestArtifact(got, discussion.ArtifactSolutionDraft) != nil || findTestArtifact(got, discussion.ArtifactPlanDraft) != nil || findTestArtifact(got, discussion.ArtifactDispatchDraft) != nil {
+		t.Fatalf("run_round should not auto-generate solution/plan/dispatch artifacts before confirmation: %#v", got.Artifacts)
+	}
+}
+
+func TestDiscussionSessionRunRoundMaintainsWorkingNote(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+		responses: []string{
+			"结论：先明确 MVP 边界。\n风险：全网搜索范围过大。\n待确认：先做垂直搜索吗？",
+			"结论：采用 RAG 分层架构。\n约束：必须保留引用来源。\n下一步：后端评估 API。不要丢掉这个关键结论。",
+			"结论：API 需要异步任务状态。\n风险：长请求会超时。",
+			"结论：需要灰度与回滚。",
+		},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"AI 搜索引擎",
+		"preset_id":"implementation_plan",
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+	postStageAction(t, router, session.ID, "run_round", "round-note")
+
+	got := getTestDiscussionSession(t, router, session.ID)
+	note := findTestArtifact(got, discussion.ArtifactWorkingNote)
+	if note == nil {
+		t.Fatalf("expected working note artifact, got %#v", got.Artifacts)
+	}
+	if note.Content == "" || !strings.Contains(note.Content, "AI 搜索引擎") || !strings.Contains(note.Content, "RAG 分层架构") {
+		t.Fatalf("working note did not retain important context: %q", note.Content)
+	}
+	if note.Version != len(got.Messages) {
+		t.Fatalf("working note should update once per agent message, version=%d messages=%d", note.Version, len(got.Messages))
+	}
+	if len(note.SourceMessageIDs) != len(got.Messages) {
+		t.Fatalf("working note should reference all source messages, got %#v", note.SourceMessageIDs)
+	}
+}
+
+func TestSessionRoundPromptUsesWorkingNoteInsteadOfFullHistory(t *testing.T) {
+	longMessage := strings.Repeat("很长的历史内容", 120)
+	session := discussion.DiscussionSession{
+		ID:    "discussion-1",
+		Topic: "AI 搜索引擎",
+		Participants: []discussion.Participant{
+			{ID: "backend_engineer", Name: "后端工程师", Role: "API"},
+		},
+		Messages: []discussion.DiscussionMessage{
+			{ID: "m1", SenderType: discussion.SenderAgent, SenderID: "requirements_analyst", Content: longMessage, Round: 1, Stage: discussion.StageDiscussion},
+			{ID: "m2", SenderType: discussion.SenderAgent, SenderID: "architecture_engineer", Content: "保留这条最近短消息", Round: 1, Stage: discussion.StageDiscussion},
+		},
+		Artifacts: []discussion.DiscussionArtifact{
+			{
+				ID:      "discussion-1:working_note",
+				Type:    discussion.ArtifactWorkingNote,
+				Stage:   discussion.StageDiscussion,
+				Status:  discussion.ArtifactReady,
+				Content: "工作文档：当前共识是采用 RAG 分层架构，并保留引用来源。",
+			},
+		},
+	}
+
+	prompt := buildSessionRoundPrompt(session, session.Participants[0], 1)
+	if !strings.Contains(prompt, "工作文档：当前共识是采用 RAG 分层架构") {
+		t.Fatalf("prompt did not include working note: %s", prompt)
+	}
+	if strings.Contains(prompt, longMessage) {
+		t.Fatalf("prompt should not include full long history when working note exists")
+	}
+	if !strings.Contains(prompt, "保留这条最近短消息") {
+		t.Fatalf("prompt should keep recent compact source context: %s", prompt)
+	}
+}
+
+func TestDiscussionStageActionReturnsBeforeRoundCompletes(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+		block: block,
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"讨论室优化",
+		"preset_id":"implementation_plan",
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/stage-actions", strings.NewReader(`{
+			"action":"run_round",
+			"client_request_id":"round-async"
+		}`)))
+		done <- rec
+	}()
+
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(150 * time.Millisecond):
+		t.Fatal("stage action blocked while waiting for LLM round to finish")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var actionResp DiscussionStageActionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &actionResp); err != nil {
+		t.Fatal(err)
+	}
+	if actionResp.RunID == "" || actionResp.Status != string(discussion.StatusRunning) {
+		t.Fatalf("expected running action response with run id, got %#v", actionResp)
+	}
+
+	got := getTestDiscussionSession(t, router, session.ID)
+	if got.Status != discussion.StatusRunning || len(got.Messages) != 0 {
+		t.Fatalf("expected running session before blocked model returns, got %s with %d messages", got.Status, len(got.Messages))
+	}
+}
+
+func TestDiscussionSessionStreamEmitsMessageDeltas(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+		streams: [][]string{{"流式", "输出"}},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"讨论室优化",
+		"participants":[{"id":"architecture_engineer","name":"架构工程师","role":"设计方案","system":"system"}],
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+	action := postStageAction(t, router, session.ID, "run_round", "delta-round")
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/stream?run_id="+action.RunID, nil)
+	ctx, cancel := context.WithTimeout(req.Context(), time.Second)
+	defer cancel()
+	router.ServeHTTP(rec, req.WithContext(ctx))
+	output := rec.Body.String()
+	if !strings.Contains(output, `"type":"message_start"`) || !strings.Contains(output, `"type":"message_delta"`) {
+		t.Fatalf("stream missing message delta events: %s", output)
+	}
+	if !strings.Contains(output, `"message_text":"流式"`) || !strings.Contains(output, `"message_text":"输出"`) {
+		t.Fatalf("stream missing expected delta chunks: %s", output)
+	}
+	got := getTestDiscussionSession(t, router, session.ID)
+	if len(got.Messages) != 1 || got.Messages[0].Content != "流式输出" {
+		t.Fatalf("session should persist full streamed message, got %#v", got.Messages)
+	}
+}
+
+func TestDiscussionSessionStreamAssignsUniqueMessageIDsPerParticipant(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+		streams: [][]string{{"需求"}, {"架构"}},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"讨论室优化",
+		"participants":[
+			{"id":"requirements_analyst","name":"需求分析师","role":"澄清目标","system":"system"},
+			{"id":"architecture_engineer","name":"架构工程师","role":"设计方案","system":"system"}
+		],
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+	postStageAction(t, router, session.ID, "run_round", "unique-stream-ids")
+
+	got := getTestDiscussionSession(t, router, session.ID)
+	if len(got.Messages) != 2 {
+		t.Fatalf("expected two participant messages, got %#v", got.Messages)
+	}
+	wantIDs := []string{session.ID + "-msg-1", session.ID + "-msg-2"}
+	for index, message := range got.Messages {
+		if message.ID != wantIDs[index] {
+			t.Fatalf("message %d id = %q, want %q; messages=%#v", index, message.ID, wantIDs[index], got.Messages)
+		}
+	}
+	note := findTestArtifact(got, discussion.ArtifactWorkingNote)
+	if note == nil {
+		t.Fatal("expected working note artifact")
+	}
+	if strings.Join(note.SourceMessageIDs, ",") != strings.Join(wantIDs, ",") {
+		t.Fatalf("working note source ids = %#v, want %#v", note.SourceMessageIDs, wantIDs)
 	}
 }
 
@@ -503,17 +870,18 @@ func TestDiscussionSessionStageActionsCreateArtifacts(t *testing.T) {
 	if got.Stage != discussion.StageDispatch || got.Status != discussion.StatusWaitingUser {
 		t.Fatalf("expected dispatch waiting_user, got %s/%s", got.Stage, got.Status)
 	}
-	if len(got.Artifacts) != 3 {
-		t.Fatalf("expected three artifacts, got %#v", got.Artifacts)
-	}
 	wantTypes := []discussion.ArtifactType{discussion.ArtifactSolutionDraft, discussion.ArtifactPlanDraft, discussion.ArtifactDispatchDraft}
-	for i, want := range wantTypes {
-		if got.Artifacts[i].Type != want || got.Artifacts[i].Status != discussion.ArtifactReady || got.Artifacts[i].Version != 1 {
-			t.Fatalf("artifact %d mismatch: %#v", i, got.Artifacts[i])
+	for _, want := range wantTypes {
+		artifact := findTestArtifact(got, want)
+		if artifact == nil || artifact.Status != discussion.ArtifactReady || artifact.Version != 1 {
+			t.Fatalf("artifact %s mismatch: %#v", want, artifact)
 		}
-		if got.Artifacts[i].Content == "" {
-			t.Fatalf("artifact %d has empty content", i)
+		if artifact.Content == "" {
+			t.Fatalf("artifact %s has empty content", want)
 		}
+	}
+	if findTestArtifact(got, discussion.ArtifactWorkingNote) == nil {
+		t.Fatalf("expected working note to remain available: %#v", got.Artifacts)
 	}
 }
 
@@ -678,7 +1046,10 @@ func TestDiscussionSessionStreamReturnsSessionEvents(t *testing.T) {
 	action := postStageAction(t, router, session.ID, "generate_solution", "solution-1")
 
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/stream?run_id="+action.RunID, nil))
+	req := httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/stream?run_id="+action.RunID, nil)
+	ctx, cancel := context.WithTimeout(req.Context(), time.Second)
+	defer cancel()
+	router.ServeHTTP(rec, req.WithContext(ctx))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -716,6 +1087,15 @@ func getTestDiscussionSession(t *testing.T, router http.Handler, id string) disc
 	return session
 }
 
+func findTestArtifact(session discussion.DiscussionSession, artifactType discussion.ArtifactType) *discussion.DiscussionArtifact {
+	for index := range session.Artifacts {
+		if session.Artifacts[index].Type == artifactType {
+			return &session.Artifacts[index]
+		}
+	}
+	return nil
+}
+
 func postStageAction(t *testing.T, router http.Handler, id, action, clientRequestID string) DiscussionStageActionResponse {
 	t.Helper()
 	body := `{"action":"` + action + `","client_request_id":"` + clientRequestID + `"}`
@@ -728,5 +1108,39 @@ func postStageAction(t *testing.T, router http.Handler, id, action, clientReques
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
+	waitForDiscussionRunFinal(t, router, id, resp.RunID)
 	return resp
+}
+
+func waitForDiscussionRunFinal(t *testing.T, router http.Handler, id, runID string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/discussions/"+id+"/stream?run_id="+runID, nil)
+		ctx, cancel := context.WithTimeout(req.Context(), 60*time.Millisecond)
+		router.ServeHTTP(rec, req.WithContext(ctx))
+		cancel()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("stream status %d body %s", rec.Code, rec.Body.String())
+		}
+		for _, line := range strings.Split(rec.Body.String(), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var event discussion.DiscussionRunEvent
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatalf("decode stream event %q: %v", line, err)
+			}
+			if event.Type == "error" {
+				t.Fatalf("run failed: %s", event.Text)
+			}
+			if event.Type == "final" {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for discussion run %s", runID)
 }
