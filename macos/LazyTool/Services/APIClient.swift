@@ -272,12 +272,14 @@ public struct DiscussionSessionArtifact: Decodable, Equatable, Identifiable {
     public let status: String
     public let version: Int
     public let content: String
+    public let contentJSON: JSONValue?
     public let sourceMessageIDs: [String]
     public let error: String?
     public let updatedAt: Date
 
     private enum CodingKeys: String, CodingKey {
         case id, type, stage, status, version, content, error
+        case contentJSON = "content_json"
         case sourceMessageIDs = "source_message_ids"
         case updatedAt = "updated_at"
     }
@@ -287,13 +289,47 @@ public struct DiscussionMessagePostResponse: Decodable, Equatable {
     public let sessionID: String
     public let messageID: String
     public let classification: String
+    public let confidence: Double?
+    public let targetAgentIDs: [String]
     public let suggestedAction: String
+    public let reason: String?
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
         case messageID = "message_id"
         case classification
+        case confidence
+        case targetAgentIDs = "target_agent_ids"
         case suggestedAction = "suggested_action"
+        case reason
+    }
+}
+
+public enum JSONValue: Decodable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
     }
 }
 

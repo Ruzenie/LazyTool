@@ -17,6 +17,7 @@ type discussionMockLLM struct {
 	mu        sync.Mutex
 	calls     []discussionLLMCall
 	providers []discussion.ProviderInfo
+	responses []string
 }
 
 type discussionLLMCall struct {
@@ -30,6 +31,11 @@ func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, p
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	if len(m.responses) > 0 {
+		response := m.responses[0]
+		m.responses = m.responses[1:]
+		return response, nil
+	}
 	if strings.Contains(system, "consensus") || strings.Contains(prompt, "consensus") {
 		return "0.90", nil
 	}
@@ -312,6 +318,9 @@ func TestCreateDiscussionArtifactUsesSpecializedAgent(t *testing.T) {
 	if !strings.Contains(output, `"artifact_type":"plan"`) {
 		t.Fatalf("response missing artifact type: %s", output)
 	}
+	if !strings.Contains(output, `"content_json"`) {
+		t.Fatalf("response missing structured artifact content: %s", output)
+	}
 	if !strings.Contains(output, `"content":"mock response"`) {
 		t.Fatalf("response missing generated content: %s", output)
 	}
@@ -330,6 +339,41 @@ func TestCreateDiscussionArtifactUsesSpecializedAgent(t *testing.T) {
 	}
 	if !strings.Contains(calls[0].prompt, "阶段一：实现指挥台") {
 		t.Fatalf("artifact prompt missing plan draft: %q", calls[0].prompt)
+	}
+}
+
+func TestCreateDiscussionArtifactParsesStructuredJSON(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{`{"milestones":["后端持久化"],"tasks":[{"title":"实现 JSON store","goal":"重启恢复 session","validation":"go test ./internal/discussion/..."}],"dependencies":["session store"],"test_strategy":["持久化往返测试"],"rollback_points":["保留内存 store"]}`},
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+	}
+	server := &Server{
+		llmClient: llm,
+		discussionCfg: DiscussionCfg{
+			MaxTokensPerTurn: 512,
+		},
+	}
+	body := strings.NewReader(`{"topic":"讨论室优化","artifact_type":"plan","summary":"方案"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
+	rec := httptest.NewRecorder()
+
+	server.CreateDiscussionArtifact(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp DiscussionArtifactResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "后端持久化" {
+		t.Fatalf("expected summary content from structured json, got %q", resp.Content)
+	}
+	tasks, ok := resp.ContentJSON["tasks"].([]any)
+	if !ok || len(tasks) != 1 {
+		t.Fatalf("expected structured tasks, got %#v", resp.ContentJSON)
 	}
 }
 
@@ -503,6 +547,12 @@ func TestDiscussionSessionMessagesSupportMentionScopedRound(t *testing.T) {
 	if msgResp.Classification != "mention" || msgResp.SuggestedAction != "run_round" {
 		t.Fatalf("unexpected message classification: %#v", msgResp)
 	}
+	if msgResp.Confidence < 0.8 {
+		t.Fatalf("expected high mention confidence, got %f", msgResp.Confidence)
+	}
+	if len(msgResp.TargetAgentIDs) != 1 || msgResp.TargetAgentIDs[0] != "architecture_engineer" {
+		t.Fatalf("expected architecture engineer target, got %#v", msgResp.TargetAgentIDs)
+	}
 
 	before := len(llm.lastCalls())
 	postStageAction(t, router, session.ID, "run_round", "mention-round")
@@ -513,6 +563,41 @@ func TestDiscussionSessionMessagesSupportMentionScopedRound(t *testing.T) {
 	}
 	if !strings.Contains(newCalls[0].system, "架构工程师") {
 		t.Fatalf("mention did not target architecture engineer: %q", newCalls[0].system)
+	}
+}
+
+func TestDiscussionMessageClassificationDetectsStageCommands(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 1, MaxTokensPerTurn: 100}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"讨论室优化",
+		"preset_id":"implementation_plan",
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/discussions/"+session.ID+"/messages", strings.NewReader(`{
+		"content":"进入方案阶段，先总结一下",
+		"mode":"auto"
+	}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var msgResp DiscussionMessageResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &msgResp); err != nil {
+		t.Fatal(err)
+	}
+	if msgResp.Classification != "command" || msgResp.SuggestedAction != "generate_solution" {
+		t.Fatalf("expected generate_solution command, got %#v", msgResp)
+	}
+	if !strings.Contains(msgResp.Reason, "方案") {
+		t.Fatalf("classification reason should explain command cue: %#v", msgResp)
 	}
 }
 

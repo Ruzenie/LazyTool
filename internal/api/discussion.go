@@ -59,10 +59,11 @@ type DiscussionArtifactRequest struct {
 }
 
 type DiscussionArtifactResponse struct {
-	ArtifactType string `json:"artifact_type"`
-	Content      string `json:"content"`
-	AgentID      string `json:"agent_id"`
-	AgentName    string `json:"agent_name"`
+	ArtifactType string         `json:"artifact_type"`
+	Content      string         `json:"content"`
+	ContentJSON  map[string]any `json:"content_json"`
+	AgentID      string         `json:"agent_id"`
+	AgentName    string         `json:"agent_name"`
 }
 
 type DiscussionMessageRequest struct {
@@ -71,10 +72,13 @@ type DiscussionMessageRequest struct {
 }
 
 type DiscussionMessageResponse struct {
-	SessionID       string `json:"session_id"`
-	MessageID       string `json:"message_id"`
-	Classification  string `json:"classification"`
-	SuggestedAction string `json:"suggested_action"`
+	SessionID       string   `json:"session_id"`
+	MessageID       string   `json:"message_id"`
+	Classification  string   `json:"classification"`
+	Confidence      float64  `json:"confidence"`
+	TargetAgentIDs  []string `json:"target_agent_ids"`
+	SuggestedAction string   `json:"suggested_action"`
+	Reason          string   `json:"reason"`
 }
 
 type DiscussionStageActionRequest struct {
@@ -313,7 +317,12 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	classification := classifyDiscussionMessage(req.Mode, content)
+	session, ok := s.discussionStore().Get(id)
+	if !ok {
+		http.Error(w, "discussion session not found", http.StatusNotFound)
+		return
+	}
+	classification := classifyDiscussionMessage(req.Mode, content, session)
 	var messageID string
 	_, err := s.discussionStore().Update(id, func(session *discussion.DiscussionSession) error {
 		if session.Status == discussion.StatusRunning {
@@ -330,7 +339,7 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:  time.Now().UTC(),
 		})
 		session.Status = discussion.StatusWaitingUser
-		session.SuggestedNextAction = suggestedActionForMessage(classification)
+		session.SuggestedNextAction = classification.SuggestedAction
 		return nil
 	})
 	if err != nil {
@@ -340,8 +349,11 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, DiscussionMessageResponse{
 		SessionID:       id,
 		MessageID:       messageID,
-		Classification:  classification,
-		SuggestedAction: suggestedActionForMessage(classification),
+		Classification:  classification.Type,
+		Confidence:      classification.Confidence,
+		TargetAgentIDs:  classification.TargetAgentIDs,
+		SuggestedAction: classification.SuggestedAction,
+		Reason:          classification.Reason,
 	})
 }
 
@@ -442,10 +454,12 @@ func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	contentJSON := structuredArtifactContent(artifactType, content)
 
 	writeJSON(w, http.StatusOK, DiscussionArtifactResponse{
 		ArtifactType: artifactType,
-		Content:      strings.TrimSpace(content),
+		Content:      artifactDisplayContent(artifactType, contentJSON, content),
+		ContentJSON:  contentJSON,
 		AgentID:      agentID,
 		AgentName:    participant.Name,
 	})
@@ -623,13 +637,15 @@ func (s *Server) createSessionArtifact(sessionID, runID string, artifactType dis
 	if err != nil {
 		return events, err
 	}
+	contentJSON := structuredArtifactContent(string(artifactRequestType(artifactType)), content)
+	displayContent := artifactDisplayContent(string(artifactRequestType(artifactType)), contentJSON, content)
 	sourceIDs := make([]string, 0, len(session.Messages))
 	for _, message := range session.Messages {
 		sourceIDs = append(sourceIDs, message.ID)
 	}
 	var artifact discussion.DiscussionArtifact
 	updated, err := s.discussionStore().Update(session.ID, func(session *discussion.DiscussionSession) error {
-		artifact = upsertSessionArtifact(session, artifactType, stage, strings.TrimSpace(content), sourceIDs)
+		artifact = upsertSessionArtifact(session, artifactType, stage, displayContent, contentJSON, sourceIDs)
 		session.Stage = stage
 		session.Status = discussion.StatusWaitingUser
 		session.ActiveRunID = ""
@@ -709,11 +725,11 @@ func buildDiscussionArtifactPrompt(req DiscussionArtifactRequest) string {
 	}
 	switch strings.TrimSpace(req.ArtifactType) {
 	case "solution":
-		sb.WriteString("请生成结构化方案。必须包含：目标、约束、推荐方案、关键取舍、风险、待确认问题、验收标准。")
+		sb.WriteString("请生成结构化方案。只返回 JSON，不要 Markdown。字段：background_goal:string,constraints:[]string,recommended_solution:string,alternatives:[]string,risks:[]string,acceptance_criteria:[]string,open_questions:[]string。")
 	case "plan":
-		sb.WriteString("请把方案拆成可执行计划。必须包含：阶段、任务、依赖、涉及模块、验证方式、回滚点。")
+		sb.WriteString("请把方案拆成可执行计划。只返回 JSON，不要 Markdown。字段：milestones:[]string,tasks:[{title:string,goal:string,files:[]string,validation:string}],dependencies:[]string,test_strategy:[]string,rollback_points:[]string。")
 	case "dispatch":
-		sb.WriteString("请整理成可下发任务单草案，但不要执行。必须包含：任务标题、目标、上下文、建议执行者、验证命令、风险提示。")
+		sb.WriteString("请整理成可下发任务单草案，但不要执行。只返回 JSON，不要 Markdown。字段：task_title:string,objective:string,suggested_agent:string,input_context:string,verification_commands:[]string,risks:[]string。")
 	}
 	return sb.String()
 }
@@ -799,7 +815,122 @@ func currentSessionRound(session discussion.DiscussionSession) int {
 	return round
 }
 
-func classifyDiscussionMessage(mode, content string) string {
+type discussionInputClassification struct {
+	Type            string
+	Confidence      float64
+	TargetAgentIDs  []string
+	SuggestedAction string
+	Reason          string
+}
+
+func classifyDiscussionMessage(mode, content string, session discussion.DiscussionSession) discussionInputClassification {
+	normalizedMode := strings.TrimSpace(mode)
+	if normalizedMode == "auto" {
+		normalizedMode = ""
+	}
+	if normalizedMode != "" {
+		result := classifyDiscussionMessage("", content, session)
+		result.Type = normalizedMode
+		result.Confidence = 1
+		result.Reason = "user selected input mode"
+		if normalizedMode == "mention" && len(result.TargetAgentIDs) == 0 {
+			result.TargetAgentIDs = mentionedAgentIDs(content, session)
+		}
+		if normalizedMode == "all" {
+			result.TargetAgentIDs = participantIDs(session.Participants)
+		}
+		result.SuggestedAction = suggestedActionForMessage(result.Type)
+		return result
+	}
+	targets := mentionedAgentIDs(content, session)
+	if len(targets) > 0 {
+		return discussionInputClassification{
+			Type:            "mention",
+			Confidence:      0.92,
+			TargetAgentIDs:  targets,
+			SuggestedAction: "run_round",
+			Reason:          "matched @ mention to participant",
+		}
+	}
+	if looksLikeAll(content) {
+		return discussionInputClassification{
+			Type:            "all",
+			Confidence:      0.84,
+			TargetAgentIDs:  participantIDs(session.Participants),
+			SuggestedAction: "run_round",
+			Reason:          "matched all-participants cue",
+		}
+	}
+	if action, reason := stageCommandAction(content); action != "" {
+		return discussionInputClassification{
+			Type:            "command",
+			Confidence:      0.88,
+			SuggestedAction: action,
+			Reason:          reason,
+		}
+	}
+	return discussionInputClassification{
+		Type:            "opinion",
+		Confidence:      0.66,
+		SuggestedAction: "run_round",
+		Reason:          "treated as user opinion for discussion context",
+	}
+}
+
+func suggestedActionForMessage(classification string) string {
+	switch classification {
+	case "command":
+		return "generate_solution"
+	default:
+		return "run_round"
+	}
+}
+
+func mentionedAgentIDs(content string, session discussion.DiscussionSession) []string {
+	var ids []string
+	for _, participant := range session.Participants {
+		if participant.ID != "" && strings.Contains(content, participant.ID) {
+			ids = append(ids, participant.ID)
+			continue
+		}
+		if participant.Name != "" && strings.Contains(content, "@"+participant.Name) {
+			ids = append(ids, participant.ID)
+		}
+	}
+	return ids
+}
+
+func participantIDs(participants []discussion.Participant) []string {
+	ids := make([]string, 0, len(participants))
+	for _, participant := range participants {
+		if strings.TrimSpace(participant.ID) != "" {
+			ids = append(ids, participant.ID)
+		}
+	}
+	return ids
+}
+
+func looksLikeAll(content string) bool {
+	return strings.Contains(content, "大家") || strings.Contains(content, "全员") || strings.Contains(strings.ToLower(content), "everyone")
+}
+
+func stageCommandAction(content string) (string, string) {
+	if strings.Contains(content, "任务单") || strings.Contains(content, "下发") {
+		return "draft_dispatch", "matched 任务单/下发 command cue"
+	}
+	if strings.Contains(content, "拆") || strings.Contains(content, "计划") {
+		return "decompose_plan", "matched 拆分/计划 command cue"
+	}
+	if strings.Contains(content, "方案") || strings.Contains(content, "总结") {
+		return "generate_solution", "matched 方案/总结 command cue"
+	}
+	if strings.Contains(content, "暂停") || strings.Contains(content, "停止") || strings.Contains(strings.ToLower(content), "stop") {
+		return "pause", "matched pause command cue"
+	}
+	return "", ""
+}
+
+func legacyClassifyDiscussionMessage(mode, content string) string {
 	switch strings.TrimSpace(mode) {
 	case "command", "opinion", "mention", "all":
 		return strings.TrimSpace(mode)
@@ -812,15 +943,6 @@ func classifyDiscussionMessage(mode, content string) string {
 		return "command"
 	}
 	return "opinion"
-}
-
-func suggestedActionForMessage(classification string) string {
-	switch classification {
-	case "command":
-		return "generate_solution"
-	default:
-		return "run_round"
-	}
 }
 
 func suggestedNextStageAction(stage discussion.DiscussionStage) string {
@@ -952,7 +1074,113 @@ func artifactRequestType(artifactType discussion.ArtifactType) string {
 	}
 }
 
-func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType discussion.ArtifactType, stage discussion.DiscussionStage, content string, sourceIDs []string) discussion.DiscussionArtifact {
+func structuredArtifactContent(artifactType, raw string) map[string]any {
+	raw = strings.TrimSpace(raw)
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err == nil && parsed != nil {
+		return normalizeArtifactSchema(artifactType, parsed, raw)
+	}
+	return normalizeArtifactSchema(artifactType, map[string]any{"raw_text": raw}, raw)
+}
+
+func normalizeArtifactSchema(artifactType string, parsed map[string]any, raw string) map[string]any {
+	switch artifactType {
+	case "solution":
+		return map[string]any{
+			"background_goal":      stringValue(parsed["background_goal"], raw),
+			"constraints":          stringList(parsed["constraints"]),
+			"recommended_solution": stringValue(parsed["recommended_solution"], raw),
+			"alternatives":         stringList(parsed["alternatives"]),
+			"risks":                stringList(parsed["risks"]),
+			"acceptance_criteria":  stringList(parsed["acceptance_criteria"]),
+			"open_questions":       stringList(parsed["open_questions"]),
+		}
+	case "plan":
+		return map[string]any{
+			"milestones":      stringList(parsed["milestones"]),
+			"tasks":           taskList(parsed["tasks"]),
+			"dependencies":    stringList(parsed["dependencies"]),
+			"test_strategy":   stringList(parsed["test_strategy"]),
+			"rollback_points": stringList(parsed["rollback_points"]),
+		}
+	case "dispatch":
+		return map[string]any{
+			"task_title":            stringValue(parsed["task_title"], "讨论任务"),
+			"objective":             stringValue(parsed["objective"], raw),
+			"suggested_agent":       stringValue(parsed["suggested_agent"], ""),
+			"input_context":         stringValue(parsed["input_context"], raw),
+			"verification_commands": stringList(parsed["verification_commands"]),
+			"risks":                 stringList(parsed["risks"]),
+		}
+	default:
+		return map[string]any{"raw_text": raw}
+	}
+}
+
+func artifactDisplayContent(artifactType string, contentJSON map[string]any, raw string) string {
+	switch artifactType {
+	case "solution":
+		return stringValue(contentJSON["recommended_solution"], raw)
+	case "plan":
+		if milestones := stringList(contentJSON["milestones"]); len(milestones) > 0 {
+			return strings.Join(milestones, "\n")
+		}
+	case "dispatch":
+		title := stringValue(contentJSON["task_title"], "")
+		objective := stringValue(contentJSON["objective"], raw)
+		if title != "" && objective != "" {
+			return title + "\n" + objective
+		}
+	}
+	return strings.TrimSpace(raw)
+}
+
+func stringValue(value any, fallback string) string {
+	if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+		return strings.TrimSpace(text)
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func stringList(value any) []string {
+	if typed, ok := value.([]string); ok {
+		return append([]string(nil), typed...)
+	}
+	list, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	result := make([]string, 0, len(list))
+	for _, item := range list {
+		if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+			result = append(result, strings.TrimSpace(text))
+		}
+	}
+	return result
+}
+
+func taskList(value any) []map[string]any {
+	list, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	tasks := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		task, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		tasks = append(tasks, map[string]any{
+			"title":      stringValue(task["title"], ""),
+			"goal":       stringValue(task["goal"], ""),
+			"files":      stringList(task["files"]),
+			"validation": stringValue(task["validation"], ""),
+		})
+	}
+	return tasks
+}
+
+func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType discussion.ArtifactType, stage discussion.DiscussionStage, content string, contentJSON map[string]any, sourceIDs []string) discussion.DiscussionArtifact {
 	now := time.Now().UTC()
 	artifactID := session.ID + ":" + string(artifactType)
 	for i := range session.Artifacts {
@@ -961,6 +1189,7 @@ func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType d
 			session.Artifacts[i].Status = discussion.ArtifactReady
 			session.Artifacts[i].Version++
 			session.Artifacts[i].Content = content
+			session.Artifacts[i].ContentJSON = contentJSON
 			session.Artifacts[i].SourceMessageIDs = append([]string(nil), sourceIDs...)
 			session.Artifacts[i].Error = ""
 			session.Artifacts[i].UpdatedAt = now
@@ -974,6 +1203,7 @@ func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType d
 		Status:           discussion.ArtifactReady,
 		Version:          1,
 		Content:          content,
+		ContentJSON:      contentJSON,
 		SourceMessageIDs: append([]string(nil), sourceIDs...),
 		UpdatedAt:        now,
 	}

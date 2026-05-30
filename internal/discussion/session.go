@@ -1,7 +1,10 @@
 package discussion
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +90,7 @@ type DiscussionArtifact struct {
 	Status           ArtifactStatus  `json:"status"`
 	Version          int             `json:"version"`
 	Content          string          `json:"content"`
+	ContentJSON      map[string]any  `json:"content_json,omitempty"`
 	SourceMessageIDs []string        `json:"source_message_ids"`
 	Error            string          `json:"error,omitempty"`
 	UpdatedAt        time.Time       `json:"updated_at"`
@@ -110,6 +114,7 @@ type SessionStore struct {
 	sessions map[string]*DiscussionSession
 	runs     map[string][]DiscussionRunEvent
 	replays  map[string]StageActionReplay
+	path     string
 }
 
 type StageActionReplay struct {
@@ -127,11 +132,44 @@ func NewSessionStore() *SessionStore {
 	}
 }
 
+func NewPersistentSessionStore(path string) (*SessionStore, error) {
+	store := NewSessionStore()
+	store.path = strings.TrimSpace(path)
+	if store.path == "" {
+		return store, nil
+	}
+	data, err := os.ReadFile(store.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return store, nil
+		}
+		return nil, err
+	}
+	var snapshot sessionStoreSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil, err
+	}
+	for _, session := range snapshot.Sessions {
+		cloned := cloneSession(session)
+		store.sessions[cloned.ID] = &cloned
+	}
+	store.runs = map[string][]DiscussionRunEvent{}
+	for key, events := range snapshot.Runs {
+		store.runs[key] = cloneRunEvents(events)
+	}
+	store.replays = snapshot.Replays
+	if store.replays == nil {
+		store.replays = map[string]StageActionReplay{}
+	}
+	return store, nil
+}
+
 func (s *SessionStore) Save(session DiscussionSession) DiscussionSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	session = cloneSession(session)
 	s.sessions[session.ID] = &session
+	_ = s.saveLocked()
 	return cloneSession(session)
 }
 
@@ -156,6 +194,7 @@ func (s *SessionStore) Update(id string, fn func(*DiscussionSession) error) (Dis
 		return DiscussionSession{}, err
 	}
 	session.UpdatedAt = time.Now().UTC()
+	_ = s.saveLocked()
 	return cloneSession(*session), nil
 }
 
@@ -164,6 +203,7 @@ func (s *SessionStore) SaveRun(sessionID, runID string, events []DiscussionRunEv
 	defer s.mu.Unlock()
 	key := runKey(sessionID, runID)
 	s.runs[key] = cloneRunEvents(events)
+	_ = s.saveLocked()
 }
 
 func (s *SessionStore) GetRun(sessionID, runID string) []DiscussionRunEvent {
@@ -179,6 +219,7 @@ func (s *SessionStore) SaveReplay(sessionID, action, clientRequestID string, rep
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.replays[replayKey(sessionID, action, clientRequestID)] = replay
+	_ = s.saveLocked()
 }
 
 func (s *SessionStore) GetReplay(sessionID, action, clientRequestID string) (StageActionReplay, bool) {
@@ -197,6 +238,7 @@ func cloneSession(session DiscussionSession) DiscussionSession {
 	session.Artifacts = append([]DiscussionArtifact(nil), session.Artifacts...)
 	for i := range session.Artifacts {
 		session.Artifacts[i].SourceMessageIDs = append([]string(nil), session.Artifacts[i].SourceMessageIDs...)
+		session.Artifacts[i].ContentJSON = cloneMap(session.Artifacts[i].ContentJSON)
 	}
 	return session
 }
@@ -211,8 +253,63 @@ func cloneRunEvents(events []DiscussionRunEvent) []DiscussionRunEvent {
 		if cloned[i].Artifact != nil {
 			artifact := *cloned[i].Artifact
 			artifact.SourceMessageIDs = append([]string(nil), artifact.SourceMessageIDs...)
+			artifact.ContentJSON = cloneMap(artifact.ContentJSON)
 			cloned[i].Artifact = &artifact
 		}
+	}
+	return cloned
+}
+
+type sessionStoreSnapshot struct {
+	Sessions []DiscussionSession             `json:"sessions"`
+	Runs     map[string][]DiscussionRunEvent `json:"runs"`
+	Replays  map[string]StageActionReplay    `json:"replays"`
+}
+
+func (s *SessionStore) saveLocked() error {
+	if strings.TrimSpace(s.path) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	sessions := make([]DiscussionSession, 0, len(s.sessions))
+	for _, session := range s.sessions {
+		sessions = append(sessions, cloneSession(*session))
+	}
+	snapshot := sessionStoreSnapshot{
+		Sessions: sessions,
+		Runs:     map[string][]DiscussionRunEvent{},
+		Replays:  map[string]StageActionReplay{},
+	}
+	for key, events := range s.runs {
+		snapshot.Runs[key] = cloneRunEvents(events)
+	}
+	for key, replay := range s.replays {
+		snapshot.Replays[key] = replay
+	}
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func cloneMap(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var cloned map[string]any
+	if err := json.Unmarshal(data, &cloned); err != nil {
+		return nil
 	}
 	return cloned
 }

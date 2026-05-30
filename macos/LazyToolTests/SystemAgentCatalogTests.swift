@@ -353,7 +353,7 @@ struct SystemAgentCatalogTests {
         {"type":"message","id":"discussion-1","run_id":"run-1","stage":"discussion","status":"running","message":{"id":"m1","sender_type":"agent","sender_id":"architecture_engineer","content":"先做 session","round":1,"stage":"discussion","created_at":"2026-05-30T12:00:00Z"}}
         """.data(using: .utf8)!
         let artifactJSON = """
-        {"type":"artifact_updated","id":"discussion-1","run_id":"run-1","stage":"solution","status":"waiting_user","artifact":{"id":"a1","type":"solution_draft","stage":"solution","status":"ready","version":1,"content":"方案草案","source_message_ids":["m1"],"updated_at":"2026-05-30T12:00:00Z"}}
+        {"type":"artifact_updated","id":"discussion-1","run_id":"run-1","stage":"solution","status":"waiting_user","artifact":{"id":"a1","type":"solution_draft","stage":"solution","status":"ready","version":1,"content":"方案草案","content_json":{"recommended_solution":"方案草案","risks":["持久化失败"]},"source_message_ids":["m1"],"updated_at":"2026-05-30T12:00:00Z"}}
         """.data(using: .utf8)!
 
         let messageEvent = try JSONDecoder.lazyTool.decode(DiscussionStreamEvent.self, from: messageJSON)
@@ -363,6 +363,21 @@ struct SystemAgentCatalogTests {
         #expect(messageEvent.message == nil)
         #expect(artifactEvent.artifact?.type == "solution_draft")
         #expect(artifactEvent.artifact?.content == "方案草案")
+        #expect(artifactEvent.artifact?.contentJSON != nil)
+    }
+
+    @Test("message post response decodes moderator classification details")
+    func messagePostResponseDecodesClassificationDetails() throws {
+        let json = """
+        {"session_id":"discussion-1","message_id":"m1","classification":"mention","confidence":0.92,"target_agent_ids":["architecture_engineer"],"suggested_action":"run_round","reason":"matched @ mention to participant"}
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder.lazyTool.decode(DiscussionMessagePostResponse.self, from: json)
+
+        #expect(response.classification == "mention")
+        #expect(response.confidence == 0.92)
+        #expect(response.targetAgentIDs == ["architecture_engineer"])
+        #expect(response.reason == "matched @ mention to participant")
     }
 
     @MainActor

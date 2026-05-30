@@ -49,6 +49,10 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	if bus == nil {
 		bus = core.NewEventBus()
 	}
+	discussionStore, err := discussion.NewPersistentSessionStore(filepath.Join(userAutomationDirectory(), "discussion_sessions.json"))
+	if err != nil {
+		discussionStore = discussion.NewSessionStore()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		store:              store,
@@ -60,7 +64,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		cfgPath:            cfgPath,
 		llmClient:          llm,
 		cancel:             cancel,
-		discussionSessions: discussion.NewSessionStore(),
+		discussionSessions: discussionStore,
 	}
 	automationDir := userAutomationDirectory()
 	automationStore := automation.NewStore(automationDir)
