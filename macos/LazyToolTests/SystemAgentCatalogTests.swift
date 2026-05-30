@@ -277,6 +277,30 @@ struct SystemAgentCatalogTests {
         #expect(viewModel.discussions[0].messages[0].content == "我想先拿方案再拆计划")
         #expect(viewModel.discussions[0].messages[0].round == 1)
     }
+
+    @MainActor
+    @Test("APIClient starts hosted agent session with explicit mode")
+    func apiClientStartsHostedAgentSessionWithExplicitMode() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/agent-sessions"] = """
+        {"id":"s1","executor":"codex","mode":"headless","workdir":"/tmp/project","status":"running","pid":1,"transcript":"","messages":[],"waiting_input":false,"processing":false,"started_at":"2026-05-30T12:00:00Z","last_activity":"2026-05-30T12:00:00Z"}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+
+        let session = try await client.startAgentSession(
+            executor: "codex",
+            workdir: "/tmp/project",
+            prompt: "执行讨论任务",
+            mode: HostedAgentSession.SessionMode.headless.rawValue
+        )
+
+        let body = try #require(recorder.requests["/api/agent-sessions"])
+        #expect(body["executor"] as? String == "codex")
+        #expect(body["workdir"] as? String == "/tmp/project")
+        #expect(body["prompt"] as? String == "执行讨论任务")
+        #expect(body["mode"] as? String == "headless")
+        #expect(session.mode == .headless)
+    }
 }
 
 private func mockSession(recorder: MockURLProtocol.Recorder) -> URLSession {

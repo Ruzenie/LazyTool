@@ -5,6 +5,10 @@ public struct DiscussionChatView: View {
     public let discussion: Discussion
     public let appState: AppState?
     @State private var selectedArtifactTab: ArtifactTab = .solution
+    @State private var selectedExecutor = "codex"
+    @State private var executionWorkdir = ""
+    @State private var isExecutingDispatch = false
+    @State private var executionError: String?
     @State private var copyFeedback: String?
     @State private var humanDraft = ""
     @FocusState private var isHumanInputFocused: Bool
@@ -339,6 +343,9 @@ public struct DiscussionChatView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     artifactContent(snapshot)
+                    if selectedArtifactTab == .dispatch {
+                        dispatchExecutionControls(snapshot)
+                    }
                     followUpActions(snapshot)
                 }
                 .padding(14)
@@ -460,6 +467,82 @@ public struct DiscussionChatView: View {
         .overlay {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private func dispatchExecutionControls(_ snapshot: DiscussionCommandSnapshot) -> some View {
+        let ready = canExecuteDispatch(snapshot)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                Text("托管执行")
+                    .font(Theme.sectionTitleFont())
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer()
+                StatusPill(ready ? "需确认" : "缺少计划", color: ready ? Theme.warning : Theme.textTertiary)
+            }
+
+            HStack(spacing: 10) {
+                Text("执行器")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Picker("", selection: $selectedExecutor) {
+                    Text("Codex").tag("codex")
+                    Text("Claude Code").tag("claude-code")
+                    Text("OpenCode").tag("opencode")
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            DirectoryPickerField("项目目录（可选）", path: $executionWorkdir)
+
+            Button {
+                executeDispatch()
+            } label: {
+                HStack(spacing: 8) {
+                    if isExecutingDispatch {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "play.fill")
+                    }
+                    Text(isExecutingDispatch ? "启动中" : "启动托管执行")
+                        .lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .tint(Theme.primary)
+            .disabled(!ready || isExecutingDispatch || appState == nil)
+            .help("用当前任务单或计划草案启动一个结构化 Agent 会话")
+
+            Text(ready ? "会创建 \(selectedExecutorLabel) 对话会话，并把方案、计划和任务单作为初始指令。" : "先整理任务单或拆分计划后再下发执行。")
+                .font(Theme.metadataFont())
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let executionError {
+                Text(executionError)
+                    .font(Theme.metadataFont())
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(ready ? Theme.primary.opacity(0.16) : Theme.separator, lineWidth: Theme.hairline)
         }
     }
 
@@ -696,8 +779,55 @@ public struct DiscussionChatView: View {
         appState.discussionVM.addHumanMessage(text, to: discussion.id)
     }
 
+    private func executeDispatch() {
+        guard let appState else { return }
+        let dispatchDraft = DiscussionDispatchDraft(discussion: discussion, workdir: executionWorkdir)
+        guard dispatchDraft.isReady else { return }
+
+        Task {
+            await MainActor.run {
+                isExecutingDispatch = true
+                executionError = nil
+            }
+            do {
+                let session = try await appState.apiClient.startAgentSession(
+                    executor: selectedExecutor,
+                    workdir: dispatchDraft.trimmedWorkdir,
+                    prompt: dispatchDraft.prompt,
+                    mode: HostedAgentSession.SessionMode.headless.rawValue
+                )
+                await MainActor.run {
+                    appState.hostedAgentVM.select(session)
+                    appState.discussionVM.markExecuted(discussion.id)
+                    appState.currentPage = .agents
+                    appState.addNotification(
+                        title: "讨论任务已启动托管执行",
+                        message: "已创建 \(selectedExecutorLabel) 对话会话。",
+                        level: .success,
+                        page: .agents
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    executionError = error.localizedDescription
+                    appState.addNotification(
+                        title: "讨论任务启动失败",
+                        message: error.localizedDescription,
+                        level: .error,
+                        page: .discussion
+                    )
+                }
+            }
+            await MainActor.run { isExecutingDispatch = false }
+        }
+    }
+
     private func isGenerating(_ type: DiscussionArtifactType) -> Bool {
         appState?.discussionVM.isGeneratingArtifact(discussion.id, type: type) ?? false
+    }
+
+    private func canExecuteDispatch(_ snapshot: DiscussionCommandSnapshot) -> Bool {
+        snapshot.dispatchDraft != nil || snapshot.planDraft != nil
     }
 
     private func artifactButtonTitle(_ type: DiscussionArtifactType) -> String {
@@ -732,6 +862,14 @@ public struct DiscussionChatView: View {
         计划拆分：
         \(steps.isEmpty ? "暂无拆分计划" : steps)
         """
+    }
+
+    private var selectedExecutorLabel: String {
+        switch selectedExecutor {
+        case "claude-code": "Claude Code"
+        case "opencode": "OpenCode"
+        default: "Codex"
+        }
     }
 
     private enum ArtifactTab: String, CaseIterable, Identifiable {

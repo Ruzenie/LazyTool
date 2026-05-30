@@ -102,6 +102,61 @@ struct DiscussionCommandCenterTests {
         #expect(message.isHumanInput)
     }
 
+    @Test("dispatch draft builds executor prompt from discussion artifacts")
+    func dispatchDraftBuildsExecutorPromptFromDiscussionArtifacts() {
+        let discussion = makeDiscussion(
+            status: .consensus,
+            summary: "最终共识",
+            solutionDraft: "方案草案",
+            planDraft: "1. 先改模型\n2. 再改 UI",
+            dispatchDraft: "执行任务单"
+        )
+
+        let draft = DiscussionDispatchDraft(discussion: discussion, workdir: " /tmp/project ")
+
+        #expect(draft.isReady)
+        #expect(draft.trimmedWorkdir == "/tmp/project")
+        #expect(draft.prompt.contains("讨论主题：\n讨论室优化"))
+        #expect(draft.prompt.contains("最终共识：\n最终共识"))
+        #expect(draft.prompt.contains("方案草案：\n方案草案"))
+        #expect(draft.prompt.contains("拆分计划：\n1. 先改模型\n2. 再改 UI"))
+        #expect(draft.prompt.contains("下发任务单：\n执行任务单"))
+    }
+
+    @Test("dispatch draft can use plan when dispatch artifact is missing")
+    func dispatchDraftCanUsePlanWhenDispatchArtifactIsMissing() {
+        let discussion = makeDiscussion(
+            status: .consensus,
+            summary: nil,
+            solutionDraft: nil,
+            planDraft: "实现显式启动按钮",
+            dispatchDraft: nil
+        )
+
+        let draft = DiscussionDispatchDraft(discussion: discussion)
+
+        #expect(draft.isReady)
+        #expect(draft.prompt.contains("拆分计划：\n实现显式启动按钮"))
+        #expect(!draft.prompt.contains("下发任务单："))
+    }
+
+    @Test("dispatch draft is not ready without artifacts")
+    func dispatchDraftIsNotReadyWithoutArtifacts() {
+        let discussion = makeDiscussion(
+            status: .active,
+            messages: [],
+            summary: nil,
+            solutionDraft: nil,
+            planDraft: nil,
+            dispatchDraft: nil
+        )
+
+        let draft = DiscussionDispatchDraft(discussion: discussion)
+
+        #expect(!draft.isReady)
+        #expect(draft.prompt.isEmpty)
+    }
+
     private func makeDiscussion(
         status: Discussion.DiscussionStatus,
         currentRound: Int = 1,
