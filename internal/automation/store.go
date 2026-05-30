@@ -55,6 +55,16 @@ func (s *Store) GetPreview(id string) (Preview, bool) {
 	return clonePreview(preview), true
 }
 
+func (s *Store) GetPreviewRaw(id string) (Preview, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	preview, ok := s.previews[id]
+	if !ok {
+		return Preview{}, false
+	}
+	return clonePreview(preview), true
+}
+
 func (s *Store) IsWhitelisted(key WhitelistKey) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

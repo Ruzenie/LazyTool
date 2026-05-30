@@ -100,7 +100,10 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespo
 	if !s.configured() {
 		return ExecuteResponse{}, toolError(ErrBackendUnavailable)
 	}
-	preview, ok := s.store.GetPreview(req.PreviewID)
+	preview, expired, ok := s.getPreview(req.PreviewID)
+	if !ok && expired {
+		return ExecuteResponse{}, toolError(ErrPreviewExpired)
+	}
 	if !ok {
 		return ExecuteResponse{}, toolError(ErrPreviewNotFound)
 	}
@@ -130,15 +133,18 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespo
 	}
 	receipt, execErr := def.Executor.Execute(ctx, toolCtx, preview)
 	receipt = fillReceiptDefaults(receipt, preview, s.now())
-	if execErr != nil {
+	if execErr != nil || receipt.Status != "success" {
 		if receipt.Status == "" || receipt.Status == "success" {
 			receipt.Status = "failed"
 		}
-		if receipt.Summary == "" {
+		if execErr != nil && receipt.Summary == "" {
 			receipt.Summary = execErr.Error()
 		}
-		if receipt.Error == "" {
+		if execErr != nil && receipt.Error == "" {
 			receipt.Error = execErr.Error()
+		}
+		if receipt.Error == "" {
+			receipt.Error = receipt.Status
 		}
 	}
 	if auditErr := s.store.AppendAudit(auditEntry(receipt, preview)); auditErr != nil {
@@ -146,9 +152,9 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest) (ExecuteRespo
 		err.Message = auditErr.Error()
 		return ExecuteResponse{Receipt: receipt}, &err
 	}
-	if execErr != nil {
+	if execErr != nil || receipt.Status != "success" {
 		err := ErrExecutionFailed
-		err.Message = execErr.Error()
+		err.Message = receipt.Error
 		return ExecuteResponse{Receipt: receipt}, &err
 	}
 	if receipt.Status == "success" && req.RememberForLowRisk && def.AllowWhitelist && def.Risk == RiskLow {
@@ -170,6 +176,17 @@ func (s *Service) Audit(limit int) ([]automation.AuditEntry, error) {
 
 func (s *Service) configured() bool {
 	return s != nil && s.registry != nil && s.store != nil && s.permissions != nil
+}
+
+func (s *Service) getPreview(id string) (automation.Preview, bool, bool) {
+	preview, ok := s.store.GetPreviewRaw(id)
+	if !ok {
+		return automation.Preview{}, false, false
+	}
+	if !preview.ExpiresAt.IsZero() && s.now().After(preview.ExpiresAt) {
+		return automation.Preview{}, true, false
+	}
+	return preview, false, true
 }
 
 func (s *Service) checkPermissions(permissions []Permission) *ToolError {
@@ -242,14 +259,44 @@ func cloneInput(input map[string]any) map[string]any {
 	}
 	cloned := make(map[string]any, len(input))
 	for key, value := range input {
-		cloned[key] = value
+		cloned[key] = cloneInputValue(value)
 	}
 	return cloned
+}
+
+func cloneInputValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cloned := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			cloned[key] = cloneInputValue(nested)
+		}
+		return cloned
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, nested := range typed {
+			cloned[index] = cloneInputValue(nested)
+		}
+		return cloned
+	case map[string]string:
+		cloned := make(map[string]string, len(typed))
+		for key, nested := range typed {
+			cloned[key] = nested
+		}
+		return cloned
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return value
+	}
 }
 
 func fillReceiptDefaults(receipt automation.Receipt, preview automation.Preview, now time.Time) automation.Receipt {
 	if receipt.ID == "" {
 		receipt.ID = fmt.Sprintf("automation-%d", now.UnixNano())
+	}
+	if receipt.Status == "" {
+		receipt.Status = "success"
 	}
 	if receipt.PreviewID == "" {
 		receipt.PreviewID = preview.ID

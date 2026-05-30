@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/automation"
 )
@@ -161,6 +162,115 @@ func TestServiceFailedExecutionReturnsExecutionFailedAndDoesNotWhitelist(t *test
 	}
 }
 
+func TestServiceExecuteNormalizesEmptyReceiptStatusToSuccess(t *testing.T) {
+	service := newTestService(t, ExecutorFunc(func(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error) {
+		return automation.Receipt{}, nil
+	}), RiskLow, true)
+	preview := mustPreview(t, service, "https://example.com")
+
+	resp, toolErr := service.Execute(context.Background(), ExecuteRequest{
+		PreviewID: preview.ID,
+		Confirmed: true,
+	})
+
+	if toolErr != nil {
+		t.Fatal(toolErr)
+	}
+	if resp.Receipt.Status != "success" {
+		t.Fatalf("empty status should be normalized to success: %#v", resp.Receipt)
+	}
+}
+
+func TestServiceExecuteTreatsFailedReceiptWithNilErrorAsExecutionFailed(t *testing.T) {
+	service := newTestService(t, ExecutorFunc(func(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error) {
+		return automation.Receipt{Status: "failed", Error: "boom"}, nil
+	}), RiskLow, true)
+	preview := mustPreview(t, service, "https://example.com")
+
+	resp, toolErr := service.Execute(context.Background(), ExecuteRequest{
+		PreviewID:          preview.ID,
+		Confirmed:          true,
+		RememberForLowRisk: true,
+	})
+
+	if toolErr == nil || toolErr.Code != ErrExecutionFailed.Code {
+		t.Fatalf("expected execution failed, got %#v", toolErr)
+	}
+	if resp.Receipt.Status != "failed" || resp.Receipt.Error != "boom" {
+		t.Fatalf("failed receipt should be preserved: %#v", resp.Receipt)
+	}
+	again := mustPreview(t, service, "https://example.com")
+	if again.Whitelisted {
+		t.Fatalf("failed receipt should not whitelist: %#v", again)
+	}
+}
+
+func TestServiceExecuteTreatsNonSuccessReceiptWithNilErrorAsExecutionFailed(t *testing.T) {
+	service := newTestService(t, ExecutorFunc(func(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error) {
+		return automation.Receipt{Status: "cancelled", Error: "cancelled by executor"}, nil
+	}), RiskLow, true)
+	preview := mustPreview(t, service, "https://example.com")
+
+	resp, toolErr := service.Execute(context.Background(), ExecuteRequest{
+		PreviewID: preview.ID,
+		Confirmed: true,
+	})
+
+	if toolErr == nil || toolErr.Code != ErrExecutionFailed.Code {
+		t.Fatalf("expected execution failed, got %#v", toolErr)
+	}
+	if resp.Receipt.Status != "cancelled" {
+		t.Fatalf("non-success receipt status should be preserved: %#v", resp.Receipt)
+	}
+}
+
+func TestServiceExecuteDistinguishesExpiredPreview(t *testing.T) {
+	service := newTestService(t, &recordingExecutor{}, RiskLow, true)
+	preview := mustPreview(t, service, "https://example.com")
+	preview.ExpiresAt = time.Now().Add(-time.Minute)
+	service.store.SavePreview(preview)
+
+	_, toolErr := service.Execute(context.Background(), ExecuteRequest{
+		PreviewID: preview.ID,
+		Confirmed: true,
+	})
+
+	if toolErr == nil || toolErr.Code != ErrPreviewExpired.Code {
+		t.Fatalf("expected preview expired, got %#v", toolErr)
+	}
+}
+
+func TestServicePreviewRecursivelyClonesResponseInput(t *testing.T) {
+	service := newTestService(t, &recordingExecutor{}, RiskLow, true)
+	input := map[string]any{
+		"url": "https://example.com",
+		"meta": map[string]any{
+			"title": "original",
+			"tags":  []any{"one"},
+		},
+	}
+
+	resp, toolErr := service.Preview(PreviewRequest{
+		ToolName: "browser.open_url",
+		Input:    input,
+		Caller:   Caller{Type: "agent", ID: "codex", Scope: "agent:codex"},
+	})
+	if toolErr != nil {
+		t.Fatal(toolErr)
+	}
+
+	input["meta"].(map[string]any)["title"] = "mutated"
+	input["meta"].(map[string]any)["tags"].([]any)[0] = "mutated"
+
+	meta := resp.Preview.Input["meta"].(map[string]any)
+	if meta["title"] != "original" {
+		t.Fatalf("nested map should be cloned: %#v", resp.Preview.Input)
+	}
+	if meta["tags"].([]any)[0] != "one" {
+		t.Fatalf("nested slice should be cloned: %#v", resp.Preview.Input)
+	}
+}
+
 func TestServiceMediumRiskDoesNotWhitelistAndAlwaysRequiresConfirmation(t *testing.T) {
 	service := newTestService(t, &recordingExecutor{}, RiskMedium, true)
 	preview := mustPreview(t, service, "https://example.com")
@@ -207,6 +317,7 @@ func newTestService(t *testing.T, exec Executor, risk RiskLevel, allowWhitelist 
 		InputSchema: Schema{Type: "object", Properties: map[string]SchemaProperty{
 			"url":    {Type: "string"},
 			"target": {Type: "string"},
+			"meta":   {Type: "object"},
 		}, Required: []string{"url"}},
 		Risk:            risk,
 		Permissions:     []Permission{automation.PermissionAutomation, automation.PermissionNetwork},
