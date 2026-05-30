@@ -7,6 +7,7 @@ public struct NewDiscussionView: View {
 
     @State private var topic = ""
     @State private var maxRounds = 3
+    @State private var maxRoundsText = "3"
     @State private var providers: [LLMProviderInfo] = []
     @State private var systemAgents: [SystemAgent] = []
     @State private var discussionPresets: [DiscussionPreset] = []
@@ -96,11 +97,12 @@ public struct NewDiscussionView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                ForEach([2, 3, 5, 8], id: \.self) { round in
+                ForEach(DiscussionRoundSelection.presets, id: \.self) { round in
                     DiscussionPillButton(title: "\(round)", isSelected: maxRounds == round) {
-                        maxRounds = round
+                        setMaxRounds(round)
                     }
                 }
+                roundInput
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -123,13 +125,40 @@ public struct NewDiscussionView: View {
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                DiscussionGhostButton(title: usePreset ? "改为自定义" : "添加角色", icon: usePreset ? "slider.horizontal.3" : "plus") {
-                    if usePreset {
+                if usePreset {
+                    DiscussionGhostButton(title: "改为自定义", icon: "slider.horizontal.3") {
                         usePreset = false
-                    } else {
+                    }
+                } else {
+                    if !discussionPresets.isEmpty {
+                        DiscussionGhostButton(title: "使用预设", icon: "rectangle.stack") {
+                            restorePresetMode()
+                        }
+                    }
+                    DiscussionGhostButton(title: "添加角色", icon: "plus") {
                         addRole()
                     }
                 }
+            }
+
+            if !usePreset, !discussionPresets.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("当前为自定义角色，可随时切回已调教的系统 Agent 预设。")
+                        .font(Theme.metadataFont())
+                    Spacer()
+                    Button("使用预设") {
+                        restorePresetMode()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.horizontal, 12)
+                .frame(height: 34)
+                .background(Theme.primarySoft.opacity(0.4))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             }
 
             if usePreset, let preset = selectedPreset {
@@ -215,6 +244,8 @@ public struct NewDiscussionView: View {
 
     private func startDiscussion() {
         localError = nil
+        let selectedMaxRounds = DiscussionRoundSelection.normalized(maxRoundsText, fallback: maxRounds)
+        setMaxRounds(selectedMaxRounds)
         guard canStart else {
             localError = usePreset ? "需要填写讨论目标，并至少选择两个系统 Agent。" : "需要填写讨论目标，并至少配置两个完整 AI 角色。"
             return
@@ -225,7 +256,7 @@ public struct NewDiscussionView: View {
                     topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
                     preset: preset,
                     selectedAgentIDs: selectedAgentIDs,
-                    maxRounds: maxRounds
+                    maxRounds: selectedMaxRounds
                 )
             }
             return
@@ -243,7 +274,7 @@ public struct NewDiscussionView: View {
         Task {
             await viewModel.createDiscussion(
                 topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
-                maxRounds: maxRounds,
+                maxRounds: selectedMaxRounds,
                 participants: participants
             )
         }
@@ -265,8 +296,10 @@ public struct NewDiscussionView: View {
                         .foregroundStyle(Theme.textTertiary)
                 }
                 Spacer()
-                DiscussionPillButton(title: usePreset ? "使用预设" : "自定义角色", isSelected: usePreset) {
-                    usePreset.toggle()
+                if !usePreset, !discussionPresets.isEmpty {
+                    DiscussionGhostButton(title: "返回预设", icon: "rectangle.stack") {
+                        restorePresetMode()
+                    }
                 }
             }
 
@@ -288,7 +321,7 @@ public struct NewDiscussionView: View {
                         ) {
                             selectedPresetID = preset.id
                             usePreset = true
-                            maxRounds = preset.recommendedRounds
+                            setMaxRounds(preset.recommendedRounds)
                             selectedSystemAgentIDs = Set(preset.agentIDs)
                         }
                     }
@@ -371,6 +404,7 @@ public struct NewDiscussionView: View {
             }
             if selectedSystemAgentIDs.isEmpty, let selectedPreset {
                 selectedSystemAgentIDs = Set(selectedPreset.agentIDs)
+                setMaxRounds(selectedPreset.recommendedRounds)
             }
             if discussionPresets.isEmpty {
                 usePreset = false
@@ -474,6 +508,64 @@ public struct NewDiscussionView: View {
             selectedSystemAgentIDs.insert(id)
             localError = nil
         }
+    }
+
+    private var roundInput: some View {
+        HStack(spacing: 6) {
+            TextField("自定义", text: $maxRoundsText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .multilineTextAlignment(.center)
+                .frame(width: 54, height: 30)
+                .background(Theme.panelBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(isCustomRound ? Theme.primary.opacity(0.24) : Theme.separator, lineWidth: Theme.hairline)
+                }
+                .onSubmit(normalizeRoundInput)
+                .onChange(of: maxRoundsText) { _, newValue in
+                    let filtered = newValue.filter(\.isNumber)
+                    if filtered != newValue {
+                        maxRoundsText = filtered
+                    }
+                    if let value = Int(filtered),
+                       (DiscussionRoundSelection.minimum...DiscussionRoundSelection.maximum).contains(value) {
+                        maxRounds = value
+                    }
+                }
+                .help("自定义轮次，范围 2-8")
+            Stepper("", value: $maxRounds, in: DiscussionRoundSelection.minimum...DiscussionRoundSelection.maximum)
+                .labelsHidden()
+                .frame(width: 48)
+                .onChange(of: maxRounds) { _, newValue in
+                    maxRoundsText = "\(DiscussionRoundSelection.normalized(newValue))"
+                }
+        }
+    }
+
+    private var isCustomRound: Bool {
+        !DiscussionRoundSelection.presets.contains(maxRounds)
+    }
+
+    private func setMaxRounds(_ value: Int) {
+        maxRounds = DiscussionRoundSelection.normalized(value)
+        maxRoundsText = "\(maxRounds)"
+    }
+
+    private func normalizeRoundInput() {
+        setMaxRounds(DiscussionRoundSelection.normalized(maxRoundsText, fallback: maxRounds))
+    }
+
+    private func restorePresetMode() {
+        usePreset = true
+        guard let selectedPreset else { return }
+        selectedSystemAgentIDs = SystemAgentSelection.restoredPresetIDs(
+            presetIDs: selectedPreset.agentIDs,
+            currentIDs: selectedAgentIDs
+        )
+        setMaxRounds(selectedPreset.recommendedRounds)
+        localError = nil
     }
 
     private func categoryLabel(_ category: String) -> String {

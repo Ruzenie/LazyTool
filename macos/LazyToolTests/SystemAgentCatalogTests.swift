@@ -254,6 +254,24 @@ struct SystemAgentCatalogTests {
         ])
     }
 
+    @Test("discussion round input clamps to supported range")
+    func discussionRoundInputClampsToSupportedRange() {
+        #expect(DiscussionRoundSelection.normalized("1") == 2)
+        #expect(DiscussionRoundSelection.normalized("6") == 6)
+        #expect(DiscussionRoundSelection.normalized("12") == 8)
+        #expect(DiscussionRoundSelection.normalized("abc", fallback: 5) == 5)
+    }
+
+    @Test("system agent selection restores preset when returning from custom mode")
+    func systemAgentSelectionRestoresPresetWhenReturningFromCustomMode() {
+        let restored = SystemAgentSelection.restoredPresetIDs(
+            presetIDs: ["requirements_analyst", "architecture_engineer"],
+            currentIDs: ["test_engineer"]
+        )
+
+        #expect(restored == Set(["requirements_analyst", "architecture_engineer"]))
+    }
+
     @Test("local system agent catalog exposes display roles")
     func localSystemAgentCatalogExposesDisplayRoles() {
         #expect(SystemAgentCatalog.displayRole(for: "requirements_analyst") == "澄清目标、约束、边界、验收标准，识别未定义问题")
