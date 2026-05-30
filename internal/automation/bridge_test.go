@@ -151,6 +151,54 @@ func TestBridgeWhitelistUsesInputFingerprint(t *testing.T) {
 	}
 }
 
+func TestIntentFingerprint(t *testing.T) {
+	tests := []struct {
+		name   string
+		intent Intent
+		want   string
+	}{
+		{
+			name: "browser url parses and lowercases parsed string",
+			intent: Intent{
+				Capability: "browser.open_url",
+				Parameters: map[string]string{"url": " HTTPS://Example.COM/Mixed Path?Q=Value "},
+			},
+			want: "https://example.com/mixed%20path?q=value",
+		},
+		{
+			name:   "macos open app lowercases trimmed target",
+			intent: Intent{Capability: "macos.open_app", Target: "  Safari  "},
+			want:   "safari",
+		},
+		{
+			name:   "shortcut lowercases trimmed target",
+			intent: Intent{Capability: "shortcut.run", Target: "  Daily Review  "},
+			want:   "daily review",
+		},
+		{
+			name:   "frontmost uses constant",
+			intent: Intent{Capability: "macos.read_frontmost_context"},
+			want:   "frontmost",
+		},
+		{
+			name: "dev concatenates trimmed values",
+			intent: Intent{
+				Capability: "dev.run_cli_task",
+				Target:     " codex ",
+				Parameters: map[string]string{"workdir": " /tmp/project ", "prompt": " run tests "},
+			},
+			want: "codex:/tmp/project:run tests",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := intentFingerprint(tt.intent); got != tt.want {
+				t.Fatalf("intentFingerprint() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBridgeExecuteRequiresConfirmation(t *testing.T) {
 	store := NewStore(t.TempDir())
 	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -235,7 +236,12 @@ func intentFingerprint(intent Intent) string {
 	case "macos.open_app", "shortcut.run":
 		return strings.ToLower(strings.TrimSpace(intent.Target))
 	case "browser.open_url":
-		return strings.ToLower(strings.TrimSpace(intent.Parameters["url"]))
+		raw := strings.TrimSpace(intent.Parameters["url"])
+		parsed, err := url.Parse(raw)
+		if err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			return strings.ToLower(parsed.String())
+		}
+		return strings.ToLower(raw)
 	case "dev.run_cli_task":
 		return strings.TrimSpace(intent.Target) + ":" + strings.TrimSpace(intent.Parameters["workdir"]) + ":" + strings.TrimSpace(intent.Parameters["prompt"])
 	case "macos.read_frontmost_context":

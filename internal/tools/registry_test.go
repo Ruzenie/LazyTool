@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"math"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/automation"
@@ -153,6 +155,45 @@ func TestDefaultDefinitionsExposeFiveTools(t *testing.T) {
 	}
 	if shortcut.Risk != RiskMedium || shortcut.AllowWhitelist {
 		t.Fatalf("shortcut.run should be medium risk and not whitelistable: %#v", shortcut)
+	}
+}
+
+type recordingAutomationAdapter struct {
+	ctx     context.Context
+	preview automation.Preview
+	receipt automation.Receipt
+}
+
+func (a *recordingAutomationAdapter) Execute(ctx context.Context, preview automation.Preview) (automation.Receipt, error) {
+	a.ctx = ctx
+	a.preview = preview
+	return a.receipt, nil
+}
+
+func TestAutomationAdapterExecutorForwardsContextAndPreview(t *testing.T) {
+	ctx := context.WithValue(context.Background(), "request-id", "req-1")
+	preview := automation.Preview{ID: "preview-1", Action: "browser.open_url", Summary: "open"}
+	adapter := &recordingAutomationAdapter{receipt: automation.Receipt{Status: "success", Summary: "opened"}}
+
+	receipt, err := (AutomationAdapterExecutor{Adapter: adapter}).Execute(ctx, Context{DeviceID: "local-mac"}, preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Status != "success" || receipt.Summary != "opened" {
+		t.Fatalf("receipt = %#v", receipt)
+	}
+	if adapter.ctx != ctx {
+		t.Fatal("adapter did not receive original context")
+	}
+	if !reflect.DeepEqual(adapter.preview, preview) {
+		t.Fatalf("adapter preview = %#v, want %#v", adapter.preview, preview)
+	}
+}
+
+func TestAutomationAdapterExecutorReturnsControlledErrorWhenAdapterMissing(t *testing.T) {
+	_, err := (AutomationAdapterExecutor{}).Execute(context.Background(), Context{}, automation.Preview{})
+	if err == nil || !strings.Contains(err.Error(), "tool adapter is not configured") {
+		t.Fatalf("expected controlled adapter configuration error, got %v", err)
 	}
 }
 
