@@ -47,6 +47,18 @@ open build/LazyTool.app
 
 如果从受限终端启动 app，内置后端可能无法监听本地端口。需要在普通 macOS 环境中打开 app。
 
+## Agent tools and MCP
+
+LazyTool exposes local agent tools through the Go backend at `/api/tools`.
+External MCP-capable agents can use the stdio adapter:
+
+```bash
+go run ./cmd/lazytool-mcp -backend http://127.0.0.1:8080
+```
+
+The MCP adapter delegates to the running LazyTool backend, so permission checks,
+preview confirmation, receipts, whitelist, and audit all stay centralized.
+
 ## 配置
 
 默认配置在 `configs/server.yaml`。模型供应商的 API Key 推荐通过环境变量提供，例如：

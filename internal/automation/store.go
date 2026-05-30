@@ -9,9 +9,12 @@ import (
 )
 
 type WhitelistKey struct {
-	Action   string `json:"action"`
-	Target   string `json:"target"`
-	DeviceID string `json:"device_id"`
+	Action           string `json:"action,omitempty"`
+	Target           string `json:"target,omitempty"`
+	DeviceID         string `json:"device_id"`
+	ToolName         string `json:"tool_name,omitempty"`
+	CallerScope      string `json:"caller_scope,omitempty"`
+	InputFingerprint string `json:"input_fingerprint,omitempty"`
 }
 
 type Store struct {
@@ -47,6 +50,16 @@ func (s *Store) GetPreview(id string) (Preview, bool) {
 	}
 	if !preview.ExpiresAt.IsZero() && time.Now().After(preview.ExpiresAt) {
 		delete(s.previews, id)
+		return Preview{}, false
+	}
+	return clonePreview(preview), true
+}
+
+func (s *Store) GetPreviewRaw(id string) (Preview, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	preview, ok := s.previews[id]
+	if !ok {
 		return Preview{}, false
 	}
 	return clonePreview(preview), true
@@ -165,8 +178,42 @@ func clonePreview(preview Preview) Preview {
 		}
 		preview.Parameters = parameters
 	}
+	if preview.Input != nil {
+		input := make(map[string]any, len(preview.Input))
+		for key, value := range preview.Input {
+			input[key] = cloneInputValue(value)
+		}
+		preview.Input = input
+	}
 	if preview.Permissions != nil {
 		preview.Permissions = append([]Permission(nil), preview.Permissions...)
 	}
 	return preview
+}
+
+func cloneInputValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		cloned := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			cloned[key] = cloneInputValue(nested)
+		}
+		return cloned
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, nested := range typed {
+			cloned[index] = cloneInputValue(nested)
+		}
+		return cloned
+	case map[string]string:
+		cloned := make(map[string]string, len(typed))
+		for key, nested := range typed {
+			cloned[key] = nested
+		}
+		return cloned
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return value
+	}
 }

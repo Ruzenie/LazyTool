@@ -14,6 +14,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
 func TestAutomationPreviewHandler(t *testing.T) {
@@ -39,6 +40,73 @@ func TestAutomationPreviewHandler(t *testing.T) {
 	}
 	if resp.Preview.Action != "browser.open_url" {
 		t.Fatalf("bad preview %#v", resp.Preview)
+	}
+}
+
+func TestAutomationPreviewRoutesRegisteredToolThroughToolService(t *testing.T) {
+	server := newAutomationToolOnlyServer(t, nil)
+	body := bytes.NewBufferString(`{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"https://example.com"}}}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", body)
+	rec := httptest.NewRecorder()
+
+	server.CreateAutomationPreview(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Preview automation.Preview `json:"preview"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Preview.ToolName != "browser.open_url" || resp.Preview.InputFingerprint != "https://example.com" {
+		t.Fatalf("preview did not come from tool service: %#v", resp.Preview)
+	}
+}
+
+func TestAutomationPreviewRejectsNonHTTPBrowserURLThroughToolService(t *testing.T) {
+	server := newAutomationToolOnlyServer(t, nil)
+	body := bytes.NewBufferString(`{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"file:///etc/passwd"}}}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", body)
+	rec := httptest.NewRecorder()
+
+	server.CreateAutomationPreview(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Error tools.ToolError `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error.Code != tools.ErrInvalidInput.Code {
+		t.Fatalf("error = %#v", resp.Error)
+	}
+}
+
+func TestAutomationExecuteRoutesRegisteredToolThroughToolService(t *testing.T) {
+	server := newAutomationToolOnlyServer(t, nil)
+	preview := createAutomationPreview(t, server, `{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"https://example.com"}}}`)
+	body := bytes.NewBufferString(`{"preview_id":"` + preview.ID + `","confirmed":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/execute", body)
+	rec := httptest.NewRecorder()
+
+	server.ExecuteAutomation(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Receipt automation.Receipt `json:"receipt"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Receipt.PreviewID != preview.ID || resp.Receipt.Status != "success" {
+		t.Fatalf("receipt did not come from tool service: %#v", resp.Receipt)
 	}
 }
 
@@ -238,4 +306,35 @@ func (successExecutor) Status() executors.ExecutorStatus {
 }
 func (successExecutor) Execute(ctx context.Context, task executors.Task) (executors.Result, error) {
 	return executors.Result{TaskID: task.ID, Output: "ok", Status: "success"}, nil
+}
+
+func newAutomationToolOnlyServer(t *testing.T, exec tools.Executor) *Server {
+	t.Helper()
+	if exec == nil {
+		exec = tools.ExecutorFunc(func(ctx context.Context, toolCtx tools.Context, preview automation.Preview) (automation.Receipt, error) {
+			return automation.Receipt{Status: "success", Summary: "ok"}, nil
+		})
+	}
+	registry := tools.NewRegistry()
+	if err := tools.RegisterDefaults(registry, tools.DefaultExecutors{Command: exec, DevTask: exec}); err != nil {
+		t.Fatal(err)
+	}
+	return &Server{toolService: tools.NewService(registry, automation.NewStore(t.TempDir()), testPermissions{})}
+}
+
+func createAutomationPreview(t *testing.T, server *Server, body string) automation.Preview {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", bytes.NewBufferString(body))
+	rec := httptest.NewRecorder()
+	server.CreateAutomationPreview(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status %d body %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Preview automation.Preview `json:"preview"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp.Preview
 }

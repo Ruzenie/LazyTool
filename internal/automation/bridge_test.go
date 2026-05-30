@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -75,8 +76,145 @@ func TestBridgePreviewBuildsConfirmation(t *testing.T) {
 	if preview.Action != "browser.open_url" || !preview.RequiresConfirmation || !preview.AllowWhitelist {
 		t.Fatalf("bad preview: %#v", preview)
 	}
+	if preview.ToolName != "browser.open_url" {
+		t.Fatalf("tool name = %q", preview.ToolName)
+	}
+	if preview.InputFingerprint != "https://example.com" {
+		t.Fatalf("input fingerprint = %q", preview.InputFingerprint)
+	}
+	wantInput := map[string]any{"target": "Google Chrome", "url": "https://example.com"}
+	if !reflect.DeepEqual(preview.Input, wantInput) {
+		t.Fatalf("input = %#v, want %#v", preview.Input, wantInput)
+	}
 	if _, ok := store.GetPreview(preview.ID); !ok {
 		t.Fatal("preview should be stored")
+	}
+}
+
+func TestBridgePreviewRejectsNonHTTPBrowserURL(t *testing.T) {
+	store := NewStore(t.TempDir())
+	checker := fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}
+	bridge := NewBridge(store, checker, nil)
+
+	_, err := bridge.Preview(Intent{
+		Capability: "browser.open_url",
+		DeviceID:   "local-mac",
+		Parameters: map[string]string{"url": "file:///etc/passwd"},
+	})
+
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid input for non-http URL, got %v", err)
+	}
+}
+
+func TestBridgeShortcutRunRequiresConfirmationEvenWhenRememberRequested(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionShell:      true,
+		PermissionAutomation: true,
+	}}, map[string]Adapter{
+		"shortcut.run": fakeAdapter{receipt: Receipt{Status: "success", Summary: "ran"}},
+	})
+	intent := Intent{Capability: "shortcut.run", DeviceID: "local-mac", Target: "Daily Review"}
+
+	preview, err := bridge.Preview(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.AllowWhitelist || !preview.RequiresConfirmation {
+		t.Fatalf("shortcut preview should require confirmation and disallow whitelist: %#v", preview)
+	}
+	if _, err := bridge.Execute(context.Background(), ExecuteRequest{
+		PreviewID:          preview.ID,
+		Confirmed:          true,
+		RememberForLowRisk: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := bridge.Preview(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Whitelisted || again.AllowWhitelist || !again.RequiresConfirmation {
+		t.Fatalf("shortcut preview should not be whitelisted: %#v", again)
+	}
+}
+
+func TestBridgeWhitelistUsesInputFingerprint(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true, RememberForLowRisk: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://other.example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Whitelisted || !other.RequiresConfirmation {
+		t.Fatalf("different input fingerprint should require confirmation: %#v", other)
+	}
+}
+
+func TestIntentFingerprint(t *testing.T) {
+	tests := []struct {
+		name   string
+		intent Intent
+		want   string
+	}{
+		{
+			name: "browser url parses and preserves path/query case",
+			intent: Intent{
+				Capability: "browser.open_url",
+				Parameters: map[string]string{"url": " HTTPS://Example.COM/Mixed Path?Q=Value "},
+			},
+			want: "https://example.com/Mixed%20Path?Q=Value",
+		},
+		{
+			name:   "macos open app lowercases trimmed target",
+			intent: Intent{Capability: "macos.open_app", Target: "  Safari  "},
+			want:   "safari",
+		},
+		{
+			name:   "shortcut lowercases trimmed target",
+			intent: Intent{Capability: "shortcut.run", Target: "  Daily Review  "},
+			want:   "daily review",
+		},
+		{
+			name:   "frontmost uses constant",
+			intent: Intent{Capability: "macos.read_frontmost_context"},
+			want:   "frontmost",
+		},
+		{
+			name: "dev concatenates trimmed values",
+			intent: Intent{
+				Capability: "dev.run_cli_task",
+				Target:     " codex ",
+				Parameters: map[string]string{"workdir": " /tmp/project ", "prompt": " run tests "},
+			},
+			want: "codex:/tmp/project:run tests",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := intentFingerprint(tt.intent); got != tt.want {
+				t.Fatalf("intentFingerprint() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -100,7 +238,13 @@ func TestBridgeExecuteRequiresConfirmation(t *testing.T) {
 
 func TestBridgeExecuteRequiresConfirmationWhenWhitelistRevokedAfterPreview(t *testing.T) {
 	store := NewStore(t.TempDir())
-	key := WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}
+	key := WhitelistKey{
+		Action:           "browser.open_url",
+		Target:           "",
+		DeviceID:         "local-mac",
+		ToolName:         "browser.open_url",
+		InputFingerprint: "https://example.com",
+	}
 	if err := store.SetWhitelist(key, true); err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +293,68 @@ func TestBridgeExecuteSuccessAudits(t *testing.T) {
 	if err != nil || len(audit) != 1 {
 		t.Fatalf("audit err=%v entries=%#v", err, audit)
 	}
-	if !store.IsWhitelisted(WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}) {
-		t.Fatal("low risk action should be whitelisted when requested")
+	if !store.IsWhitelisted(WhitelistKey{
+		Action:           "browser.open_url",
+		Target:           "",
+		DeviceID:         "local-mac",
+		ToolName:         "browser.open_url",
+		InputFingerprint: "https://example.com",
+	}) {
+		t.Fatal("low risk action should be whitelisted with tool metadata")
+	}
+}
+
+func TestBridgeExecuteAuditsPreviewMetadata(t *testing.T) {
+	store := NewStore(t.TempDir())
+	preview := Preview{
+		ID:               "preview-metadata",
+		Action:           "browser.open_url",
+		ToolName:         "browser.open_url",
+		DeviceID:         "local-mac",
+		Risk:             RiskLow,
+		Permissions:      []Permission{PermissionAutomation, PermissionNetwork},
+		InputFingerprint: "fingerprint-1",
+		CallerType:       "agent",
+		CallerID:         "codex",
+		CallerScope:      "agent:codex",
+		CreatedAt:        time.Now(),
+		ExpiresAt:        time.Now().Add(time.Minute),
+	}
+	store.SavePreview(preview)
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+
+	_, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	audit, err := store.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) != 1 {
+		t.Fatalf("audit entries = %d, want 1", len(audit))
+	}
+	entry := audit[0]
+	if entry.ToolName != preview.ToolName {
+		t.Fatalf("tool name = %q, want %q", entry.ToolName, preview.ToolName)
+	}
+	if entry.InputFingerprint != preview.InputFingerprint {
+		t.Fatalf("input fingerprint = %q, want %q", entry.InputFingerprint, preview.InputFingerprint)
+	}
+	if entry.CallerType != preview.CallerType {
+		t.Fatalf("caller type = %q, want %q", entry.CallerType, preview.CallerType)
+	}
+	if entry.CallerID != preview.CallerID {
+		t.Fatalf("caller id = %q, want %q", entry.CallerID, preview.CallerID)
+	}
+	if entry.CallerScope != preview.CallerScope {
+		t.Fatalf("caller scope = %q, want %q", entry.CallerScope, preview.CallerScope)
 	}
 }
 
@@ -196,7 +400,13 @@ func TestBridgeExecuteDoesNotWhitelistFailedExecution(t *testing.T) {
 	if !errors.Is(err, adapterErr) {
 		t.Fatalf("expected adapter error, got %v", err)
 	}
-	if store.IsWhitelisted(WhitelistKey{Action: "browser.open_url", Target: "", DeviceID: "local-mac"}) {
+	if store.IsWhitelisted(WhitelistKey{
+		Action:           "browser.open_url",
+		Target:           "",
+		DeviceID:         "local-mac",
+		ToolName:         "browser.open_url",
+		InputFingerprint: "https://example.com",
+	}) {
 		t.Fatal("failed action should not be whitelisted")
 	}
 }

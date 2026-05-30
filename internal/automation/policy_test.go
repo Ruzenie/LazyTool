@@ -10,11 +10,11 @@ func TestPolicyForSupportedActions(t *testing.T) {
 		canWhitelist bool
 	}{
 		{"macos.open_app", RiskLow, []Permission{PermissionAutomation}, true},
-		{"macos.read_frontmost_context", RiskMedium, []Permission{PermissionAccessibility}, true},
+		{"macos.read_frontmost_context", RiskMedium, []Permission{PermissionAccessibility}, false},
 		{"browser.open_url", RiskLow, []Permission{PermissionAutomation, PermissionNetwork}, true},
-		{"dev.run_cli_task", RiskMedium, []Permission{PermissionShell}, true},
-		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, true},
-		{"shortcut.run", RiskLow, []Permission{PermissionShell, PermissionAutomation}, true},
+		{"dev.run_cli_task", RiskMedium, []Permission{PermissionShell}, false},
+		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, false},
+		{"shortcut.run", RiskMedium, []Permission{PermissionShell, PermissionAutomation}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.action, func(t *testing.T) {
@@ -69,6 +69,13 @@ func TestHighRiskCannotBeWhitelisted(t *testing.T) {
 	}
 }
 
+func TestMediumRiskCannotBeWhitelisted(t *testing.T) {
+	policy := ActionPolicy{Action: "lark.open_search", Risk: RiskMedium, CanWhitelist: true}
+	if policy.AllowsWhitelist() {
+		t.Fatal("medium risk actions must not allow whitelist execution")
+	}
+}
+
 func TestRequiresConfirmation(t *testing.T) {
 	low := ActionPolicy{Action: "browser.open_url", Risk: RiskLow, CanWhitelist: true}
 	if !low.RequiresConfirmation(false) {
@@ -80,5 +87,21 @@ func TestRequiresConfirmation(t *testing.T) {
 	high := ActionPolicy{Action: "send.message", Risk: RiskHigh, CanWhitelist: false}
 	if !high.RequiresConfirmation(true) {
 		t.Fatal("high risk should require confirmation even if caller claims whitelist")
+	}
+}
+
+func TestShortcutRunRequiresConfirmationEveryTime(t *testing.T) {
+	policy, ok := PolicyFor("shortcut.run")
+	if !ok {
+		t.Fatal("shortcut.run policy missing")
+	}
+	if policy.Risk != RiskMedium {
+		t.Fatalf("shortcut.run risk = %s, want medium", policy.Risk)
+	}
+	if policy.AllowsWhitelist() {
+		t.Fatal("shortcut.run should not allow whitelist")
+	}
+	if !policy.RequiresConfirmation(true) {
+		t.Fatal("shortcut.run should require confirmation even when previously whitelisted")
 	}
 }

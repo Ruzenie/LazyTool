@@ -57,6 +57,27 @@ func TestWhitelistRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoreWhitelistKeyIncludesToolFingerprintAndCallerScope(t *testing.T) {
+	store := NewStore(t.TempDir())
+	key := WhitelistKey{
+		ToolName:         "browser.open_url",
+		DeviceID:         "local-mac",
+		CallerScope:      "agent:codex",
+		InputFingerprint: "https://example.com",
+	}
+	if err := store.SetWhitelist(key, true); err != nil {
+		t.Fatal(err)
+	}
+	if !store.IsWhitelisted(key) {
+		t.Fatal("expected exact key to be whitelisted")
+	}
+	other := key
+	other.InputFingerprint = "https://other.example.com"
+	if store.IsWhitelisted(other) {
+		t.Fatal("different input fingerprint should not be whitelisted")
+	}
+}
+
 func TestAuditAppendPersists(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
@@ -141,12 +162,14 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 		Risk:        RiskLow,
 		Permissions: []Permission{PermissionAutomation},
 		Parameters:  map[string]string{"url": "https://example.com"},
+		Input:       map[string]any{"url": "https://example.com"},
 		CreatedAt:   time.Now(),
 		ExpiresAt:   time.Now().Add(time.Minute),
 	}
 
 	store.SavePreview(preview)
 	preview.Parameters["url"] = "https://mutated.example"
+	preview.Input["url"] = "https://mutated.example"
 	preview.Permissions[0] = PermissionShell
 
 	got, ok := store.GetPreview("preview-1")
@@ -156,11 +179,15 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 	if got.Parameters["url"] != "https://example.com" {
 		t.Fatalf("stored parameter mutated: %s", got.Parameters["url"])
 	}
+	if got.Input["url"] != "https://example.com" {
+		t.Fatalf("stored input mutated: %s", got.Input["url"])
+	}
 	if got.Permissions[0] != PermissionAutomation {
 		t.Fatalf("stored permission mutated: %s", got.Permissions[0])
 	}
 
 	got.Parameters["url"] = "https://returned.example"
+	got.Input["url"] = "https://returned.example"
 	got.Permissions[0] = PermissionNetwork
 	gotAgain, ok := store.GetPreview("preview-1")
 	if !ok {
@@ -169,7 +196,74 @@ func TestPreviewDefensiveCopies(t *testing.T) {
 	if gotAgain.Parameters["url"] != "https://example.com" {
 		t.Fatalf("returned parameter mutated store: %s", gotAgain.Parameters["url"])
 	}
+	if gotAgain.Input["url"] != "https://example.com" {
+		t.Fatalf("returned input mutated store: %s", gotAgain.Input["url"])
+	}
 	if gotAgain.Permissions[0] != PermissionAutomation {
 		t.Fatalf("returned permission mutated store: %s", gotAgain.Permissions[0])
+	}
+}
+
+func TestPreviewInputDefensiveCopiesNestedValues(t *testing.T) {
+	store := NewStore(t.TempDir())
+	preview := Preview{
+		ID:       "preview-nested",
+		Action:   "browser.open_url",
+		DeviceID: "local-mac",
+		Input: map[string]any{
+			"object": map[string]any{
+				"url":  "https://example.com",
+				"tags": []any{"one", "two"},
+			},
+			"params": map[string]string{"query": "initial"},
+			"names":  []string{"first", "second"},
+		},
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+	}
+
+	store.SavePreview(preview)
+	preview.Input["object"].(map[string]any)["url"] = "https://mutated.example"
+	preview.Input["object"].(map[string]any)["tags"].([]any)[0] = "mutated"
+	preview.Input["params"].(map[string]string)["query"] = "mutated"
+	preview.Input["names"].([]string)[0] = "mutated"
+
+	got, ok := store.GetPreview("preview-nested")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if got.Input["object"].(map[string]any)["url"] != "https://example.com" {
+		t.Fatalf("stored nested map mutated: %#v", got.Input["object"])
+	}
+	if got.Input["object"].(map[string]any)["tags"].([]any)[0] != "one" {
+		t.Fatalf("stored nested slice mutated: %#v", got.Input["object"])
+	}
+	if got.Input["params"].(map[string]string)["query"] != "initial" {
+		t.Fatalf("stored string map mutated: %#v", got.Input["params"])
+	}
+	if got.Input["names"].([]string)[0] != "first" {
+		t.Fatalf("stored string slice mutated: %#v", got.Input["names"])
+	}
+
+	got.Input["object"].(map[string]any)["url"] = "https://returned.example"
+	got.Input["object"].(map[string]any)["tags"].([]any)[0] = "returned"
+	got.Input["params"].(map[string]string)["query"] = "returned"
+	got.Input["names"].([]string)[0] = "returned"
+
+	gotAgain, ok := store.GetPreview("preview-nested")
+	if !ok {
+		t.Fatal("expected preview")
+	}
+	if gotAgain.Input["object"].(map[string]any)["url"] != "https://example.com" {
+		t.Fatalf("returned nested map mutated store: %#v", gotAgain.Input["object"])
+	}
+	if gotAgain.Input["object"].(map[string]any)["tags"].([]any)[0] != "one" {
+		t.Fatalf("returned nested slice mutated store: %#v", gotAgain.Input["object"])
+	}
+	if gotAgain.Input["params"].(map[string]string)["query"] != "initial" {
+		t.Fatalf("returned string map mutated store: %#v", gotAgain.Input["params"])
+	}
+	if gotAgain.Input["names"].([]string)[0] != "first" {
+		t.Fatalf("returned string slice mutated store: %#v", gotAgain.Input["names"])
 	}
 }
