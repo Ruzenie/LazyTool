@@ -14,6 +14,17 @@ type DefaultExecutors struct {
 	DevTask Executor
 }
 
+type AutomationAdapterExecutor struct {
+	Adapter automation.Adapter
+}
+
+func (e AutomationAdapterExecutor) Execute(ctx context.Context, toolCtx Context, preview automation.Preview) (automation.Receipt, error) {
+	if e.Adapter == nil {
+		return automation.Receipt{}, fmt.Errorf("tool adapter is not configured")
+	}
+	return e.Adapter.Execute(ctx, preview)
+}
+
 func RegisterDefaults(registry *Registry, executors DefaultExecutors) *ToolError {
 	if executors.Command == nil {
 		executors.Command = noopExecutor{}

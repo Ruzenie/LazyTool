@@ -58,18 +58,28 @@ func (b *Bridge) Preview(intent Intent) (Preview, error) {
 			return Preview{}, fmt.Errorf("%w: %s", ErrPermissionRequired, permission)
 		}
 	}
-	key := WhitelistKey{Action: intent.Capability, Target: intent.Target, DeviceID: intent.DeviceID}
+	fingerprint := intentFingerprint(intent)
+	key := WhitelistKey{
+		Action:           intent.Capability,
+		Target:           intent.Target,
+		DeviceID:         intent.DeviceID,
+		ToolName:         intent.Capability,
+		InputFingerprint: fingerprint,
+	}
 	whitelisted := policy.AllowsWhitelist() && b.store.IsWhitelisted(key)
 	now := time.Now()
 	preview := Preview{
 		ID:                   fmt.Sprintf("preview-%d", now.UnixNano()),
 		Action:               intent.Capability,
+		ToolName:             intent.Capability,
 		Target:               intent.Target,
 		DeviceID:             intent.DeviceID,
 		Risk:                 policy.Risk,
 		Permissions:          policy.Permissions,
 		Summary:              summaryFor(intent),
 		Parameters:           intent.Parameters,
+		Input:                intentInput(intent),
+		InputFingerprint:     fingerprint,
 		RequiresConfirmation: policy.RequiresConfirmation(whitelisted),
 		AllowWhitelist:       policy.AllowsWhitelist(),
 		Whitelisted:          whitelisted,
@@ -97,7 +107,17 @@ func (b *Bridge) Execute(ctx context.Context, req ExecuteRequest) (Receipt, erro
 			return Receipt{}, fmt.Errorf("%w: %s", ErrPermissionRequired, permission)
 		}
 	}
-	key := WhitelistKey{Action: preview.Action, Target: preview.Target, DeviceID: preview.DeviceID}
+	toolName := preview.ToolName
+	if toolName == "" {
+		toolName = preview.Action
+	}
+	key := WhitelistKey{
+		Action:           preview.Action,
+		Target:           preview.Target,
+		DeviceID:         preview.DeviceID,
+		ToolName:         toolName,
+		InputFingerprint: preview.InputFingerprint,
+	}
 	whitelisted := policy.AllowsWhitelist() && b.store.IsWhitelisted(key)
 	if policy.RequiresConfirmation(whitelisted) && !req.Confirmed {
 		return Receipt{}, ErrConfirmationRequired
@@ -208,4 +228,33 @@ func summaryFor(intent Intent) string {
 	default:
 		return "将执行外部应用动作"
 	}
+}
+
+func intentFingerprint(intent Intent) string {
+	switch intent.Capability {
+	case "macos.open_app", "shortcut.run":
+		return strings.ToLower(strings.TrimSpace(intent.Target))
+	case "browser.open_url":
+		return strings.ToLower(strings.TrimSpace(intent.Parameters["url"]))
+	case "dev.run_cli_task":
+		return strings.TrimSpace(intent.Target) + ":" + strings.TrimSpace(intent.Parameters["workdir"]) + ":" + strings.TrimSpace(intent.Parameters["prompt"])
+	case "macos.read_frontmost_context":
+		return "frontmost"
+	default:
+		return strings.ToLower(strings.TrimSpace(intent.Target))
+	}
+}
+
+func intentInput(intent Intent) map[string]any {
+	input := map[string]any{}
+	if strings.TrimSpace(intent.Target) != "" {
+		input["target"] = strings.TrimSpace(intent.Target)
+	}
+	for key, value := range intent.Parameters {
+		input[key] = value
+	}
+	if len(input) == 0 {
+		return nil
+	}
+	return input
 }
