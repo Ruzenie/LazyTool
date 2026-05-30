@@ -15,6 +15,9 @@ public struct Discussion: Codable, Identifiable, Equatable {
     public var solutionDraft: String?
     public var planDraft: String?
     public var dispatchDraft: String?
+    public var backendStage: String?
+    public var backendStatus: String?
+    public var suggestedNextAction: String?
     public var createdAt: Date
 
     public enum DiscussionStatus: String, Codable, Equatable {
@@ -22,7 +25,7 @@ public struct Discussion: Codable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, topic, status, participants, currentRound, maxRounds, consensusScore, messages, summary, solutionDraft, planDraft, dispatchDraft, createdAt
+        case id, topic, status, participants, currentRound, maxRounds, consensusScore, messages, summary, solutionDraft, planDraft, dispatchDraft, backendStage, backendStatus, suggestedNextAction, createdAt
     }
 
     public struct Participant: Codable, Identifiable, Equatable {
@@ -51,9 +54,10 @@ public struct Discussion: Codable, Identifiable, Equatable {
         }
     }
 
-    public init(id: String, topic: String, status: DiscussionStatus, participants: [Participant], currentRound: Int, maxRounds: Int, consensusScore: Double, messages: [DiscussionMessage], summary: String?, solutionDraft: String? = nil, planDraft: String? = nil, dispatchDraft: String? = nil, createdAt: Date) {
+    public init(id: String, topic: String, status: DiscussionStatus, participants: [Participant], currentRound: Int, maxRounds: Int, consensusScore: Double, messages: [DiscussionMessage], summary: String?, solutionDraft: String? = nil, planDraft: String? = nil, dispatchDraft: String? = nil, backendStage: String? = nil, backendStatus: String? = nil, suggestedNextAction: String? = nil, createdAt: Date) {
         self.id = id; self.topic = topic; self.status = status; self.participants = participants
         self.currentRound = currentRound; self.maxRounds = maxRounds; self.consensusScore = consensusScore
-        self.messages = messages; self.summary = summary; self.solutionDraft = solutionDraft; self.planDraft = planDraft; self.dispatchDraft = dispatchDraft; self.createdAt = createdAt
+        self.messages = messages; self.summary = summary; self.solutionDraft = solutionDraft; self.planDraft = planDraft; self.dispatchDraft = dispatchDraft
+        self.backendStage = backendStage; self.backendStatus = backendStatus; self.suggestedNextAction = suggestedNextAction; self.createdAt = createdAt
     }
 }

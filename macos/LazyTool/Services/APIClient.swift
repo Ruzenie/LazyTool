@@ -146,6 +146,9 @@ public struct DiscussionRunResponse: Decodable, Equatable {
 public struct DiscussionStreamEvent: Decodable, Equatable {
     public let type: String
     public let id: String?
+    public let runID: String?
+    public let stage: String?
+    public let status: String?
     public let participant: String?
     public let content: String?
     public let round: Int?
@@ -154,10 +157,18 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
     public let roundsUsed: Int?
     public let finalPlan: String?
     public let message: String?
+    public let sessionMessage: DiscussionSessionMessage?
+    public let artifact: DiscussionSessionArtifact?
+    public let classification: String?
+    public let suggestedAction: String?
+    public let messageText: String?
 
     private enum CodingKeys: String, CodingKey {
         case type
         case id
+        case runID = "run_id"
+        case stage
+        case status
         case participant
         case content
         case round
@@ -166,6 +177,138 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
         case roundsUsed = "rounds_used"
         case finalPlan = "final_plan"
         case message
+        case artifact
+        case classification
+        case suggestedAction = "suggested_action"
+        case messageText = "message_text"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        runID = try container.decodeIfPresent(String.self, forKey: .runID)
+        stage = try container.decodeIfPresent(String.self, forKey: .stage)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        participant = try container.decodeIfPresent(String.self, forKey: .participant)
+        content = try container.decodeIfPresent(String.self, forKey: .content)
+        round = try container.decodeIfPresent(Int.self, forKey: .round)
+        consensusReached = try container.decodeIfPresent(Bool.self, forKey: .consensusReached)
+        consensusScore = try container.decodeIfPresent(Double.self, forKey: .consensusScore)
+        roundsUsed = try container.decodeIfPresent(Int.self, forKey: .roundsUsed)
+        finalPlan = try container.decodeIfPresent(String.self, forKey: .finalPlan)
+        artifact = try container.decodeIfPresent(DiscussionSessionArtifact.self, forKey: .artifact)
+        classification = try container.decodeIfPresent(String.self, forKey: .classification)
+        suggestedAction = try container.decodeIfPresent(String.self, forKey: .suggestedAction)
+        messageText = try container.decodeIfPresent(String.self, forKey: .messageText)
+        if let text = try? container.decodeIfPresent(String.self, forKey: .message) {
+            message = text
+            sessionMessage = nil
+        } else {
+            message = nil
+            sessionMessage = try container.decodeIfPresent(DiscussionSessionMessage.self, forKey: .message)
+        }
+    }
+}
+
+public struct DiscussionSessionResponse: Decodable, Equatable {
+    public let id: String
+    public let topic: String
+    public let presetID: String?
+    public let stage: String
+    public let status: String
+    public let participants: [DiscussionSessionParticipant]
+    public let messages: [DiscussionSessionMessage]
+    public let artifacts: [DiscussionSessionArtifact]
+    public let suggestedNextAction: String?
+    public let activeRunID: String?
+    public let streamURL: String?
+    public let maxRounds: Int?
+    public let createdAt: Date
+    public let updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, topic, stage, status, participants, messages, artifacts
+        case presetID = "preset_id"
+        case suggestedNextAction = "suggested_next_action"
+        case activeRunID = "active_run_id"
+        case streamURL = "stream_url"
+        case maxRounds = "max_rounds"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct DiscussionSessionParticipant: Decodable, Equatable, Identifiable {
+    public let id: String?
+    public let name: String
+    public let role: String
+    public let provider: String?
+    public let model: String?
+    public let system: String?
+}
+
+public struct DiscussionSessionMessage: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let senderType: String
+    public let senderID: String
+    public let content: String
+    public let round: Int
+    public let stage: String
+    public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, content, round, stage
+        case senderType = "sender_type"
+        case senderID = "sender_id"
+        case createdAt = "created_at"
+    }
+}
+
+public struct DiscussionSessionArtifact: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let type: String
+    public let stage: String
+    public let status: String
+    public let version: Int
+    public let content: String
+    public let sourceMessageIDs: [String]
+    public let error: String?
+    public let updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, stage, status, version, content, error
+        case sourceMessageIDs = "source_message_ids"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct DiscussionMessagePostResponse: Decodable, Equatable {
+    public let sessionID: String
+    public let messageID: String
+    public let classification: String
+    public let suggestedAction: String
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case messageID = "message_id"
+        case classification
+        case suggestedAction = "suggested_action"
+    }
+}
+
+public struct DiscussionStageActionResponse: Decodable, Equatable {
+    public let sessionID: String
+    public let runID: String
+    public let stage: String
+    public let status: String
+    public let streamURL: String
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case runID = "run_id"
+        case stage, status
+        case streamURL = "stream_url"
     }
 }
 
@@ -631,6 +774,72 @@ public final class APIClient {
         try await streamDiscussion(body: body, onEvent: onEvent)
     }
 
+    public func createDiscussionSession(
+        topic: String,
+        presetID: String,
+        agentIDs: [String] = [],
+        provider: String? = nil,
+        model: String? = nil,
+        maxRounds: Int,
+        startImmediately: Bool = false
+    ) async throws -> DiscussionSessionResponse {
+        var body: [String: Any] = [
+            "topic": topic,
+            "preset_id": presetID,
+            "max_rounds": maxRounds,
+            "stage_mode": "guided",
+            "start_immediately": startImmediately
+        ]
+        if !agentIDs.isEmpty {
+            body["agent_ids"] = agentIDs
+        }
+        if let provider, !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["provider"] = provider
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = model
+        }
+        return try await post("/api/discussions", body: body)
+    }
+
+    public func fetchDiscussionSession(id: String) async throws -> DiscussionSessionResponse {
+        try await get("/api/discussions/\(id)")
+    }
+
+    public func postDiscussionMessage(
+        sessionID: String,
+        content: String,
+        mode: String = "auto"
+    ) async throws -> DiscussionMessagePostResponse {
+        try await post("/api/discussions/\(sessionID)/messages", body: [
+            "content": content,
+            "mode": mode
+        ])
+    }
+
+    public func postDiscussionStageAction(
+        sessionID: String,
+        action: String,
+        clientRequestID: String = UUID().uuidString
+    ) async throws -> DiscussionStageActionResponse {
+        try await post("/api/discussions/\(sessionID)/stage-actions", body: [
+            "action": action,
+            "client_request_id": clientRequestID
+        ])
+    }
+
+    public func streamDiscussionSession(
+        sessionID: String,
+        runID: String? = nil,
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        var path = "/api/discussions/\(sessionID)/stream"
+        if let runID, !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            path += "?run_id=\(runID)"
+        }
+        try await streamDiscussion(path: path, body: [:], onEvent: onEvent)
+    }
+
     public func createDiscussionArtifact(
         topic: String,
         artifactType: DiscussionArtifactType,
@@ -673,7 +882,15 @@ public final class APIClient {
         body: [String: Any],
         onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
     ) async throws {
-        let url = URL(string: baseURL + "/api/discussions/stream")!
+        try await streamDiscussion(path: "/api/discussions/stream", body: body, onEvent: onEvent)
+    }
+
+    private func streamDiscussion(
+        path: String,
+        body: [String: Any],
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + path)!
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

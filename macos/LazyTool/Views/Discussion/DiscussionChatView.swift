@@ -5,12 +5,11 @@ public struct DiscussionChatView: View {
     public let discussion: Discussion
     public let appState: AppState?
     @State private var selectedArtifactTab: ArtifactTab = .solution
-    @State private var selectedExecutor = "codex"
     @State private var executionWorkdir = ""
-    @State private var isExecutingDispatch = false
     @State private var executionError: String?
     @State private var copyFeedback: String?
     @State private var humanDraft = ""
+    @State private var humanInputMode: HumanInputMode = .auto
     @FocusState private var isHumanInputFocused: Bool
 
     public init(discussion: Discussion, appState: AppState? = nil) {
@@ -285,12 +284,23 @@ public struct DiscussionChatView: View {
                 }
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField("以用户身份参与讨论...", text: $humanDraft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .lineLimit(1...4)
-                    .focused($isHumanInputFocused)
-                    .onSubmit(sendHumanMessage)
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("", selection: $humanInputMode) {
+                        ForEach(HumanInputMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+
+                    TextField(inputPlaceholder, text: $humanDraft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .lineLimit(1...4)
+                        .focused($isHumanInputFocused)
+                        .onSubmit(sendHumanMessage)
+                }
                 Button(action: sendHumanMessage) {
                     Image(systemName: "paperplane.fill")
                         .font(.system(size: 12, weight: .semibold))
@@ -474,29 +484,14 @@ public struct DiscussionChatView: View {
         let ready = canExecuteDispatch(snapshot)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                Image(systemName: "play.circle.fill")
+                Image(systemName: "doc.on.clipboard.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.primary)
-                Text("托管执行")
+                Text("任务单预览")
                     .font(Theme.sectionTitleFont())
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                StatusPill(ready ? "需确认" : "缺少计划", color: ready ? Theme.warning : Theme.textTertiary)
-            }
-
-            HStack(spacing: 10) {
-                Text("执行器")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                Picker("", selection: $selectedExecutor) {
-                    Text("Codex").tag("codex")
-                    Text("Claude Code").tag("claude-code")
-                    Text("OpenCode").tag("opencode")
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
+                StatusPill(ready ? "可复制" : "缺少计划", color: ready ? Theme.warning : Theme.textTertiary)
             }
 
             DirectoryPickerField("项目目录（可选）", path: $executionWorkdir)
@@ -505,13 +500,8 @@ public struct DiscussionChatView: View {
                 executeDispatch()
             } label: {
                 HStack(spacing: 8) {
-                    if isExecutingDispatch {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "play.fill")
-                    }
-                    Text(isExecutingDispatch ? "启动中" : "启动托管执行")
+                    Image(systemName: "doc.on.doc")
+                    Text("复制任务单")
                         .lineLimit(1)
                 }
                 .font(.system(size: 12, weight: .semibold))
@@ -521,10 +511,10 @@ public struct DiscussionChatView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .tint(Theme.primary)
-            .disabled(!ready || isExecutingDispatch || appState == nil)
-            .help("用当前任务单或计划草案启动一个结构化 Agent 会话")
+            .disabled(!ready || appState == nil)
+            .help("复制当前任务单草稿，后续可在明确执行入口中再次确认")
 
-            Text(ready ? "会创建 \(selectedExecutorLabel) 对话会话，并把方案、计划和任务单作为初始指令。" : "先整理任务单或拆分计划后再下发执行。")
+            Text(ready ? "讨论室只生成和复制任务单，不会直接启动托管 Agent 或执行命令。" : "先整理任务单或拆分计划后再下发执行。")
                 .font(Theme.metadataFont())
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -776,7 +766,7 @@ public struct DiscussionChatView: View {
         let text = humanDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let appState else { return }
         humanDraft = ""
-        appState.discussionVM.addHumanMessage(text, to: discussion.id)
+        appState.discussionVM.addHumanMessage(text, to: discussion.id, mode: humanInputMode.rawValue)
     }
 
     private func executeDispatch() {
@@ -784,46 +774,35 @@ public struct DiscussionChatView: View {
         let dispatchDraft = DiscussionDispatchDraft(discussion: discussion, workdir: executionWorkdir)
         guard dispatchDraft.isReady else { return }
 
-        Task {
-            await MainActor.run {
-                isExecutingDispatch = true
-                executionError = nil
-            }
-            do {
-                let session = try await appState.apiClient.startAgentSession(
-                    executor: selectedExecutor,
-                    workdir: dispatchDraft.trimmedWorkdir,
-                    prompt: dispatchDraft.prompt,
-                    mode: HostedAgentSession.SessionMode.headless.rawValue
-                )
-                await MainActor.run {
-                    appState.hostedAgentVM.select(session)
-                    appState.discussionVM.markExecuted(discussion.id)
-                    appState.currentPage = .agents
-                    appState.addNotification(
-                        title: "讨论任务已启动托管执行",
-                        message: "已创建 \(selectedExecutorLabel) 对话会话。",
-                        level: .success,
-                        page: .agents
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    executionError = error.localizedDescription
-                    appState.addNotification(
-                        title: "讨论任务启动失败",
-                        message: error.localizedDescription,
-                        level: .error,
-                        page: .discussion
-                    )
-                }
-            }
-            await MainActor.run { isExecutingDispatch = false }
-        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(dispatchDraft.prompt, forType: .string)
+        executionError = nil
+        copyFeedback = "任务单已复制"
+        appState.addNotification(
+            title: "任务单已复制",
+            message: "讨论室不会直接启动执行，请到明确执行入口再次确认。",
+            level: .success,
+            page: .discussion
+        )
     }
 
     private func isGenerating(_ type: DiscussionArtifactType) -> Bool {
         appState?.discussionVM.isGeneratingArtifact(discussion.id, type: type) ?? false
+    }
+
+    private var inputPlaceholder: String {
+        switch humanInputMode {
+        case .auto:
+            return "以用户身份参与讨论..."
+        case .command:
+            return "输入阶段指令..."
+        case .opinion:
+            return "补充你的观点..."
+        case .mention:
+            return "@某位 Agent 提问..."
+        case .all:
+            return "让全员继续讨论..."
+        }
     }
 
     private func canExecuteDispatch(_ snapshot: DiscussionCommandSnapshot) -> Bool {
@@ -864,14 +843,6 @@ public struct DiscussionChatView: View {
         """
     }
 
-    private var selectedExecutorLabel: String {
-        switch selectedExecutor {
-        case "claude-code": "Claude Code"
-        case "opencode": "OpenCode"
-        default: "Codex"
-        }
-    }
-
     private enum ArtifactTab: String, CaseIterable, Identifiable {
         case solution
         case plan
@@ -886,6 +857,26 @@ public struct DiscussionChatView: View {
             case .plan: "计划"
             case .dispatch: "下发"
             case .risks: "风险"
+            }
+        }
+    }
+
+    private enum HumanInputMode: String, CaseIterable, Identifiable {
+        case auto
+        case command
+        case opinion
+        case mention
+        case all
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .auto: "自动"
+            case .command: "指令"
+            case .opinion: "参与"
+            case .mention: "@"
+            case .all: "全员"
             }
         }
     }

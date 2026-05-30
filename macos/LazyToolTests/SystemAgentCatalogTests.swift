@@ -129,24 +129,35 @@ struct SystemAgentCatalogTests {
         recorder.responses["/api/discussion-presets"] = """
         [{"id":"technical_architecture","name":"技术架构方案","purpose":"评审架构","stages":["discussion"],"agent_ids":["requirements_analyst","architecture_engineer"],"recommended_rounds":3,"artifact_types":["solution_draft"]}]
         """.data(using: .utf8)!
-        recorder.responses["/api/discussions/stream"] = """
-        {"type":"started","message":"discussion started"}
-        {"type":"final","consensus_reached":true,"consensus_score":0.9,"rounds_used":1,"final_plan":"ok"}
+        recorder.responses["/api/discussions"] = """
+        {"id":"discussion-1","topic":"系统 Agent 库","preset_id":"technical_architecture","stage":"discussion","status":"idle","participants":[{"id":"requirements_analyst","name":"需求分析师","role":"澄清目标"},{"id":"architecture_engineer","name":"架构工程师","role":"设计方案"}],"messages":[],"artifacts":[],"suggested_next_action":"","active_run_id":"","stream_url":"/api/discussions/discussion-1/stream","max_rounds":8,"created_at":"2026-05-30T12:00:00Z","updated_at":"2026-05-30T12:00:00Z"}
+        """.data(using: .utf8)!
+        recorder.responses["/api/discussions/discussion-1/stage-actions"] = """
+        {"session_id":"discussion-1","run_id":"run-1","stage":"discussion","status":"waiting_user","stream_url":"/api/discussions/discussion-1/stream?run_id=run-1"}
+        """.data(using: .utf8)!
+        recorder.responses["/api/discussions/discussion-1/stream"] = """
+        {"type":"started","id":"discussion-1","run_id":"run-1","stage":"discussion","status":"running"}
+        {"type":"message","id":"discussion-1","run_id":"run-1","stage":"discussion","status":"running","message":{"id":"m1","sender_type":"agent","sender_id":"requirements_analyst","content":"先澄清目标","round":1,"stage":"discussion","created_at":"2026-05-30T12:00:00Z"}}
+        {"type":"final","id":"discussion-1","run_id":"run-1","stage":"discussion","status":"waiting_user"}
 
+        """.data(using: .utf8)!
+        recorder.responses["/api/discussions/discussion-1"] = """
+        {"id":"discussion-1","topic":"系统 Agent 库","preset_id":"technical_architecture","stage":"discussion","status":"waiting_user","participants":[{"id":"requirements_analyst","name":"需求分析师","role":"澄清目标"},{"id":"architecture_engineer","name":"架构工程师","role":"设计方案"}],"messages":[{"id":"m1","sender_type":"agent","sender_id":"requirements_analyst","content":"先澄清目标","round":1,"stage":"discussion","created_at":"2026-05-30T12:00:00Z"}],"artifacts":[],"suggested_next_action":"generate_solution","active_run_id":"run-1","stream_url":"/api/discussions/discussion-1/stream","max_rounds":8,"created_at":"2026-05-30T12:00:00Z","updated_at":"2026-05-30T12:00:01Z"}
         """.data(using: .utf8)!
         let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
         let viewModel = DiscussionViewModel(apiClient: client)
 
         await viewModel.createDefaultDiscussion(topic: "  系统 Agent 库  ", maxRounds: 9)
 
-        let body = try #require(recorder.requests["/api/discussions/stream"])
+        let body = try #require(recorder.requests["/api/discussions"])
         #expect(body["topic"] as? String == "系统 Agent 库")
         #expect(body["preset_id"] as? String == "technical_architecture")
         #expect(body["max_rounds"] as? Int == 8)
-        #expect(body["participants"] == nil)
+        #expect(body["stage_mode"] as? String == "guided")
         #expect(viewModel.discussions.count == 1)
         #expect(viewModel.discussions[0].participants.map(\.name) == ["需求分析师", "架构工程师"])
-        #expect(viewModel.discussions[0].summary == "ok")
+        #expect(viewModel.discussions[0].messages.map(\.content) == ["先澄清目标"])
+        #expect(viewModel.discussions[0].suggestedNextAction == "generate_solution")
     }
 
     @MainActor
@@ -298,6 +309,60 @@ struct SystemAgentCatalogTests {
         #expect(messages[1]["participant"] as? String == "用户")
         #expect(response.artifactType == .plan)
         #expect(response.content == "1. 拆分任务")
+    }
+
+    @MainActor
+    @Test("APIClient creates session and posts stage action")
+    func apiClientCreatesSessionAndPostsStageAction() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/discussions"] = """
+        {"id":"discussion-1","topic":"讨论室优化","preset_id":"technical_architecture","stage":"discussion","status":"idle","participants":[{"id":"requirements_analyst","name":"需求分析师","role":"澄清目标","provider":"openai","model":"gpt-4o","system":"sys"}],"messages":[],"artifacts":[],"suggested_next_action":"","active_run_id":"","stream_url":"/api/discussions/discussion-1/stream","max_rounds":2,"created_at":"2026-05-30T12:00:00Z","updated_at":"2026-05-30T12:00:00Z"}
+        """.data(using: .utf8)!
+        recorder.responses["/api/discussions/discussion-1/stage-actions"] = """
+        {"session_id":"discussion-1","run_id":"run-1","stage":"discussion","status":"waiting_user","stream_url":"/api/discussions/discussion-1/stream?run_id=run-1"}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+
+        let session = try await client.createDiscussionSession(
+            topic: "讨论室优化",
+            presetID: "technical_architecture",
+            agentIDs: ["requirements_analyst"],
+            maxRounds: 2,
+            startImmediately: false
+        )
+        let action = try await client.postDiscussionStageAction(
+            sessionID: session.id,
+            action: "run_round",
+            clientRequestID: "test-request"
+        )
+
+        let createBody = try #require(recorder.requests["/api/discussions"])
+        #expect(createBody["stage_mode"] as? String == "guided")
+        #expect(createBody["start_immediately"] as? Bool == false)
+        #expect(createBody["agent_ids"] as? [String] == ["requirements_analyst"])
+        let actionBody = try #require(recorder.requests["/api/discussions/discussion-1/stage-actions"])
+        #expect(actionBody["action"] as? String == "run_round")
+        #expect(actionBody["client_request_id"] as? String == "test-request")
+        #expect(session.participants[0].provider == "openai")
+        #expect(action.status == "waiting_user")
+    }
+
+    @Test("DiscussionStreamEvent decodes session message and artifact events")
+    func discussionStreamEventDecodesSessionEvents() throws {
+        let messageJSON = """
+        {"type":"message","id":"discussion-1","run_id":"run-1","stage":"discussion","status":"running","message":{"id":"m1","sender_type":"agent","sender_id":"architecture_engineer","content":"先做 session","round":1,"stage":"discussion","created_at":"2026-05-30T12:00:00Z"}}
+        """.data(using: .utf8)!
+        let artifactJSON = """
+        {"type":"artifact_updated","id":"discussion-1","run_id":"run-1","stage":"solution","status":"waiting_user","artifact":{"id":"a1","type":"solution_draft","stage":"solution","status":"ready","version":1,"content":"方案草案","source_message_ids":["m1"],"updated_at":"2026-05-30T12:00:00Z"}}
+        """.data(using: .utf8)!
+
+        let messageEvent = try JSONDecoder.lazyTool.decode(DiscussionStreamEvent.self, from: messageJSON)
+        let artifactEvent = try JSONDecoder.lazyTool.decode(DiscussionStreamEvent.self, from: artifactJSON)
+
+        #expect(messageEvent.sessionMessage?.senderID == "architecture_engineer")
+        #expect(messageEvent.message == nil)
+        #expect(artifactEvent.artifact?.type == "solution_draft")
+        #expect(artifactEvent.artifact?.content == "方案草案")
     }
 
     @MainActor

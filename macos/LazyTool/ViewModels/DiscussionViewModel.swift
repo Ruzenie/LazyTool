@@ -9,6 +9,7 @@ public final class DiscussionViewModel {
     public var errorMessage: String?
     public var streamingDiscussionIDs: Set<String> = []
     public var artifactGenerationIDs: Set<String> = []
+    public var sendingMessageDiscussionIDs: Set<String> = []
     private let apiClient: APIClient
 
     public init(apiClient: APIClient) {
@@ -54,57 +55,30 @@ public final class DiscussionViewModel {
         maxRounds: Int
     ) async {
         guard !isStartingDiscussion else { return }
-        let discussionID = UUID().uuidString
         let agentIDs = normalizedAgentIDs(selectedAgentIDs) ?? preset.agentIDs
-        let participants = agentIDs.map {
-            Discussion.Participant(
-                id: $0,
-                name: SystemAgentCatalog.displayName(for: $0),
-                role: SystemAgentCatalog.displayRole(for: $0),
-                provider: nil,
-                model: nil,
-                system: nil
-            )
-        }
-        let discussion = Discussion(
-            id: discussionID,
-            topic: topic,
-            status: .active,
-            participants: participants,
-            currentRound: 0,
-            maxRounds: maxRounds,
-            consensusScore: 0,
-            messages: [],
-            summary: nil,
-            createdAt: Date()
-        )
-        discussions.insert(discussion, at: 0)
-        selectedDiscussionID = discussion.id
         isStartingDiscussion = true
         errorMessage = nil
         defer { isStartingDiscussion = false }
 
         do {
-            try await apiClient.streamDiscussion(
+            let session = try await apiClient.createDiscussionSession(
                 topic: topic,
                 presetID: preset.id,
                 agentIDs: agentIDs == preset.agentIDs ? [] : agentIDs,
-                maxRounds: maxRounds
-            ) { [weak self] event in
-                await self?.handleStreamEvent(
-                    event,
-                    discussionID: discussionID,
-                    participants: participants,
-                    maxRounds: maxRounds
-                )
-            }
+                maxRounds: maxRounds,
+                startImmediately: false
+            )
+            applySession(session, insertAtTop: true)
+            let action = try await apiClient.postDiscussionStageAction(
+                sessionID: session.id,
+                action: "run_round"
+            )
+            try await streamSessionRun(action, maxRounds: maxRounds)
             isCreatingDiscussion = false
         } catch {
             errorMessage = error.localizedDescription
-            updateDiscussionFailure(id: discussionID, message: error.localizedDescription)
             isCreatingDiscussion = false
         }
-        streamingDiscussionIDs.remove(discussionID)
     }
 
     private func normalizedAgentIDs(_ agentIDs: [String]?) -> [String]? {
@@ -210,22 +184,43 @@ public final class DiscussionViewModel {
     }
 
     @MainActor
-    public func addHumanMessage(_ content: String, to discussionID: String? = nil) {
+    public func addHumanMessage(_ content: String, to discussionID: String? = nil, mode: String = "auto") {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let targetID = discussionID ?? selectedDiscussionID
         guard let targetID,
               let index = discussions.firstIndex(where: { $0.id == targetID }) else { return }
-        let round = max(discussions[index].currentRound, 1)
-        discussions[index].messages.append(
-            Discussion.DiscussionMessage(
-                id: "\(targetID)-human-\(UUID().uuidString)",
-                participantID: Discussion.humanParticipantID,
-                content: trimmed,
-                round: round,
-                timestamp: Date()
-            )
-        )
+        guard !sendingMessageDiscussionIDs.contains(targetID) else { return }
+        sendingMessageDiscussionIDs.insert(targetID)
+        Task {
+            do {
+                _ = try await apiClient.postDiscussionMessage(
+                    sessionID: targetID,
+                    content: trimmed,
+                    mode: mode
+                )
+                let session = try await apiClient.fetchDiscussionSession(id: targetID)
+                await MainActor.run {
+                    self.applySession(session, insertAtTop: false)
+                    self.sendingMessageDiscussionIDs.remove(targetID)
+                }
+            } catch {
+                await MainActor.run {
+                    let round = max(self.discussions[index].currentRound, 1)
+                    self.discussions[index].messages.append(
+                        Discussion.DiscussionMessage(
+                            id: "\(targetID)-human-\(UUID().uuidString)",
+                            participantID: Discussion.humanParticipantID,
+                            content: trimmed,
+                            round: round,
+                            timestamp: Date()
+                        )
+                    )
+                    self.errorMessage = error.localizedDescription
+                    self.sendingMessageDiscussionIDs.remove(targetID)
+                }
+            }
+        }
     }
 
     public func isGeneratingArtifact(_ discussionID: String, type: DiscussionArtifactType) -> Bool {
@@ -244,18 +239,26 @@ public final class DiscussionViewModel {
         defer { artifactGenerationIDs.remove(key) }
 
         do {
-            let response = try await apiClient.createDiscussionArtifact(
-                topic: discussion.topic,
-                artifactType: type,
-                summary: discussion.summary,
-                solutionDraft: discussion.solutionDraft,
-                planDraft: discussion.planDraft,
-                messages: discussion.messages,
-                participants: discussion.participants
+            let action = try await apiClient.postDiscussionStageAction(
+                sessionID: discussionID,
+                action: stageAction(for: type)
             )
-            applyArtifact(response, to: discussionID)
+            try await streamSessionRun(action, maxRounds: discussion.maxRounds)
         } catch {
-            errorMessage = error.localizedDescription
+            do {
+                let response = try await apiClient.createDiscussionArtifact(
+                    topic: discussion.topic,
+                    artifactType: type,
+                    summary: discussion.summary,
+                    solutionDraft: discussion.solutionDraft,
+                    planDraft: discussion.planDraft,
+                    messages: discussion.messages,
+                    participants: discussion.participants
+                )
+                applyArtifact(response, to: discussionID)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -387,6 +390,186 @@ public final class DiscussionViewModel {
             discussions[index].planDraft = response.content
         case .dispatch:
             discussions[index].dispatchDraft = response.content
+        }
+    }
+
+    @MainActor
+    private func streamSessionRun(_ action: DiscussionStageActionResponse, maxRounds: Int) async throws {
+        streamingDiscussionIDs.insert(action.sessionID)
+        try await apiClient.streamDiscussionSession(
+            sessionID: action.sessionID,
+            runID: action.runID
+        ) { [weak self] event in
+            await self?.handleSessionStreamEvent(event, discussionID: action.sessionID, maxRounds: maxRounds)
+        }
+        if let session = try? await apiClient.fetchDiscussionSession(id: action.sessionID) {
+            applySession(session, insertAtTop: false)
+        }
+        streamingDiscussionIDs.remove(action.sessionID)
+    }
+
+    @MainActor
+    private func handleSessionStreamEvent(_ event: DiscussionStreamEvent, discussionID: String, maxRounds: Int) async {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        switch event.type {
+        case "started", "heartbeat":
+            streamingDiscussionIDs.insert(discussionID)
+            if let stage = event.stage {
+                discussions[index].backendStage = stage
+            }
+            if let status = event.status {
+                discussions[index].backendStatus = status
+            }
+        case "message":
+            guard let message = event.sessionMessage else { return }
+            streamingDiscussionIDs.insert(discussionID)
+            discussions[index].currentRound = max(discussions[index].currentRound, message.round)
+            let local = localMessage(from: message)
+            if !discussions[index].messages.contains(where: { $0.id == local.id }) {
+                discussions[index].messages.append(local)
+            }
+        case "artifact_updated":
+            if let artifact = event.artifact {
+                applySessionArtifact(artifact, to: discussionID)
+            }
+        case "suggestion":
+            discussions[index].suggestedNextAction = event.suggestedAction
+        case "stage_changed":
+            if let stage = event.stage {
+                discussions[index].backendStage = stage
+            }
+            if let status = event.status {
+                discussions[index].backendStatus = status
+            }
+        case "final":
+            if let stage = event.stage {
+                discussions[index].backendStage = stage
+            }
+            if let status = event.status {
+                discussions[index].backendStatus = status
+            }
+            discussions[index].maxRounds = maxRounds
+            streamingDiscussionIDs.remove(discussionID)
+            isCreatingDiscussion = false
+        case "error":
+            updateDiscussionFailure(id: discussionID, message: event.message ?? event.messageText ?? "讨论运行失败")
+            streamingDiscussionIDs.remove(discussionID)
+            isCreatingDiscussion = false
+        default:
+            break
+        }
+    }
+
+    @MainActor
+    private func applySession(_ session: DiscussionSessionResponse, insertAtTop: Bool) {
+        let discussion = localDiscussion(from: session)
+        if let index = discussions.firstIndex(where: { $0.id == session.id }) {
+            discussions[index] = discussion
+        } else if insertAtTop {
+            discussions.insert(discussion, at: 0)
+        } else {
+            discussions.append(discussion)
+        }
+        selectedDiscussionID = session.id
+    }
+
+    private func localDiscussion(from session: DiscussionSessionResponse) -> Discussion {
+        let participants = session.participants.map { participant in
+            Discussion.Participant(
+                id: participant.id ?? participant.name,
+                name: participant.name,
+                role: participant.role,
+                provider: participant.provider,
+                model: participant.model,
+                system: participant.system
+            )
+        }
+        var summary: String?
+        var solutionDraft: String?
+        var planDraft: String?
+        var dispatchDraft: String?
+        for artifact in session.artifacts {
+            switch artifact.type {
+            case "consensus":
+                summary = artifact.content
+            case "solution_draft":
+                solutionDraft = artifact.content
+            case "plan_draft":
+                planDraft = artifact.content
+            case "dispatch_draft":
+                dispatchDraft = artifact.content
+            default:
+                break
+            }
+        }
+        let messages = session.messages.map(localMessage(from:))
+        let currentRound = messages.map(\.round).max() ?? 0
+        return Discussion(
+            id: session.id,
+            topic: session.topic,
+            status: localStatus(stage: session.stage, status: session.status),
+            participants: participants,
+            currentRound: currentRound,
+            maxRounds: session.maxRounds ?? 1,
+            consensusScore: 0,
+            messages: messages,
+            summary: summary,
+            solutionDraft: solutionDraft,
+            planDraft: planDraft,
+            dispatchDraft: dispatchDraft,
+            backendStage: session.stage,
+            backendStatus: session.status,
+            suggestedNextAction: session.suggestedNextAction,
+            createdAt: session.createdAt
+        )
+    }
+
+    private func localMessage(from message: DiscussionSessionMessage) -> Discussion.DiscussionMessage {
+        Discussion.DiscussionMessage(
+            id: message.id,
+            participantID: message.senderType == "user" ? Discussion.humanParticipantID : message.senderID,
+            content: message.content,
+            round: message.round,
+            timestamp: message.createdAt
+        )
+    }
+
+    @MainActor
+    private func applySessionArtifact(_ artifact: DiscussionSessionArtifact, to discussionID: String) {
+        guard let index = discussions.firstIndex(where: { $0.id == discussionID }) else { return }
+        switch artifact.type {
+        case "solution_draft":
+            discussions[index].solutionDraft = artifact.content
+        case "plan_draft":
+            discussions[index].planDraft = artifact.content
+        case "dispatch_draft":
+            discussions[index].dispatchDraft = artifact.content
+        case "consensus":
+            discussions[index].summary = artifact.content
+        default:
+            break
+        }
+        discussions[index].backendStage = artifact.stage
+    }
+
+    private func localStatus(stage: String, status: String) -> Discussion.DiscussionStatus {
+        if stage == "dispatch" && status == "completed" {
+            return .executed
+        }
+        if stage == "solution" || stage == "plan" || stage == "dispatch" {
+            return .consensus
+        }
+        return .active
+    }
+
+    private func stageAction(for type: DiscussionArtifactType) -> String {
+        switch type {
+        case .solution:
+            return "generate_solution"
+        case .plan:
+            return "decompose_plan"
+        case .dispatch:
+            return "draft_dispatch"
         }
     }
 

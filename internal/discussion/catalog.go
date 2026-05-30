@@ -78,6 +78,7 @@ func ParticipantsFromAgents(agentIDs []string, defaults ParticipantDefaults) ([]
 		provider := firstNonEmpty(agent.DefaultProvider, defaults.Provider)
 		model := firstNonEmpty(agent.DefaultModel, defaults.Model)
 		participants = append(participants, Participant{
+			ID:       agent.ID,
 			Name:     agent.Name,
 			Role:     agent.Role,
 			Provider: provider,

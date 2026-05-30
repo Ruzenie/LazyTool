@@ -19,19 +19,20 @@ import (
 )
 
 type Server struct {
-	store            *core.Store
-	bus              *core.EventBus
-	execMgr          *executors.Manager
-	hub              *WSHub
-	discussionCfg    DiscussionCfg
-	llmClient        discussion.LLMClient
-	cfg              *config.Config
-	cfgPath          string
-	cfgMu            sync.RWMutex
-	automationBridge *automation.Bridge
-	toolService      *tools.Service
-	agentSessions    *agenthost.Manager
-	cancel           context.CancelFunc
+	store              *core.Store
+	bus                *core.EventBus
+	execMgr            *executors.Manager
+	hub                *WSHub
+	discussionCfg      DiscussionCfg
+	discussionSessions *discussion.SessionStore
+	llmClient          discussion.LLMClient
+	cfg                *config.Config
+	cfgPath            string
+	cfgMu              sync.RWMutex
+	automationBridge   *automation.Bridge
+	toolService        *tools.Service
+	agentSessions      *agenthost.Manager
+	cancel             context.CancelFunc
 
 	deviceCacheMu   sync.Mutex
 	deviceCacheTime time.Time
@@ -45,17 +46,21 @@ type DiscussionCfg struct {
 }
 
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	if bus == nil {
+		bus = core.NewEventBus()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:         store,
-		bus:           bus,
-		execMgr:       execMgr,
-		hub:           NewWSHub(),
-		discussionCfg: dcfg,
-		cfg:           cfg,
-		cfgPath:       cfgPath,
-		llmClient:     llm,
-		cancel:        cancel,
+		store:              store,
+		bus:                bus,
+		execMgr:            execMgr,
+		hub:                NewWSHub(),
+		discussionCfg:      dcfg,
+		cfg:                cfg,
+		cfgPath:            cfgPath,
+		llmClient:          llm,
+		cancel:             cancel,
+		discussionSessions: discussion.NewSessionStore(),
 	}
 	automationDir := userAutomationDirectory()
 	automationStore := automation.NewStore(automationDir)
@@ -134,6 +139,10 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/discussions", s.StartDiscussion)
 	r.Post("/api/discussions/stream", s.StreamDiscussion)
 	r.Post("/api/discussions/artifacts", s.CreateDiscussionArtifact)
+	r.Get("/api/discussions/{id}", s.GetDiscussionSession)
+	r.Post("/api/discussions/{id}/messages", s.PostDiscussionMessage)
+	r.Post("/api/discussions/{id}/stage-actions", s.PostDiscussionStageAction)
+	r.Post("/api/discussions/{id}/stream", s.StreamDiscussionSession)
 
 	return r
 }

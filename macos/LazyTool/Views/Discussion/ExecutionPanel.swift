@@ -422,41 +422,17 @@ public struct ExecutionPanel: View {
     }
 
     private func execute() {
-        Task {
-            await MainActor.run {
-                isExecuting = true
-                executionError = nil
-            }
-            do {
-                let session = try await appState.apiClient.startAgentSession(
-                    executor: selectedExecutor,
-                    workdir: executionWorkdir,
-                    prompt: executionPrompt
-                )
-                await MainActor.run {
-                    appState.hostedAgentVM.select(session)
-                    appState.discussionVM.markExecuted(discussion.id)
-                    appState.currentPage = .agents
-                    appState.addNotification(
-                        title: "讨论结果已启动托管执行",
-                        message: "已创建 \(selectedExecutorLabel) 会话，实时输出会在 Agent 会话页展示。",
-                        level: .success,
-                        page: .agents
-                    )
-                }
-            } catch {
-                await MainActor.run {
-                    executionError = error.localizedDescription
-                    appState.addNotification(
-                        title: "讨论结果启动失败",
-                        message: error.localizedDescription,
-                        level: .error,
-                        page: .discussion
-                    )
-                }
-            }
-            await MainActor.run { isExecuting = false }
-        }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(executionPrompt, forType: .string)
+        executionError = nil
+        copyFeedback = "任务单已复制"
+        appState.addNotification(
+            title: "任务单已复制",
+            message: "讨论室不会直接启动执行，请到明确执行入口再次确认。",
+            level: .success,
+            page: .discussion
+        )
     }
 
     private func copyPlan() {
