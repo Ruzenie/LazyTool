@@ -181,6 +181,10 @@ struct SystemAgentCatalogTests {
         #expect(body["preset_id"] as? String == "technical_architecture")
         #expect(body["agent_ids"] as? [String] == ["requirements_analyst", "test_engineer"])
         #expect(viewModel.discussions[0].participants.map(\.name) == ["需求分析师", "测试工程师"])
+        #expect(viewModel.discussions[0].participants.map(\.role) == [
+            "澄清目标、约束、边界、验收标准，识别未定义问题",
+            "设计测试策略、验收用例、回归范围和可观测结果"
+        ])
     }
 
     @MainActor
@@ -237,6 +241,13 @@ struct SystemAgentCatalogTests {
             "security_engineer",
             "test_engineer"
         ])
+    }
+
+    @Test("local system agent catalog exposes display roles")
+    func localSystemAgentCatalogExposesDisplayRoles() {
+        #expect(SystemAgentCatalog.displayRole(for: "requirements_analyst") == "澄清目标、约束、边界、验收标准，识别未定义问题")
+        #expect(SystemAgentCatalog.displayRole(for: "test_engineer") == "设计测试策略、验收用例、回归范围和可观测结果")
+        #expect(SystemAgentCatalog.displayRole(for: "missing") == "系统 Agent")
     }
 
     @MainActor

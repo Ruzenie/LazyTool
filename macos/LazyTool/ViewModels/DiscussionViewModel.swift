@@ -60,7 +60,7 @@ public final class DiscussionViewModel {
             Discussion.Participant(
                 id: $0,
                 name: SystemAgentCatalog.displayName(for: $0),
-                role: "系统 Agent",
+                role: SystemAgentCatalog.displayRole(for: $0),
                 provider: nil,
                 model: nil,
                 system: nil
