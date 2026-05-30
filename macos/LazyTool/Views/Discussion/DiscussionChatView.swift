@@ -6,6 +6,8 @@ public struct DiscussionChatView: View {
     public let appState: AppState?
     @State private var selectedArtifactTab: ArtifactTab = .solution
     @State private var copyFeedback: String?
+    @State private var humanDraft = ""
+    @FocusState private var isHumanInputFocused: Bool
 
     public init(discussion: Discussion, appState: AppState? = nil) {
         self.discussion = discussion
@@ -223,49 +225,90 @@ public struct DiscussionChatView: View {
 
     private func messageRow(_ message: Discussion.DiscussionMessage) -> some View {
         let participant = participant(for: message)
+        let isHuman = message.isHumanInput
         return HStack(alignment: .top, spacing: 10) {
-            avatar(name: participant?.name ?? "?", size: 32)
+            if isHuman {
+                Spacer(minLength: 60)
+            } else {
+                avatar(name: participant?.name ?? "?", size: 32)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(participant?.name ?? "未知")
+                    if isHuman {
+                        Spacer(minLength: 0)
+                    }
+                    Text(isHuman ? "我" : participant?.name ?? "未知")
                         .font(Theme.rowTitleFont())
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
-                    if let role = participant?.role {
+                    if let role = participant?.role, !isHuman {
                         StatusPill(role, color: Theme.textTertiary)
                     }
                     StatusPill("第 \(message.round) 轮", color: Theme.primary)
-                    Spacer(minLength: 0)
+                    if !isHuman {
+                        Spacer(minLength: 0)
+                    }
                 }
                 MarkdownText(message.content, color: Theme.textSecondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.cardBackground)
+                    .background(isHuman ? Theme.primarySoft.opacity(0.82) : Theme.cardBackground)
                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                            .stroke(isHuman ? Theme.primary.opacity(0.18) : Theme.separator, lineWidth: Theme.hairline)
                     }
+            }
+            if !isHuman {
+                Spacer(minLength: 60)
             }
         }
     }
 
     private func composerBar(_ snapshot: DiscussionCommandSnapshot) -> some View {
-        HStack(spacing: 10) {
-            StatusPill(snapshot.currentStage == .discussing ? "讨论模式" : "方案模式", color: stageColor(snapshot.currentStage), icon: "slider.horizontal.3")
-            Text(snapshot.currentStage == .discussing ? "等待 Agent 输出" : "等待确认下一步")
-                .font(Theme.metadataFont())
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
-            Spacer()
-            if let copyFeedback {
-                Text(copyFeedback)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                StatusPill(snapshot.currentStage == .discussing ? "讨论模式" : "方案模式", color: stageColor(snapshot.currentStage), icon: "slider.horizontal.3")
+                Text(snapshot.currentStage == .discussing ? "参与讨论会进入后续方案上下文" : "可以补充约束后重新生成产物")
                     .font(Theme.metadataFont())
-                    .foregroundStyle(Theme.success)
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                Spacer()
+                if let copyFeedback {
+                    Text(copyFeedback)
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.success)
+                }
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                TextField("以用户身份参与讨论...", text: $humanDraft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .lineLimit(1...4)
+                    .focused($isHumanInputFocused)
+                    .onSubmit(sendHumanMessage)
+                Button(action: sendHumanMessage) {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(canSendHumanMessage ? Theme.primary : Theme.textTertiary.opacity(0.42))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSendHumanMessage)
+                .help("发送到讨论")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Theme.raisedBackground)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(isHumanInputFocused ? Theme.primary.opacity(0.24) : Theme.separator, lineWidth: Theme.hairline)
             }
         }
-        .padding(.horizontal, 18)
-        .frame(height: 44)
+        .padding(14)
         .background(Theme.panelBackground)
         .overlay(alignment: .top) {
             Rectangle()
@@ -553,6 +596,10 @@ public struct DiscussionChatView: View {
         discussion.participants.first { $0.id == message.participantID }
     }
 
+    private var canSendHumanMessage: Bool {
+        !humanDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private func progressValue(_ snapshot: DiscussionCommandSnapshot) -> Double {
         if snapshot.isStreaming {
             let rounds = max(discussion.maxRounds, 1)
@@ -640,6 +687,13 @@ public struct DiscussionChatView: View {
                 selectedArtifactTab = artifactTab(for: type)
             }
         }
+    }
+
+    private func sendHumanMessage() {
+        let text = humanDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let appState else { return }
+        humanDraft = ""
+        appState.discussionVM.addHumanMessage(text, to: discussion.id)
     }
 
     private func isGenerating(_ type: DiscussionArtifactType) -> Bool {

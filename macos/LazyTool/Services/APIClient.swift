@@ -652,7 +652,7 @@ public final class APIClient {
             "plan_draft": planDraft ?? "",
             "messages": messages.map { message in
                 [
-                    "participant": participantNames[message.participantID] ?? "未知",
+                    "participant": message.isHumanInput ? "用户" : participantNames[message.participantID] ?? "未知",
                     "content": message.content,
                     "round": message.round
                 ] as [String: Any]

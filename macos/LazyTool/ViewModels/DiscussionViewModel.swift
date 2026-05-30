@@ -192,6 +192,25 @@ public final class DiscussionViewModel {
         streamingDiscussionIDs.contains(discussionID)
     }
 
+    @MainActor
+    public func addHumanMessage(_ content: String, to discussionID: String? = nil) {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let targetID = discussionID ?? selectedDiscussionID
+        guard let targetID,
+              let index = discussions.firstIndex(where: { $0.id == targetID }) else { return }
+        let round = max(discussions[index].currentRound, 1)
+        discussions[index].messages.append(
+            Discussion.DiscussionMessage(
+                id: "\(targetID)-human-\(UUID().uuidString)",
+                participantID: Discussion.humanParticipantID,
+                content: trimmed,
+                round: round,
+                timestamp: Date()
+            )
+        )
+    }
+
     public func isGeneratingArtifact(_ discussionID: String, type: DiscussionArtifactType) -> Bool {
         artifactGenerationIDs.contains(artifactGenerationKey(discussionID, type: type))
     }

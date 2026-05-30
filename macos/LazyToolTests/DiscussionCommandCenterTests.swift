@@ -89,6 +89,19 @@ struct DiscussionCommandCenterTests {
         #expect(dispatchOnly.commandSnapshot.stages.map(\.state) == [.current, .pending, .pending, .pending])
     }
 
+    @Test("snapshot identifies human discussion messages")
+    func snapshotIdentifiesHumanDiscussionMessages() {
+        let message = Discussion.DiscussionMessage(
+            id: "human-1",
+            participantID: Discussion.humanParticipantID,
+            content: "我倾向先做方案指挥台",
+            round: 2,
+            timestamp: Date()
+        )
+
+        #expect(message.isHumanInput)
+    }
+
     private func makeDiscussion(
         status: Discussion.DiscussionStatus,
         currentRound: Int = 1,

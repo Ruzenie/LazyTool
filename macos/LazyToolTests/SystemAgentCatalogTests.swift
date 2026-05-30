@@ -147,6 +147,13 @@ struct SystemAgentCatalogTests {
                     content: "需要拆分计划",
                     round: 1,
                     timestamp: Date()
+                ),
+                Discussion.DiscussionMessage(
+                    id: "human-1",
+                    participantID: Discussion.humanParticipantID,
+                    content: "用户补充约束",
+                    round: 1,
+                    timestamp: Date()
                 )
             ],
             participants: [
@@ -163,6 +170,7 @@ struct SystemAgentCatalogTests {
         #expect(body["model"] as? String == "gpt-4o")
         let messages = try #require(body["messages"] as? [[String: Any]])
         #expect(messages[0]["participant"] as? String == "架构工程师")
+        #expect(messages[1]["participant"] as? String == "用户")
         #expect(response.artifactType == .plan)
         #expect(response.content == "1. 拆分任务")
     }
@@ -239,6 +247,35 @@ struct SystemAgentCatalogTests {
         #expect(viewModel.discussions[0].solutionDraft == "方案草案")
         #expect(viewModel.discussions[0].summary == nil)
         #expect(viewModel.discussions[0].status == .active)
+    }
+
+    @MainActor
+    @Test("DiscussionViewModel appends human input to selected discussion")
+    func discussionViewModelAppendsHumanInput() {
+        let viewModel = DiscussionViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        viewModel.discussions = [
+            Discussion(
+                id: "d1",
+                topic: "讨论室优化",
+                status: .active,
+                participants: [],
+                currentRound: 1,
+                maxRounds: 3,
+                consensusScore: 0.2,
+                messages: [],
+                summary: nil,
+                createdAt: Date()
+            )
+        ]
+        viewModel.selectedDiscussionID = "d1"
+
+        viewModel.addHumanMessage("  我想先拿方案再拆计划  ")
+        viewModel.addHumanMessage("   ")
+
+        #expect(viewModel.discussions[0].messages.count == 1)
+        #expect(viewModel.discussions[0].messages[0].participantID == Discussion.humanParticipantID)
+        #expect(viewModel.discussions[0].messages[0].content == "我想先拿方案再拆计划")
+        #expect(viewModel.discussions[0].messages[0].round == 1)
     }
 }
 

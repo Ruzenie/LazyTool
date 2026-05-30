@@ -1,6 +1,8 @@
 import Foundation
 
 public struct Discussion: Codable, Identifiable, Equatable {
+    public static let humanParticipantID = "__human__"
+
     public let id: String
     public var topic: String
     public var status: DiscussionStatus
@@ -43,6 +45,10 @@ public struct Discussion: Codable, Identifiable, Equatable {
         public var content: String
         public let round: Int
         public let timestamp: Date
+
+        public var isHumanInput: Bool {
+            participantID == Discussion.humanParticipantID
+        }
     }
 
     public init(id: String, topic: String, status: DiscussionStatus, participants: [Participant], currentRound: Int, maxRounds: Int, consensusScore: Double, messages: [DiscussionMessage], summary: String?, solutionDraft: String? = nil, planDraft: String? = nil, dispatchDraft: String? = nil, createdAt: Date) {
