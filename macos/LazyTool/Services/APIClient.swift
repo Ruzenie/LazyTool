@@ -169,6 +169,47 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
     }
 }
 
+public struct SystemAgent: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String?
+    public let defaultModel: String?
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, category, role, capabilities
+        case defaultProvider = "default_provider"
+        case defaultModel = "default_model"
+        case systemPrompt = "system_prompt"
+        case styleRules = "style_rules"
+        case outputContract = "output_contract"
+        case availableIn = "available_in"
+    }
+}
+
+public struct DiscussionPreset: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let purpose: String
+    public let stages: [String]
+    public let agentIDs: [String]
+    public let recommendedRounds: Int
+    public let artifactTypes: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, purpose, stages
+        case agentIDs = "agent_ids"
+        case recommendedRounds = "recommended_rounds"
+        case artifactTypes = "artifact_types"
+    }
+}
+
 public struct TaskCreationResponse: Decodable, Equatable {
     public let taskID: String
     public let status: String
@@ -438,9 +479,9 @@ public final class APIClient {
     private let session: URLSession
     private let decoder: JSONDecoder
 
-    public init(baseURL: String = "http://localhost:8080") {
+    public init(baseURL: String = "http://localhost:8080", session: URLSession = .shared) {
         self.baseURL = baseURL
-        self.session = URLSession.shared
+        self.session = session
         self.decoder = .lazyTool
     }
 
@@ -513,6 +554,14 @@ public final class APIClient {
         try await delete("/api/agent-sessions/\(id)")
     }
 
+    public func fetchSystemAgents() async throws -> [SystemAgent] {
+        try await get("/api/system-agents")
+    }
+
+    public func fetchDiscussionPresets() async throws -> [DiscussionPreset] {
+        try await get("/api/discussion-presets")
+    }
+
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {
         let body: [String: Any] = [
             "topic": topic,
@@ -533,6 +582,39 @@ public final class APIClient {
             "participants": participants,
             "max_rounds": maxRounds
         ]
+        try await streamDiscussion(body: body, onEvent: onEvent)
+    }
+
+    public func streamDiscussion(
+        topic: String,
+        presetID: String,
+        agentIDs: [String] = [],
+        provider: String? = nil,
+        model: String? = nil,
+        maxRounds: Int,
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        var body: [String: Any] = [
+            "topic": topic,
+            "preset_id": presetID,
+            "max_rounds": maxRounds
+        ]
+        if !agentIDs.isEmpty {
+            body["agent_ids"] = agentIDs
+        }
+        if let provider, !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["provider"] = provider
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = model
+        }
+        try await streamDiscussion(body: body, onEvent: onEvent)
+    }
+
+    private func streamDiscussion(
+        body: [String: Any],
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
         let url = URL(string: baseURL + "/api/discussions/stream")!
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
