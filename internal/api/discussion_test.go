@@ -1155,6 +1155,36 @@ func waitForDiscussionRunFinal(t *testing.T, router http.Handler, id, runID stri
 	t.Fatalf("timed out waiting for discussion run %s", runID)
 }
 
+func TestDiscussionRunRoundComputesConsensus(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+	}
+	server := NewServer(nil, nil, nil, DiscussionCfg{MaxRounds: 3, MaxTokensPerTurn: 100, ConsensusThresh: 0.8}, nil, "", llm)
+	router := server.Router()
+	session := createTestDiscussionSession(t, router, `{
+		"topic":"共识评分",
+		"participants":[
+			{"id":"architecture_engineer","name":"架构工程师","role":"设计","system":"system","provider":"openai","model":"gpt-4o"},
+			{"id":"qa_engineer","name":"测试工程师","role":"质量","system":"system","provider":"openai","model":"gpt-4o"}
+		],
+		"max_rounds":3,
+		"stage_mode":"guided",
+		"start_immediately":false
+	}`)
+
+	postStageAction(t, router, session.ID, "run_round", "round-1")
+
+	got := getTestDiscussionSession(t, router, session.ID)
+	// The mock judge returns 0.90 for consensus prompts, meeting the 0.8
+	// threshold. With two participants the round is scored (not the solo shortcut).
+	if got.ConsensusScore < 0.89 || got.ConsensusScore > 0.91 {
+		t.Fatalf("expected consensus score ~0.90 after round, got %v", got.ConsensusScore)
+	}
+	if !got.ConsensusReached {
+		t.Fatalf("expected consensus reached at score %v with threshold 0.8", got.ConsensusScore)
+	}
+}
+
 func TestDiscussionStageActionEnforcesMaxRounds(t *testing.T) {
 	llm := &discussionMockLLM{
 		providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},

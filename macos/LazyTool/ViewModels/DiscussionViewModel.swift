@@ -489,6 +489,10 @@ public final class DiscussionViewModel {
             if let status = event.status {
                 discussions[index].backendStatus = status
             }
+        case "consensus":
+            if let score = event.consensusScore {
+                discussions[index].consensusScore = score
+            }
         case "final":
             if let stage = event.stage {
                 discussions[index].backendStage = stage
@@ -563,10 +567,9 @@ public final class DiscussionViewModel {
             participants: participants,
             currentRound: currentRound,
             maxRounds: max(session.maxRounds ?? currentRound, currentRound, 1),
-            // The session/stage-action flow does not compute a consensus score
-            // (only the legacy Room.Run flow does), and DiscussionSessionResponse
-            // carries no such field, so there is no value to surface here yet.
-            consensusScore: 0,
+            // The session/stage-action flow now scores consensus after each round
+            // (run_round → CheckConsensus), surfaced via this field.
+            consensusScore: session.consensusScore ?? 0,
             messages: messages,
             summary: summary,
             workingNote: workingNote,

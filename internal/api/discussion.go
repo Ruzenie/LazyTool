@@ -732,19 +732,85 @@ func (s *Server) runSessionRound(ctx context.Context, sessionID, runID string) e
 		s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "artifact_updated", Stage: updated.Stage, Status: updated.Status, Artifact: &workingNoteCopy})
 		session = updated
 	}
+	// After all participants have spoken this round, score how much they agree.
+	// This drives the consensus progress indicator. It costs one extra judge LLM
+	// call per round and honors the cancelable run context (pause aborts it).
+	consensus := s.evaluateSessionConsensus(ctx, llmClient, session, round)
 	updated, err := s.discussionStore().Update(session.ID, func(session *discussion.DiscussionSession) error {
 		session.Stage = discussion.StageDiscussion
 		session.Status = discussion.StatusWaitingUser
 		session.ActiveRunID = ""
 		session.SuggestedNextAction = "generate_solution"
+		session.ConsensusScore = consensus.Score
+		session.ConsensusReached = consensus.Reached
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{
+		Type:             "consensus",
+		Stage:            updated.Stage,
+		Status:           updated.Status,
+		ConsensusScore:   consensus.Score,
+		ConsensusReached: consensus.Reached,
+	})
 	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "suggestion", Stage: updated.Stage, Status: updated.Status, SuggestedAction: updated.SuggestedNextAction, Text: "可以进入生成方案。"})
 	s.appendDiscussionRunEvent(sessionID, runID, discussion.DiscussionRunEvent{Type: "stage_changed", Stage: updated.Stage, Status: updated.Status})
 	return nil
+}
+
+// evaluateSessionConsensus scores agreement among the latest agent positions in
+// the given round using the consensus judge. It returns a zero result (Score 0,
+// not Reached) if there are too few positions or the context was canceled.
+func (s *Server) evaluateSessionConsensus(ctx context.Context, llmClient discussion.LLMClient, session discussion.DiscussionSession, round int) discussion.ConsensusResult {
+	if ctx.Err() != nil {
+		return discussion.ConsensusResult{}
+	}
+	positions := latestRoundPositions(session, round)
+	if len(positions) < 2 {
+		// A single voice cannot diverge; treat as full agreement so the indicator
+		// is not misleadingly stuck at 0 for solo sessions.
+		return discussion.ConsensusResult{Score: 1.0, Reached: true}
+	}
+	provider, model := sessionConsensusJudge(session)
+	threshold := s.discussionCfg.ConsensusThresh
+	if threshold <= 0 {
+		threshold = 0.8
+	}
+	return discussion.CheckConsensus(ctx, llmClient, positions, threshold, provider, model)
+}
+
+// latestRoundPositions returns the most recent agent message per participant in
+// the given round, mirroring how Room.getLastPositions feeds the judge.
+func latestRoundPositions(session discussion.DiscussionSession, round int) []discussion.RoundMessage {
+	latest := map[string]discussion.DiscussionMessage{}
+	for _, msg := range session.Messages {
+		if msg.Round != round || msg.SenderType != discussion.SenderAgent {
+			continue
+		}
+		latest[msg.SenderID] = msg
+	}
+	positions := make([]discussion.RoundMessage, 0, len(latest))
+	for _, msg := range latest {
+		positions = append(positions, discussion.RoundMessage{
+			Participant: msg.SenderID,
+			Content:     msg.Content,
+			Round:       msg.Round,
+		})
+	}
+	return positions
+}
+
+// sessionConsensusJudge picks the first participant with a configured provider
+// to act as the judge model, falling back to empty (server default).
+func sessionConsensusJudge(session discussion.DiscussionSession) (string, string) {
+	for _, p := range session.Participants {
+		if strings.TrimSpace(p.Provider) != "" {
+			return p.Provider, p.Model
+		}
+	}
+	return "", ""
 }
 
 func (s *Server) chatDiscussionParticipant(ctx context.Context, llmClient discussion.LLMClient, participant discussion.Participant, system, prompt, runID, sessionID, messageID string) (string, error) {

@@ -71,6 +71,8 @@ type DiscussionSession struct {
 	ActiveRunID         string               `json:"active_run_id,omitempty"`
 	StreamURL           string               `json:"stream_url,omitempty"`
 	MaxRounds           int                  `json:"max_rounds,omitempty"`
+	ConsensusScore      float64              `json:"consensus_score,omitempty"`
+	ConsensusReached    bool                 `json:"consensus_reached,omitempty"`
 	CreatedAt           time.Time            `json:"created_at"`
 	UpdatedAt           time.Time            `json:"updated_at"`
 }
@@ -108,6 +110,8 @@ type DiscussionRunEvent struct {
 	Artifact        *DiscussionArtifact `json:"artifact,omitempty"`
 	Classification  string              `json:"classification,omitempty"`
 	SuggestedAction string              `json:"suggested_action,omitempty"`
+	ConsensusScore  float64             `json:"consensus_score,omitempty"`
+	ConsensusReached bool               `json:"consensus_reached,omitempty"`
 	Text            string              `json:"message_text,omitempty"`
 }
 

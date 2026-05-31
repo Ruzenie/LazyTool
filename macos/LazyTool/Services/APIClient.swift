@@ -227,6 +227,8 @@ public struct DiscussionSessionResponse: Decodable, Equatable {
     public let activeRunID: String?
     public let streamURL: String?
     public let maxRounds: Int?
+    public let consensusScore: Double?
+    public let consensusReached: Bool?
     public let createdAt: Date
     public let updatedAt: Date
 
@@ -237,6 +239,8 @@ public struct DiscussionSessionResponse: Decodable, Equatable {
         case activeRunID = "active_run_id"
         case streamURL = "stream_url"
         case maxRounds = "max_rounds"
+        case consensusScore = "consensus_score"
+        case consensusReached = "consensus_reached"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
