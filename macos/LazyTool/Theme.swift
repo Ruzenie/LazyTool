@@ -23,7 +23,7 @@ public enum Theme {
 
     public static let navExpandedWidth: CGFloat = 176
     public static let navCollapsedWidth: CGFloat = 56
-    public static let listExpandedWidth: CGFloat = 250
+    public static let listExpandedWidth: CGFloat = 268
     public static let listCollapsedWidth: CGFloat = 56
     public static let cornerRadius: CGFloat = 8
     public static let cardRadius: CGFloat = 10

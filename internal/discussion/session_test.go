@@ -1,6 +1,7 @@
 package discussion
 
 import (
+	"bytes"
 	"os"
 	"testing"
 	"time"
@@ -57,6 +58,45 @@ func TestSessionStorePersistsSessionsRunsAndReplays(t *testing.T) {
 	replay, ok := reloaded.GetReplay("discussion-1", "run_round", "request-1")
 	if !ok || replay.RunID != "run-1" {
 		t.Fatalf("replay did not persist: %#v ok=%v", replay, ok)
+	}
+}
+
+func TestPersistentSessionStoreSerializesEmptyArtifactSourceIDsAsArray(t *testing.T) {
+	path := t.TempDir() + "/discussion_sessions.json"
+	store, err := NewPersistentSessionStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	store.Save(DiscussionSession{
+		ID:        "discussion-empty-sources",
+		Topic:     "空来源消息",
+		Stage:     StageDiscussion,
+		Status:    StatusWaitingUser,
+		CreatedAt: now,
+		UpdatedAt: now,
+		Artifacts: []DiscussionArtifact{
+			{
+				ID:        "discussion-empty-sources:working_note",
+				Type:      ArtifactWorkingNote,
+				Stage:     StageDiscussion,
+				Status:    ArtifactReady,
+				Version:   1,
+				Content:   "工作文档",
+				UpdatedAt: now,
+			},
+		},
+	})
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(`"source_message_ids": null`)) {
+		t.Fatalf("source_message_ids must serialize as an empty array, got: %s", data)
+	}
+	if !bytes.Contains(data, []byte(`"source_message_ids": []`)) {
+		t.Fatalf("source_message_ids empty array missing, got: %s", data)
 	}
 }
 

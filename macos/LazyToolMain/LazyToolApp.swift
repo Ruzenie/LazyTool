@@ -54,7 +54,7 @@ struct LazyToolApp: App {
 
     var body: some Scene {
         WindowGroup(systemTitle, id: "main") {
-            MainWindowView(appState: appState)
+            rootView
                 .frame(minWidth: 900, minHeight: 600)
                 .ignoresSafeArea(.container, edges: .top)
                 .toolbar(.hidden, for: .windowToolbar)
@@ -67,6 +67,15 @@ struct LazyToolApp: App {
             MenuBarPanel(appState: appState)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @ViewBuilder
+    private var rootView: some View {
+        if appState.initializationState == .ready {
+            MainWindowView(appState: appState)
+        } else {
+            InitializationView(appState: appState)
+        }
     }
 }
 

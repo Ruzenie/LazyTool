@@ -290,6 +290,20 @@ public struct DiscussionSessionArtifact: Decodable, Equatable, Identifiable {
         case sourceMessageIDs = "source_message_ids"
         case updatedAt = "updated_at"
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        type = try container.decode(String.self, forKey: .type)
+        stage = try container.decode(String.self, forKey: .stage)
+        status = try container.decode(String.self, forKey: .status)
+        version = try container.decode(Int.self, forKey: .version)
+        content = try container.decode(String.self, forKey: .content)
+        contentJSON = try container.decodeIfPresent(JSONValue.self, forKey: .contentJSON)
+        sourceMessageIDs = try container.decodeIfPresent([String].self, forKey: .sourceMessageIDs) ?? []
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    }
 }
 
 public struct DiscussionMessagePostResponse: Decodable, Equatable {

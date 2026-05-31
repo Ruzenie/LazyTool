@@ -70,6 +70,27 @@ struct SystemAgentCatalogTests {
         #expect(presets.map(\.id) == ["technical_architecture"])
     }
 
+    @Test("APIClient probes models with transient provider config")
+    func apiClientProbesModelsWithTransientProviderConfig() async throws {
+        let recorder = MockURLProtocol.Recorder()
+        recorder.responses["/api/providers/probe-models"] = """
+        {"provider":"probe","models":["gpt-5.5","claude-sonnet-4-6"]}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: mockSession(recorder: recorder))
+
+        let models = try await client.probeModels(ProviderModelProbePayload(
+            apiKey: "sk-test",
+            baseURL: "https://api.example.com/v1",
+            protocol: "openai_chat_completions"
+        ))
+
+        let body = try #require(recorder.requests["/api/providers/probe-models"])
+        #expect(body["api_key"] as? String == "sk-test")
+        #expect(body["base_url"] as? String == "https://api.example.com/v1")
+        #expect(body["protocol"] as? String == "openai_chat_completions")
+        #expect(models == ["gpt-5.5", "claude-sonnet-4-6"])
+    }
+
     @MainActor
     @Test("APIClient streams discussion with preset id")
     func apiClientStreamsDiscussionWithPresetID() async throws {
@@ -429,6 +450,17 @@ struct SystemAgentCatalogTests {
         #expect(artifactEvent.artifact?.type == "solution_draft")
         #expect(artifactEvent.artifact?.content == "方案草案")
         #expect(artifactEvent.artifact?.contentJSON != nil)
+    }
+
+    @Test("DiscussionSessionArtifact decodes null source message ids as empty")
+    func discussionSessionArtifactDecodesNullSourceMessageIDsAsEmpty() throws {
+        let json = """
+        {"id":"a1","type":"working_note","stage":"discussion","status":"ready","version":1,"content":"工作文档","content_json":{"raw_text":"工作文档"},"source_message_ids":null,"updated_at":"2026-05-30T12:00:00Z"}
+        """.data(using: .utf8)!
+
+        let artifact = try JSONDecoder.lazyTool.decode(DiscussionSessionArtifact.self, from: json)
+
+        #expect(artifact.sourceMessageIDs.isEmpty)
     }
 
     @Test("message post response decodes moderator classification details")

@@ -319,21 +319,16 @@ public struct ExecutionPanel: View {
 
     private func participantRow(_ participant: Discussion.Participant) -> some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(Theme.primarySoft)
-                .frame(width: 26, height: 26)
-                .overlay(
-                    Text(String(participant.name.prefix(1)))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.primary)
-                )
+            AgentAvatarView(participant: participant, size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(participant.name)
                     .font(Theme.rowTitleFont())
                     .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
                 Text(participant.role)
                     .font(Theme.metadataFont())
                     .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
             }
             Spacer()
             Image(systemName: "checkmark.circle.fill")

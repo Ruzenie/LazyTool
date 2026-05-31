@@ -247,21 +247,31 @@ public struct MainWindowView: View {
                     }
                 }
             case .devices:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredDevices) { device in
-                            DeviceListItem(
-                                device: device,
-                                isSelected: appState.deviceVM.selectedDeviceID == device.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                appState.deviceVM.selectedDeviceID = device.id
+                if filteredDevices.isEmpty && !appState.isListCollapsed {
+                    ListColumnEmptyState(
+                        icon: "desktopcomputer",
+                        title: "暂无设备",
+                        message: "设备上线后会显示在这里。"
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 12)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredDevices) { device in
+                                DeviceListItem(
+                                    device: device,
+                                    isSelected: appState.deviceVM.selectedDeviceID == device.id,
+                                    isCollapsed: appState.isListCollapsed
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.deviceVM.selectedDeviceID = device.id
+                                }
                             }
                         }
+                        .padding(.vertical, 10)
                     }
-                    .padding(.vertical, 10)
                 }
             case .rules:
                 ScrollView {
@@ -921,5 +931,39 @@ private struct SettingsCategoryListItem: View {
                 .stroke(isSelected ? Theme.primary.opacity(0.16) : Theme.separator, lineWidth: Theme.hairline)
         }
         .help(isCollapsed ? category.rawValue : "")
+    }
+}
+
+private struct ListColumnEmptyState: View {
+    let icon: String
+    let title: String
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
+                .frame(width: 34, height: 34)
+                .background(Theme.hoverBackground.opacity(0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+            Text(message)
+                .font(Theme.metadataFont())
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity)
+        .background(Theme.panelBackground.opacity(0.74))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 }

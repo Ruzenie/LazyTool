@@ -300,7 +300,7 @@ func cloneSession(session DiscussionSession) DiscussionSession {
 	session.Messages = append([]DiscussionMessage{}, session.Messages...)
 	session.Artifacts = append([]DiscussionArtifact{}, session.Artifacts...)
 	for i := range session.Artifacts {
-		session.Artifacts[i].SourceMessageIDs = append([]string(nil), session.Artifacts[i].SourceMessageIDs...)
+		session.Artifacts[i].SourceMessageIDs = cloneStringSlice(session.Artifacts[i].SourceMessageIDs)
 		session.Artifacts[i].ContentJSON = cloneMap(session.Artifacts[i].ContentJSON)
 	}
 	return session
@@ -360,11 +360,17 @@ func cloneRunEvents(events []DiscussionRunEvent) []DiscussionRunEvent {
 		}
 		if cloned[i].Artifact != nil {
 			artifact := *cloned[i].Artifact
-			artifact.SourceMessageIDs = append([]string(nil), artifact.SourceMessageIDs...)
+			artifact.SourceMessageIDs = cloneStringSlice(artifact.SourceMessageIDs)
 			artifact.ContentJSON = cloneMap(artifact.ContentJSON)
 			cloned[i].Artifact = &artifact
 		}
 	}
+	return cloned
+}
+
+func cloneStringSlice(values []string) []string {
+	cloned := make([]string, len(values))
+	copy(cloned, values)
 	return cloned
 }
 

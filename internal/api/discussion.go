@@ -1705,7 +1705,7 @@ func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType d
 			session.Artifacts[i].Version++
 			session.Artifacts[i].Content = content
 			session.Artifacts[i].ContentJSON = contentJSON
-			session.Artifacts[i].SourceMessageIDs = append([]string(nil), sourceIDs...)
+			session.Artifacts[i].SourceMessageIDs = append([]string{}, sourceIDs...)
 			session.Artifacts[i].Error = ""
 			session.Artifacts[i].UpdatedAt = now
 			return session.Artifacts[i]
@@ -1719,7 +1719,7 @@ func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType d
 		Version:          1,
 		Content:          content,
 		ContentJSON:      contentJSON,
-		SourceMessageIDs: append([]string(nil), sourceIDs...),
+		SourceMessageIDs: append([]string{}, sourceIDs...),
 		UpdatedAt:        now,
 	}
 	session.Artifacts = append(session.Artifacts, artifact)

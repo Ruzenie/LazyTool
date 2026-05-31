@@ -86,6 +86,14 @@ public enum AppNotificationLevel {
     }
 }
 
+public enum AppInitializationState: Equatable {
+    case starting
+    case backendError(String)
+    case needsAPIConfiguration
+    case loadingWorkspace
+    case ready
+}
+
 public struct AppNotificationItem: Identifiable {
     public let id = UUID()
     public let title: String
@@ -101,6 +109,7 @@ public final class AppState {
     public var isNavCollapsed = false
     public var isListCollapsed = false
     public var serverState: ServerState = .idle
+    public var initializationState: AppInitializationState = .starting
     public var selectedSettingsCategory: SettingsCategory = .general
     public var notifications: [AppNotificationItem] = []
     private var hasStartedBootstrap = false
@@ -171,6 +180,7 @@ public final class AppState {
     }
 
     public func bootstrap() async {
+        initializationState = .starting
         NotificationManager.shared.requestPermission()
         NotificationManager.shared.onNotificationTapped = { [weak self] page in
             if let navPage = NavigationPage(rawValue: page) {
@@ -183,12 +193,9 @@ public final class AppState {
             serverState = .running
             addNotification(title: "后端已启动", message: "LazyTool 服务正在运行。", level: .success)
             wsClient.connect()
-            await deviceVM.loadDevices()
             wsClient.onDeviceUpdate = { [weak self] device in
                 self?.deviceVM.updateDevice(device)
             }
-            await taskVM.loadTasks()
-            await discussionVM.loadSessions()
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
                 if task.status == .failed {
@@ -200,16 +207,57 @@ public final class AppState {
                     )
                 }
             }
-            await hostedAgentVM.loadSessions()
             wsClient.onAgentSessionEvent = { [weak self] event in
                 Task { @MainActor in
                     self?.hostedAgentVM.applyEvent(event)
                 }
             }
+            try await refreshInitializationGate()
         } catch {
             serverState = .error
+            initializationState = .backendError(error.localizedDescription)
             addNotification(title: "后端启动失败", message: error.localizedDescription, level: .error)
         }
+    }
+
+    @MainActor
+    public func retryBootstrap() async {
+        hasStartedBootstrap = false
+        initializationState = .starting
+        await bootstrapIfNeeded()
+    }
+
+    @MainActor
+    public func refreshInitializationGate() async throws {
+        guard serverState == .running else {
+            initializationState = .backendError("后端服务未运行。")
+            return
+        }
+
+        do {
+            let providers = try await apiClient.fetchProviders()
+            let hasUsableProvider = providers.contains { provider in
+                provider.available && provider.apiKeyConfigured && !provider.defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !hasUsableProvider {
+                initializationState = .needsAPIConfiguration
+                return
+            }
+            initializationState = .loadingWorkspace
+            await loadWorkspaceData()
+            initializationState = .ready
+        } catch {
+            initializationState = .backendError(error.localizedDescription)
+            throw error
+        }
+    }
+
+    @MainActor
+    private func loadWorkspaceData() async {
+        await deviceVM.loadDevices()
+        await taskVM.loadTasks()
+        await discussionVM.loadSessions()
+        await hostedAgentVM.loadSessions()
     }
 
     public func addNotification(

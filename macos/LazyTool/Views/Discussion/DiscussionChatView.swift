@@ -4,6 +4,9 @@ import AppKit
 public struct DiscussionChatView: View {
     public let discussion: Discussion
     public let appState: AppState?
+    private let participantColumnWidth: CGFloat = 280
+    private let chatColumnMinWidth: CGFloat = 560
+    private let artifactColumnWidth: CGFloat = 400
     @State private var selectedArtifactTab: ArtifactTab = .solution
     @State private var executionWorkdir = ""
     @State private var executionError: String?
@@ -22,21 +25,33 @@ public struct DiscussionChatView: View {
         VStack(spacing: 0) {
             header(snapshot)
             stageBar(snapshot)
-            HStack(spacing: 0) {
-                participantColumn(snapshot)
-                separator
-                chatColumn(snapshot)
-                separator
-                artifactColumn(snapshot)
+            GeometryReader { proxy in
+                roomBody(snapshot, availableWidth: proxy.size.width)
             }
         }
         .background(Theme.workspace)
     }
 
-    private var separator: some View {
-        Rectangle()
-            .fill(Theme.separator)
-            .frame(width: Theme.hairline)
+    private func roomBody(_ snapshot: DiscussionCommandSnapshot, availableWidth: CGFloat) -> some View {
+        let horizontalPadding: CGFloat = 24
+        let columnSpacing: CGFloat = 24
+        let availableChatWidth = availableWidth - participantColumnWidth - artifactColumnWidth - horizontalPadding - columnSpacing
+        let chatWidth = max(chatColumnMinWidth, availableChatWidth)
+        let contentWidth = participantColumnWidth + chatWidth + artifactColumnWidth + horizontalPadding + columnSpacing
+
+        return ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                participantColumn(snapshot)
+                chatColumn(snapshot)
+                    .frame(width: chatWidth)
+                artifactColumn(snapshot)
+            }
+            .padding(12)
+            .frame(width: contentWidth, alignment: .topLeading)
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+        }
+        .scrollIndicators(.visible)
+        .background(Theme.workspace)
     }
 
     private func header(_ snapshot: DiscussionCommandSnapshot) -> some View {
@@ -145,13 +160,18 @@ public struct DiscussionChatView: View {
                 .padding(14)
             }
         }
-        .frame(width: 226)
+        .frame(width: participantColumnWidth)
         .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     private func participantRow(_ participant: Discussion.Participant) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            avatar(name: participant.name, size: 30)
+            AgentAvatarView(participant: participant, size: 34)
             VStack(alignment: .leading, spacing: 4) {
                 Text(participant.name)
                     .font(Theme.rowTitleFont())
@@ -231,8 +251,13 @@ public struct DiscussionChatView: View {
             }
             composerBar(snapshot)
         }
-        .frame(minWidth: 360, maxWidth: .infinity)
-        .background(Theme.workspace)
+        .frame(minWidth: chatColumnMinWidth)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     private var isLastMessageStreaming: Bool {
@@ -253,7 +278,11 @@ public struct DiscussionChatView: View {
             if isHuman {
                 Spacer(minLength: 60)
             } else {
-                avatar(name: participant?.name ?? "?", size: 32)
+                AgentAvatarView(
+                    id: participant?.id ?? message.participantID,
+                    name: participant?.name ?? "未知",
+                    size: 34
+                )
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -431,8 +460,13 @@ public struct DiscussionChatView: View {
                 .padding(14)
             }
         }
-        .frame(width: 330)
+        .frame(width: artifactColumnWidth)
         .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
     }
 
     @ViewBuilder
@@ -702,17 +736,6 @@ public struct DiscussionChatView: View {
                 .fill(Theme.separator)
                 .frame(height: Theme.hairline)
         }
-    }
-
-    private func avatar(name: String, size: CGFloat) -> some View {
-        Circle()
-            .fill(Theme.primarySoft)
-            .frame(width: size, height: size)
-            .overlay(
-                Text(String(name.prefix(1)))
-                    .font(.system(size: max(10, size * 0.36), weight: .semibold))
-                    .foregroundStyle(Theme.primary)
-            )
     }
 
     private func emptyBlock(_ title: String) -> some View {

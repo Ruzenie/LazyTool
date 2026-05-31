@@ -367,6 +367,7 @@ public struct NewDiscussionView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
                     .frame(width: 22, height: 22)
+                AgentAvatarView(id: agent.id, name: agent.name, size: 32, showsRing: isSelected)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(agent.name)
