@@ -55,7 +55,7 @@ public struct AgentAvatarView: View {
         ZStack {
             RoundedRectangle(cornerRadius: max(8, size * 0.28), style: .continuous)
                 .fill(style.background)
-            if let image = AgentAvatarImage.image(from: imageDataURL) {
+            if let image = AgentAvatarImage.image(from: imageDataURL) ?? AgentAvatarImage.bundledImage(for: id) {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFill()
@@ -89,6 +89,37 @@ private enum AgentAvatarImage {
         }
         return NSImage(data: data)
     }
+
+    static func bundledImage(for id: String) -> NSImage? {
+        guard bundledAvatarIDs.contains(id),
+              let url = Bundle.main.url(
+                forResource: id,
+                withExtension: "png",
+                subdirectory: "AgentAvatars"
+              ) else {
+            return nil
+        }
+        return NSImage(contentsOf: url)
+    }
+
+    private static let bundledAvatarIDs: Set<String> = [
+        "requirements_analyst",
+        "product_analyst",
+        "architecture_engineer",
+        "implementation_planner",
+        "risk_assessor",
+        "test_engineer",
+        "frontend_engineer",
+        "backend_engineer",
+        "data_modeling_engineer",
+        "security_engineer",
+        "performance_engineer",
+        "operations_engineer",
+        "solution_writer",
+        "plan_decomposer",
+        "task_dispatcher",
+        "code_reviewer"
+    ]
 }
 
 public enum AgentAvatarCatalog {

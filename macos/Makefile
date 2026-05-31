@@ -4,6 +4,7 @@ APP_BUNDLE := build/LazyTool.app
 APP_LOGO := LazyTool/Assets/AppLogo.png
 APP_ICON := LazyTool/Resources/AppIcon.icns
 APP_MARK := LazyTool/Resources/AppMark.png
+APP_AGENT_AVATARS := LazyTool/Resources/AgentAvatars
 ARCH := $(shell uname -m)
 
 .PHONY: build-go build-go-dev build-icon build run clean bundle
@@ -29,6 +30,9 @@ bundle: build-icon build
 	cp .build/arm64-apple-macosx/debug/LazyTool $(APP_BUNDLE)/Contents/MacOS/LazyTool
 	cp $(APP_ICON) $(APP_BUNDLE)/Contents/Resources/AppIcon.icns
 	cp $(APP_MARK) $(APP_BUNDLE)/Contents/Resources/AppMark.png
+	rm -rf $(APP_BUNDLE)/Contents/Resources/AgentAvatars
+	mkdir -p $(APP_BUNDLE)/Contents/Resources/AgentAvatars
+	cp $(APP_AGENT_AVATARS)/*.png $(APP_BUNDLE)/Contents/Resources/AgentAvatars/
 	rm -f $(APP_BUNDLE)/Contents/Resources/AppLogo.png
 	cp $(GO_BIN) $(APP_BUNDLE)/Contents/Resources/lazy-tool-server
 	cp ../configs/server.yaml $(APP_BUNDLE)/Contents/Resources/configs/server.yaml
