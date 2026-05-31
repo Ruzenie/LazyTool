@@ -25,6 +25,7 @@ public enum NavigationPage: String, CaseIterable {
 public enum SettingsCategory: String, CaseIterable, Identifiable {
     case general = "通用设置"
     case api = "API 设置"
+    case agentLibrary = "Agent 库"
     case backend = "后端服务"
     case notifications = "通知设置"
     case about = "关于"
@@ -35,6 +36,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "slider.horizontal.3"
         case .api: return "network"
+        case .agentLibrary: return "person.2.badge.gearshape"
         case .backend: return "server.rack"
         case .notifications: return "bell"
         case .about: return "info.circle"
@@ -45,6 +47,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "启动与界面偏好"
         case .api: return "模型提供商与可用模型"
+        case .agentLibrary: return "启用、停用和自定义 Agent"
         case .backend: return "服务端口与日志"
         case .notifications: return "系统、Telegram、Webhook"
         case .about: return "版本与运行信息"
@@ -553,6 +556,7 @@ public final class AppState {
         switch target?.lowercased() {
         case .some("general"): return .general
         case .some("api"): return .api
+        case .some("agent-library"), .some("agent_library"), .some("agents-library"), .some("agents_library"), .some("agentlib"): return .agentLibrary
         case .some("backend"): return .backend
         case .some("notifications"): return .notifications
         case .some("about"): return .about

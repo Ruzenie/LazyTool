@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/ruzenie/lazy-tool/internal/agent"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
 
@@ -950,7 +951,35 @@ func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmCl
 	if err != nil {
 		return nil, err
 	}
-	return discussion.ParticipantsFromAgents(agentIDs, defaults)
+	return s.participantsFromAgentCatalog(agentIDs, defaults)
+}
+
+func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discussion.ParticipantDefaults) ([]discussion.Participant, error) {
+	participants := make([]discussion.Participant, 0, len(agentIDs))
+	for _, id := range agentIDs {
+		item, ok, err := s.agentCatalogStore().Find(id)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("unknown agent: %s", id)
+		}
+		if !item.Enabled {
+			return nil, fmt.Errorf("agent is disabled: %s", id)
+		}
+		provider := agent.FirstNonEmpty(item.DefaultProvider, defaults.Provider)
+		model := agent.FirstNonEmpty(item.DefaultModel, defaults.Model)
+		systemAgent := catalogItemToDiscussionSystemAgent(item)
+		participants = append(participants, discussion.Participant{
+			ID:       item.ID,
+			Name:     item.Name,
+			Role:     item.Role,
+			Provider: provider,
+			Model:    model,
+			System:   agent.SystemPrompt(systemAgent),
+		})
+	}
+	return participants, nil
 }
 
 func discussionArtifactAgentID(artifactType string) (string, bool) {

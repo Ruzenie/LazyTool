@@ -5,12 +5,26 @@ public struct AgentAvatarView: View {
     private let name: String
     private let size: CGFloat
     private let showsRing: Bool
+    private let symbolOverride: String?
+    private let accentOverride: String?
+    private let backgroundOverride: String?
 
-    public init(id: String, name: String, size: CGFloat = 32, showsRing: Bool = false) {
+    public init(
+        id: String,
+        name: String,
+        size: CGFloat = 32,
+        showsRing: Bool = false,
+        symbol: String? = nil,
+        accentHex: String? = nil,
+        backgroundHex: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.size = size
         self.showsRing = showsRing
+        symbolOverride = symbol
+        accentOverride = accentHex
+        backgroundOverride = backgroundHex
     }
 
     public init(participant: Discussion.Participant, size: CGFloat = 32, showsRing: Bool = false) {
@@ -18,7 +32,13 @@ public struct AgentAvatarView: View {
     }
 
     public var body: some View {
-        let style = AgentAvatarCatalog.style(for: id, name: name)
+        let style = AgentAvatarCatalog.style(
+            for: id,
+            name: name,
+            symbol: symbolOverride,
+            accentHex: accentOverride,
+            backgroundHex: backgroundOverride
+        )
         ZStack {
             RoundedRectangle(cornerRadius: max(8, size * 0.28), style: .continuous)
                 .fill(style.background)
@@ -42,7 +62,23 @@ public enum AgentAvatarCatalog {
         public let background: Color
     }
 
-    public static func style(for id: String, name: String) -> Style {
+    public static func style(
+        for id: String,
+        name: String,
+        symbol: String? = nil,
+        accentHex: String? = nil,
+        backgroundHex: String? = nil
+    ) -> Style {
+        if let symbol = symbol?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !symbol.isEmpty {
+            let fallback = fallbackStyle(seed: id.isEmpty ? name : id)
+            return style(
+                symbol: symbol,
+                accent: color(hexString: accentHex, fallback: fallback.foreground),
+                background: color(hexString: backgroundHex, fallback: fallback.background)
+            )
+        }
+
         switch id {
         case "requirements_analyst":
             return style(symbol: "magnifyingglass", accent: Color(hex: 0x3370FF), background: Color(hex: 0xE8F0FF))
@@ -105,5 +141,19 @@ public enum AgentAvatarCatalog {
             accent: Color(hex: palette.accent),
             background: Color(hex: palette.background)
         )
+    }
+
+    private static func color(hexString: String?, fallback: Color) -> Color {
+        guard var value = hexString?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return fallback
+        }
+        if value.hasPrefix("#") {
+            value.removeFirst()
+        }
+        guard value.count == 6, let hex = UInt(value, radix: 16) else {
+            return fallback
+        }
+        return Color(hex: hex)
     }
 }

@@ -143,6 +143,8 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 				"device_id":  "local-mac",
 			},
 		})
+	case containsAny(lower, "agent库", "agent 库", "agent市场", "agent 市场", "智能体库", "智能体市场"):
+		addSettings("agent-library")
 	case containsAny(lower, "api", "模型", "provider", "供应商", "key", "密钥"):
 		addSettings("api")
 	case containsAny(lower, "通知", "铃铛", "消息"):

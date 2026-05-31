@@ -398,9 +398,10 @@ public struct NewDiscussionView: View {
     @MainActor
     private func loadCatalog() async {
         do {
-            async let agents = apiClient.fetchSystemAgents()
+            async let agents = apiClient.fetchAgentCatalog(enabled: true, availableIn: "discussion")
             async let presets = apiClient.fetchDiscussionPresets()
-            systemAgents = try await agents
+            let loadedAgents = try await agents
+            systemAgents = loadedAgents.map(\.asSystemAgent)
             discussionPresets = try await presets
             if selectedPresetID == nil {
                 selectedPresetID = discussionPresets.first { $0.id == "technical_architecture" }?.id ?? discussionPresets.first?.id

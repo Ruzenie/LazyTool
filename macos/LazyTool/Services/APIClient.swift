@@ -413,6 +413,124 @@ public struct SystemAgent: Decodable, Equatable, Identifiable {
     }
 }
 
+public struct AgentCatalogItem: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let source: String
+    public let editable: Bool
+    public let enabled: Bool
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String?
+    public let defaultModel: String?
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+
+    public var isSystem: Bool { source == "system" }
+    public var isCustom: Bool { source == "custom" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, editable, enabled, name, category, role, capabilities
+        case defaultProvider = "default_provider"
+        case defaultModel = "default_model"
+        case systemPrompt = "system_prompt"
+        case styleRules = "style_rules"
+        case outputContract = "output_contract"
+        case availableIn = "available_in"
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+    }
+}
+
+public struct CustomAgentPayload {
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String
+    public let defaultModel: String
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+    public let avatarSymbol: String
+    public let avatarAccent: String
+    public let avatarBackground: String
+
+    public init(
+        name: String,
+        category: String,
+        role: String,
+        capabilities: [String],
+        defaultProvider: String,
+        defaultModel: String,
+        systemPrompt: String,
+        styleRules: [String],
+        outputContract: String,
+        availableIn: [String],
+        avatarSymbol: String,
+        avatarAccent: String,
+        avatarBackground: String
+    ) {
+        self.name = name
+        self.category = category
+        self.role = role
+        self.capabilities = capabilities
+        self.defaultProvider = defaultProvider
+        self.defaultModel = defaultModel
+        self.systemPrompt = systemPrompt
+        self.styleRules = styleRules
+        self.outputContract = outputContract
+        self.availableIn = availableIn
+        self.avatarSymbol = avatarSymbol
+        self.avatarAccent = avatarAccent
+        self.avatarBackground = avatarBackground
+    }
+
+    var body: [String: Any] {
+        [
+            "name": name,
+            "category": category,
+            "role": role,
+            "capabilities": capabilities,
+            "default_provider": defaultProvider,
+            "default_model": defaultModel,
+            "system_prompt": systemPrompt,
+            "style_rules": styleRules,
+            "output_contract": outputContract,
+            "available_in": availableIn,
+            "avatar_symbol": avatarSymbol,
+            "avatar_accent": avatarAccent,
+            "avatar_background": avatarBackground
+        ]
+    }
+}
+
+public extension AgentCatalogItem {
+    var asSystemAgent: SystemAgent {
+        SystemAgent(
+            id: id,
+            name: name,
+            category: category,
+            role: role,
+            capabilities: capabilities,
+            defaultProvider: defaultProvider,
+            defaultModel: defaultModel,
+            systemPrompt: systemPrompt,
+            styleRules: styleRules,
+            outputContract: outputContract,
+            availableIn: availableIn
+        )
+    }
+}
+
 public struct DiscussionPreset: Decodable, Equatable, Identifiable {
     public let id: String
     public let name: String
@@ -778,6 +896,42 @@ public final class APIClient {
         try await get("/api/system-agents")
     }
 
+    public func fetchAgentCatalog(enabled: Bool? = nil, availableIn: String? = nil) async throws -> [AgentCatalogItem] {
+        var queryItems: [URLQueryItem] = []
+        if let enabled {
+            queryItems.append(URLQueryItem(name: "enabled", value: enabled ? "true" : "false"))
+        }
+        if let availableIn, !availableIn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append(URLQueryItem(name: "available_in", value: availableIn))
+        }
+        var path = "/api/agents"
+        if !queryItems.isEmpty {
+            var components = URLComponents()
+            components.queryItems = queryItems
+            path += components.string ?? ""
+        }
+        return try await get(path)
+    }
+
+    public func setAgentEnabled(id: String, enabled: Bool) async throws -> AgentCatalogItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await patch("/api/agents/\(encodedID)/enabled", body: ["enabled": enabled])
+    }
+
+    public func createCustomAgent(_ payload: CustomAgentPayload) async throws -> AgentCatalogItem {
+        try await post("/api/custom-agents", body: payload.body)
+    }
+
+    public func updateCustomAgent(id: String, payload: CustomAgentPayload) async throws -> AgentCatalogItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await put("/api/custom-agents/\(encodedID)", body: payload.body)
+    }
+
+    public func deleteCustomAgent(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/custom-agents/\(encodedID)")
+    }
+
     public func fetchDiscussionPresets() async throws -> [DiscussionPreset] {
         try await get("/api/discussion-presets")
     }
@@ -1086,6 +1240,10 @@ public final class APIClient {
 
     private func put<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
         try await send(path, method: "PUT", body: body)
+    }
+
+    private func patch<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
+        try await send(path, method: "PATCH", body: body)
     }
 
     private func delete<T: Decodable>(_ path: String) async throws -> T {

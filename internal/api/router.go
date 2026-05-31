@@ -32,6 +32,7 @@ type Server struct {
 	automationBridge   *automation.Bridge
 	toolService        *tools.Service
 	agentSessions      *agenthost.Manager
+	agentCatalog       *AgentCatalogStore
 	cancel             context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
@@ -73,6 +74,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		runCancels:         map[string]context.CancelFunc{},
 	}
 	automationDir := userAutomationDirectory()
+	s.agentCatalog = NewAgentCatalogStore(automationDir)
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)
@@ -145,6 +147,11 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/providers/{name}/models", s.ListModels)
 	r.Get("/ws", s.HandleWebSocket)
 	r.Get("/api/system-agents", s.ListSystemAgents)
+	r.Get("/api/agents", s.ListAgents)
+	r.Patch("/api/agents/{id}/enabled", s.SetAgentEnabled)
+	r.Post("/api/custom-agents", s.CreateCustomAgent)
+	r.Put("/api/custom-agents/{id}", s.UpdateCustomAgent)
+	r.Delete("/api/custom-agents/{id}", s.DeleteCustomAgent)
 	r.Get("/api/discussion-presets", s.ListDiscussionPresets)
 	r.Get("/api/discussions", s.ListDiscussionSessions)
 	r.Post("/api/discussions", s.StartDiscussion)

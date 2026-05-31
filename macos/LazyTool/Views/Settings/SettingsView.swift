@@ -100,6 +100,8 @@ public struct SettingsView: View {
             generalSection
         case .api:
             apiSection
+        case .agentLibrary:
+            AgentLibrarySettingsView(apiClient: apiClient)
         case .backend:
             backendSection
         case .notifications:
