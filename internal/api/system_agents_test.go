@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/ruzenie/lazy-tool/internal/agent"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -21,7 +22,7 @@ func TestSystemAgentCatalogEndpoints(t *testing.T) {
 	if agentsRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/system-agents status = %d, body = %s", agentsRec.Code, agentsRec.Body.String())
 	}
-	var agents []discussion.SystemAgent
+	var agents []agent.SystemAgent
 	if err := json.NewDecoder(agentsRec.Body).Decode(&agents); err != nil {
 		t.Fatal(err)
 	}

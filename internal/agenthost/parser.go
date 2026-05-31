@@ -5,22 +5,6 @@ import (
 	"strings"
 )
 
-// ParserFor returns the stream parser matching an executor name. The boolean is
-// false when the executor has no structured (headless) parser, in which case the
-// caller should fall back to the terminal/PTY path.
-func ParserFor(executor string) (StreamParser, bool) {
-	switch normalizeExecutor(executor) {
-	case "codex":
-		return CodexParser{}, true
-	case "claude":
-		return ClaudeParser{}, true
-	case "opencode":
-		return OpenCodeParser{}, true
-	default:
-		return nil, false
-	}
-}
-
 func normalizeExecutor(executor string) string {
 	e := strings.ToLower(strings.TrimSpace(executor))
 	switch e {

@@ -28,7 +28,7 @@ func (m *mockLLM) Chat(ctx context.Context, provider, model, system, prompt stri
 	return resp, nil
 }
 
-func (m *mockLLM) ListProviders() []ProviderInfo { return nil }
+func (m *mockLLM) ListProviders() []ProviderInfo                            { return nil }
 func (m *mockLLM) ListModels(_ context.Context, _ string) ([]string, error) { return nil, nil }
 
 func TestRoom_RunsToConsensus(t *testing.T) {

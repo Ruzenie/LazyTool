@@ -9,3 +9,4 @@ web/dist/
 docs/
 .vscode/
 macos/build/
+.claude

@@ -101,18 +101,18 @@ type DiscussionArtifact struct {
 }
 
 type DiscussionRunEvent struct {
-	Type            string              `json:"type"`
-	ID              string              `json:"id,omitempty"`
-	RunID           string              `json:"run_id,omitempty"`
-	Stage           DiscussionStage     `json:"stage,omitempty"`
-	Status          DiscussionStatus    `json:"status,omitempty"`
-	Message         *DiscussionMessage  `json:"message,omitempty"`
-	Artifact        *DiscussionArtifact `json:"artifact,omitempty"`
-	Classification  string              `json:"classification,omitempty"`
-	SuggestedAction string              `json:"suggested_action,omitempty"`
-	ConsensusScore  float64             `json:"consensus_score,omitempty"`
-	ConsensusReached bool               `json:"consensus_reached,omitempty"`
-	Text            string              `json:"message_text,omitempty"`
+	Type             string              `json:"type"`
+	ID               string              `json:"id,omitempty"`
+	RunID            string              `json:"run_id,omitempty"`
+	Stage            DiscussionStage     `json:"stage,omitempty"`
+	Status           DiscussionStatus    `json:"status,omitempty"`
+	Message          *DiscussionMessage  `json:"message,omitempty"`
+	Artifact         *DiscussionArtifact `json:"artifact,omitempty"`
+	Classification   string              `json:"classification,omitempty"`
+	SuggestedAction  string              `json:"suggested_action,omitempty"`
+	ConsensusScore   float64             `json:"consensus_score,omitempty"`
+	ConsensusReached bool                `json:"consensus_reached,omitempty"`
+	Text             string              `json:"message_text,omitempty"`
 }
 
 type SessionStore struct {

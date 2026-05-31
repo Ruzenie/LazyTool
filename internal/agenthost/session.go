@@ -139,23 +139,6 @@ func NewManager(options Options) *Manager {
 	}
 }
 
-func DefaultCommandResolver(req StartRequest) (CommandSpec, error) {
-	executor := strings.TrimSpace(req.Executor)
-	if executor == "" {
-		executor = "codex"
-	}
-	switch executor {
-	case "codex":
-		return CommandSpec{Name: "codex"}, nil
-	case "claude", "claude-code":
-		return CommandSpec{Name: "claude"}, nil
-	case "opencode":
-		return CommandSpec{Name: "opencode"}, nil
-	default:
-		return CommandSpec{}, fmt.Errorf("unsupported hosted agent executor %q", executor)
-	}
-}
-
 func (m *Manager) Start(req StartRequest) (SessionSnapshot, error) {
 	if m == nil {
 		return SessionSnapshot{}, errors.New("agent session manager is not configured")

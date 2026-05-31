@@ -3,52 +3,15 @@ package discussion
 import (
 	"strings"
 	"testing"
+
+	"github.com/ruzenie/lazy-tool/internal/agent"
 )
 
-func TestSystemAgentsCatalogIsValid(t *testing.T) {
-	agents := SystemAgents()
-	if len(agents) != 16 {
-		t.Fatalf("expected 16 system agents, got %d", len(agents))
-	}
-
-	seen := map[string]bool{}
-	for _, agent := range agents {
-		if agent.ID == "" {
-			t.Fatal("agent id is empty")
-		}
-		if seen[agent.ID] {
-			t.Fatalf("duplicate agent id %q", agent.ID)
-		}
-		seen[agent.ID] = true
-		if agent.Name == "" {
-			t.Fatalf("agent %q has empty name", agent.ID)
-		}
-		if agent.Category == "" {
-			t.Fatalf("agent %q has empty category", agent.ID)
-		}
-		if agent.Role == "" {
-			t.Fatalf("agent %q has empty role", agent.ID)
-		}
-		if agent.SystemPrompt == "" {
-			t.Fatalf("agent %q has empty system prompt", agent.ID)
-		}
-		if len(agent.StyleRules) == 0 {
-			t.Fatalf("agent %q has no style rules", agent.ID)
-		}
-		if agent.OutputContract == "" {
-			t.Fatalf("agent %q has empty output contract", agent.ID)
-		}
-		if !containsString(agent.AvailableIn, "discussion") {
-			t.Fatalf("agent %q is not available in discussion", agent.ID)
-		}
-	}
-}
-
 func TestDiscussionPresetsReferenceExistingAgents(t *testing.T) {
-	agents := SystemAgents()
+	agents := agent.SystemAgents()
 	agentIDs := map[string]bool{}
-	for _, agent := range agents {
-		agentIDs[agent.ID] = true
+	for _, a := range agents {
+		agentIDs[a.ID] = true
 	}
 
 	presets := DiscussionPresets()
@@ -82,24 +45,6 @@ func TestDiscussionPresetsReferenceExistingAgents(t *testing.T) {
 				t.Fatalf("preset %q references unknown agent %q", preset.ID, agentID)
 			}
 		}
-	}
-}
-
-func TestSystemAgentsReturnsDeepCopy(t *testing.T) {
-	agents := SystemAgents()
-	agents[0].Capabilities[0] = "mutated"
-	agents[0].StyleRules[0] = "mutated"
-	agents[0].AvailableIn[0] = "mutated"
-
-	fresh := SystemAgents()
-	if fresh[0].Capabilities[0] == "mutated" {
-		t.Fatal("capabilities slice was not deep copied")
-	}
-	if fresh[0].StyleRules[0] == "mutated" {
-		t.Fatal("style rules slice was not deep copied")
-	}
-	if fresh[0].AvailableIn[0] == "mutated" {
-		t.Fatal("available_in slice was not deep copied")
 	}
 }
 
@@ -175,15 +120,6 @@ func TestFindDiscussionPreset(t *testing.T) {
 	if ok {
 		t.Fatal("expected missing preset to return false")
 	}
-}
-
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
 }
 
 func containsSubstring(value, target string) bool {
