@@ -35,6 +35,7 @@ type AgentCatalogItem struct {
 	AvatarSymbol     string   `json:"avatar_symbol,omitempty"`
 	AvatarAccent     string   `json:"avatar_accent,omitempty"`
 	AvatarBackground string   `json:"avatar_background,omitempty"`
+	AvatarImage      string   `json:"avatar_image,omitempty"`
 }
 
 type CustomAgentRequest struct {
@@ -51,6 +52,7 @@ type CustomAgentRequest struct {
 	AvatarSymbol     string   `json:"avatar_symbol"`
 	AvatarAccent     string   `json:"avatar_accent"`
 	AvatarBackground string   `json:"avatar_background"`
+	AvatarImage      string   `json:"avatar_image"`
 }
 
 type setAgentEnabledRequest struct {
@@ -72,6 +74,7 @@ type customAgentRecord struct {
 	AvatarSymbol     string    `json:"avatar_symbol,omitempty"`
 	AvatarAccent     string    `json:"avatar_accent,omitempty"`
 	AvatarBackground string    `json:"avatar_background,omitempty"`
+	AvatarImage      string    `json:"avatar_image,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -404,6 +407,7 @@ func (s *AgentCatalogStore) itemFromCustomLocked(record customAgentRecord) Agent
 		AvatarSymbol:     record.AvatarSymbol,
 		AvatarAccent:     record.AvatarAccent,
 		AvatarBackground: record.AvatarBackground,
+		AvatarImage:      record.AvatarImage,
 	}
 }
 
@@ -459,6 +463,7 @@ func customAgentRecordFromRequest(id string, req CustomAgentRequest, createdAt t
 		AvatarSymbol:     strings.TrimSpace(req.AvatarSymbol),
 		AvatarAccent:     strings.TrimSpace(req.AvatarAccent),
 		AvatarBackground: strings.TrimSpace(req.AvatarBackground),
+		AvatarImage:      strings.TrimSpace(req.AvatarImage),
 		CreatedAt:        createdAt,
 		UpdatedAt:        time.Now().UTC(),
 	}
@@ -474,6 +479,9 @@ func customAgentRecordFromRequest(id string, req CustomAgentRequest, createdAt t
 	if record.OutputContract == "" {
 		return customAgentRecord{}, fmt.Errorf("output_contract is required")
 	}
+	if err := validateAvatarImage(record.AvatarImage); err != nil {
+		return customAgentRecord{}, err
+	}
 	if record.Category == "" {
 		record.Category = "custom"
 	}
@@ -481,6 +489,21 @@ func customAgentRecordFromRequest(id string, req CustomAgentRequest, createdAt t
 		record.AvailableIn = []string{"discussion"}
 	}
 	return record, nil
+}
+
+func validateAvatarImage(value string) error {
+	if value == "" {
+		return nil
+	}
+	if len(value) > 700_000 {
+		return fmt.Errorf("avatar_image is too large")
+	}
+	if strings.HasPrefix(value, "data:image/png;base64,") ||
+		strings.HasPrefix(value, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(value, "data:image/jpg;base64,") {
+		return nil
+	}
+	return fmt.Errorf("avatar_image must be a png or jpeg data URL")
 }
 
 func catalogItemToDiscussionSystemAgent(item AgentCatalogItem) agent.SystemAgent {

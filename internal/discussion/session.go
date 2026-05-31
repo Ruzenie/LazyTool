@@ -200,6 +200,28 @@ func (s *SessionStore) Get(id string) (DiscussionSession, bool) {
 	return cloneSession(*session), true
 }
 
+func (s *SessionStore) Delete(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.sessions[id]; !ok {
+		return false
+	}
+	delete(s.sessions, id)
+	prefix := id + "\x00"
+	for key := range s.runs {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.runs, key)
+		}
+	}
+	for key := range s.replays {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.replays, key)
+		}
+	}
+	_ = s.saveLocked()
+	return true
+}
+
 func (s *SessionStore) List() []DiscussionSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()

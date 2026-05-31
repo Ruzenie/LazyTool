@@ -43,15 +43,21 @@ func newDiscussionID() string {
 }
 
 type StartDiscussionRequest struct {
-	Topic            string                   `json:"topic"`
-	Participants     []discussion.Participant `json:"participants"`
-	MaxRounds        int                      `json:"max_rounds"`
-	PresetID         string                   `json:"preset_id"`
-	AgentIDs         []string                 `json:"agent_ids"`
-	Provider         string                   `json:"provider"`
-	Model            string                   `json:"model"`
-	StageMode        string                   `json:"stage_mode"`
-	StartImmediately *bool                    `json:"start_immediately"`
+	Topic            string                         `json:"topic"`
+	Participants     []discussion.Participant       `json:"participants"`
+	MaxRounds        int                            `json:"max_rounds"`
+	PresetID         string                         `json:"preset_id"`
+	AgentIDs         []string                       `json:"agent_ids"`
+	AgentModels      map[string]AgentModelSelection `json:"agent_models"`
+	Provider         string                         `json:"provider"`
+	Model            string                         `json:"model"`
+	StageMode        string                         `json:"stage_mode"`
+	StartImmediately *bool                          `json:"start_immediately"`
+}
+
+type AgentModelSelection struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 type DiscussionResponse struct {
@@ -336,6 +342,19 @@ func (s *Server) GetDiscussionSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, session)
+}
+
+func (s *Server) DeleteDiscussionSession(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	if id == "" {
+		http.Error(w, "discussion session id is required", http.StatusBadRequest)
+		return
+	}
+	if !s.discussionStore().Delete(id) {
+		http.Error(w, "discussion session not found", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
 }
 
 func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
@@ -911,22 +930,29 @@ func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmCl
 	if len(req.Participants) > maxDiscussionParticipants {
 		return nil, fmt.Errorf("too many participants: %d (max %d)", len(req.Participants), maxDiscussionParticipants)
 	}
+	agentModelOverrides, err := resolveAgentModelSelections(req.AgentModels, llmClient)
+	if err != nil {
+		return nil, err
+	}
 	if len(req.Participants) > 0 {
 		participants := append([]discussion.Participant(nil), req.Participants...)
 		defaults := discussion.ParticipantDefaults{}
 		if llmClient != nil {
-			var err error
 			defaults, err = discussionParticipantDefaults(req, llmClient)
 			if err != nil {
 				return nil, err
 			}
 		}
 		for index := range participants {
+			effectiveDefaults := defaults
+			if override, ok := agentModelOverrides[strings.TrimSpace(participants[index].ID)]; ok {
+				effectiveDefaults = override
+			}
 			if strings.TrimSpace(participants[index].Provider) == "" {
-				participants[index].Provider = defaults.Provider
+				participants[index].Provider = effectiveDefaults.Provider
 			}
 			if strings.TrimSpace(participants[index].Model) == "" {
-				participants[index].Model = defaults.Model
+				participants[index].Model = effectiveDefaults.Model
 			}
 		}
 		return participants, nil
@@ -951,10 +977,10 @@ func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmCl
 	if err != nil {
 		return nil, err
 	}
-	return s.participantsFromAgentCatalog(agentIDs, defaults)
+	return s.participantsFromAgentCatalog(agentIDs, defaults, agentModelOverrides)
 }
 
-func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discussion.ParticipantDefaults) ([]discussion.Participant, error) {
+func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discussion.ParticipantDefaults, agentModelOverrides map[string]discussion.ParticipantDefaults) ([]discussion.Participant, error) {
 	participants := make([]discussion.Participant, 0, len(agentIDs))
 	for _, id := range agentIDs {
 		item, ok, err := s.agentCatalogStore().Find(id)
@@ -967,19 +993,54 @@ func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discus
 		if !item.Enabled {
 			return nil, fmt.Errorf("agent is disabled: %s", id)
 		}
-		provider := agent.FirstNonEmpty(item.DefaultProvider, defaults.Provider)
-		model := agent.FirstNonEmpty(item.DefaultModel, defaults.Model)
+		effectiveDefaults := defaults
+		if override, ok := agentModelOverrides[strings.TrimSpace(id)]; ok {
+			effectiveDefaults = override
+		}
+		provider := agent.FirstNonEmpty(effectiveDefaults.Provider, item.DefaultProvider, defaults.Provider)
+		model := agent.FirstNonEmpty(effectiveDefaults.Model, item.DefaultModel, defaults.Model)
 		systemAgent := catalogItemToDiscussionSystemAgent(item)
 		participants = append(participants, discussion.Participant{
-			ID:       item.ID,
-			Name:     item.Name,
-			Role:     item.Role,
-			Provider: provider,
-			Model:    model,
-			System:   agent.SystemPrompt(systemAgent),
+			ID:               item.ID,
+			Name:             item.Name,
+			Role:             item.Role,
+			Provider:         provider,
+			Model:            model,
+			System:           agent.SystemPrompt(systemAgent),
+			AvatarSymbol:     item.AvatarSymbol,
+			AvatarAccent:     item.AvatarAccent,
+			AvatarBackground: item.AvatarBackground,
+			AvatarImage:      item.AvatarImage,
 		})
 	}
 	return participants, nil
+}
+
+func resolveAgentModelSelections(selections map[string]AgentModelSelection, llmClient discussion.LLMClient) (map[string]discussion.ParticipantDefaults, error) {
+	if len(selections) == 0 {
+		return nil, nil
+	}
+	overrides := make(map[string]discussion.ParticipantDefaults, len(selections))
+	for id, selection := range selections {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		provider := strings.TrimSpace(selection.Provider)
+		model := strings.TrimSpace(selection.Model)
+		if provider == "" && model == "" {
+			continue
+		}
+		defaults, err := discussionParticipantDefaults(StartDiscussionRequest{
+			Provider: provider,
+			Model:    model,
+		}, llmClient)
+		if err != nil {
+			return nil, fmt.Errorf("agent %s model selection: %w", id, err)
+		}
+		overrides[id] = defaults
+	}
+	return overrides, nil
 }
 
 func discussionArtifactAgentID(artifactType string) (string, bool) {

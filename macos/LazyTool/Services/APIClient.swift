@@ -253,6 +253,18 @@ public struct DiscussionSessionParticipant: Decodable, Equatable, Identifiable {
     public let provider: String?
     public let model: String?
     public let system: String?
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+    public let avatarImage: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, role, provider, model, system
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
+    }
 }
 
 public struct DiscussionSessionMessage: Decodable, Equatable, Identifiable {
@@ -401,6 +413,44 @@ public struct SystemAgent: Decodable, Equatable, Identifiable {
     public let styleRules: [String]
     public let outputContract: String
     public let availableIn: [String]
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+    public let avatarImage: String?
+
+    public init(
+        id: String,
+        name: String,
+        category: String,
+        role: String,
+        capabilities: [String],
+        defaultProvider: String?,
+        defaultModel: String?,
+        systemPrompt: String,
+        styleRules: [String],
+        outputContract: String,
+        availableIn: [String],
+        avatarSymbol: String? = nil,
+        avatarAccent: String? = nil,
+        avatarBackground: String? = nil,
+        avatarImage: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.role = role
+        self.capabilities = capabilities
+        self.defaultProvider = defaultProvider
+        self.defaultModel = defaultModel
+        self.systemPrompt = systemPrompt
+        self.styleRules = styleRules
+        self.outputContract = outputContract
+        self.availableIn = availableIn
+        self.avatarSymbol = avatarSymbol
+        self.avatarAccent = avatarAccent
+        self.avatarBackground = avatarBackground
+        self.avatarImage = avatarImage
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, category, role, capabilities
@@ -410,6 +460,10 @@ public struct SystemAgent: Decodable, Equatable, Identifiable {
         case styleRules = "style_rules"
         case outputContract = "output_contract"
         case availableIn = "available_in"
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
     }
 }
 
@@ -431,6 +485,7 @@ public struct AgentCatalogItem: Decodable, Equatable, Identifiable {
     public let avatarSymbol: String?
     public let avatarAccent: String?
     public let avatarBackground: String?
+    public let avatarImage: String?
 
     public var isSystem: Bool { source == "system" }
     public var isCustom: Bool { source == "custom" }
@@ -446,6 +501,7 @@ public struct AgentCatalogItem: Decodable, Equatable, Identifiable {
         case avatarSymbol = "avatar_symbol"
         case avatarAccent = "avatar_accent"
         case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
     }
 }
 
@@ -463,6 +519,7 @@ public struct CustomAgentPayload {
     public let avatarSymbol: String
     public let avatarAccent: String
     public let avatarBackground: String
+    public let avatarImage: String
 
     public init(
         name: String,
@@ -477,7 +534,8 @@ public struct CustomAgentPayload {
         availableIn: [String],
         avatarSymbol: String,
         avatarAccent: String,
-        avatarBackground: String
+        avatarBackground: String,
+        avatarImage: String
     ) {
         self.name = name
         self.category = category
@@ -492,6 +550,7 @@ public struct CustomAgentPayload {
         self.avatarSymbol = avatarSymbol
         self.avatarAccent = avatarAccent
         self.avatarBackground = avatarBackground
+        self.avatarImage = avatarImage
     }
 
     var body: [String: Any] {
@@ -508,7 +567,8 @@ public struct CustomAgentPayload {
             "available_in": availableIn,
             "avatar_symbol": avatarSymbol,
             "avatar_accent": avatarAccent,
-            "avatar_background": avatarBackground
+            "avatar_background": avatarBackground,
+            "avatar_image": avatarImage
         ]
     }
 }
@@ -526,7 +586,11 @@ public extension AgentCatalogItem {
             systemPrompt: systemPrompt,
             styleRules: styleRules,
             outputContract: outputContract,
-            availableIn: availableIn
+            availableIn: availableIn,
+            avatarSymbol: avatarSymbol,
+            avatarAccent: avatarAccent,
+            avatarBackground: avatarBackground,
+            avatarImage: avatarImage
         )
     }
 }
@@ -993,6 +1057,7 @@ public final class APIClient {
         topic: String,
         presetID: String,
         agentIDs: [String] = [],
+        agentModels: [String: [String: String]] = [:],
         provider: String? = nil,
         model: String? = nil,
         maxRounds: Int,
@@ -1008,6 +1073,9 @@ public final class APIClient {
         if !agentIDs.isEmpty {
             body["agent_ids"] = agentIDs
         }
+        if !agentModels.isEmpty {
+            body["agent_models"] = agentModels
+        }
         if let provider, !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["provider"] = provider
         }
@@ -1019,6 +1087,11 @@ public final class APIClient {
 
     public func fetchDiscussionSession(id: String) async throws -> DiscussionSessionResponse {
         try await get("/api/discussions/\(id)")
+    }
+
+    public func deleteDiscussionSession(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/discussions/\(encodedID)")
     }
 
     public func postDiscussionMessage(

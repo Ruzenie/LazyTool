@@ -37,10 +37,28 @@ public struct Discussion: Codable, Identifiable, Equatable {
         public let provider: String?
         public let model: String?
         public let system: String?
+        public let avatarSymbol: String?
+        public let avatarAccent: String?
+        public let avatarBackground: String?
+        public let avatarImage: String?
         public var stance: String?
 
-        public init(id: String, name: String, role: String, provider: String? = nil, model: String? = nil, system: String? = nil, stance: String? = nil) {
-            self.id = id; self.name = name; self.role = role; self.provider = provider; self.model = model; self.system = system; self.stance = stance
+        public init(
+            id: String,
+            name: String,
+            role: String,
+            provider: String? = nil,
+            model: String? = nil,
+            system: String? = nil,
+            avatarSymbol: String? = nil,
+            avatarAccent: String? = nil,
+            avatarBackground: String? = nil,
+            avatarImage: String? = nil,
+            stance: String? = nil
+        ) {
+            self.id = id; self.name = name; self.role = role; self.provider = provider; self.model = model; self.system = system
+            self.avatarSymbol = avatarSymbol; self.avatarAccent = avatarAccent; self.avatarBackground = avatarBackground; self.avatarImage = avatarImage
+            self.stance = stance
         }
     }
 

@@ -31,6 +31,7 @@ type agentCatalogTestItem struct {
 	AvatarSymbol     string   `json:"avatar_symbol"`
 	AvatarAccent     string   `json:"avatar_accent"`
 	AvatarBackground string   `json:"avatar_background"`
+	AvatarImage      string   `json:"avatar_image"`
 }
 
 func newAgentCatalogTestServer(t *testing.T) *Server {
@@ -139,7 +140,8 @@ func TestCustomAgentCRUDAndEnabledFiltering(t *testing.T) {
 		"available_in":["discussion"],
 		"avatar_symbol":"paperplane.fill",
 		"avatar_accent":"#B56B20",
-		"avatar_background":"#FFF1E2"
+		"avatar_background":"#FFF1E2",
+		"avatar_image":"data:image/png;base64,aGVsbG8="
 	}`
 	createRec := httptest.NewRecorder()
 	router.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/custom-agents", strings.NewReader(createBody)))
@@ -152,6 +154,9 @@ func TestCustomAgentCRUDAndEnabledFiltering(t *testing.T) {
 	}
 	if created.ID == "" || created.Source != "custom" || !created.Editable || !created.Enabled {
 		t.Fatalf("unexpected created custom agent: %+v", created)
+	}
+	if created.AvatarImage != "data:image/png;base64,aGVsbG8=" {
+		t.Fatalf("custom avatar image was not returned: %+v", created)
 	}
 
 	updateBody := bytes.NewBufferString(`{
@@ -175,6 +180,9 @@ func TestCustomAgentCRUDAndEnabledFiltering(t *testing.T) {
 	}
 	if updated.Name != "发布经理" || !containsString(updated.Capabilities, "release") {
 		t.Fatalf("custom agent did not update: %+v", updated)
+	}
+	if updated.AvatarImage != "" {
+		t.Fatalf("avatar image should clear when omitted from update: %+v", updated)
 	}
 
 	disableRec := httptest.NewRecorder()

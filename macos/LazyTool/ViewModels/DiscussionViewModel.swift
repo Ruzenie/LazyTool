@@ -68,6 +68,7 @@ public final class DiscussionViewModel {
         topic: String,
         preset: DiscussionPreset,
         selectedAgentIDs: [String]? = nil,
+        agentModels: [String: [String: String]] = [:],
         maxRounds: Int
     ) async {
         guard !isStartingDiscussion else { return }
@@ -81,6 +82,7 @@ public final class DiscussionViewModel {
                 topic: topic,
                 presetID: preset.id,
                 agentIDs: agentIDs == preset.agentIDs ? [] : agentIDs,
+                agentModels: agentModels,
                 maxRounds: maxRounds,
                 startImmediately: false
             )
@@ -169,7 +171,11 @@ public final class DiscussionViewModel {
                 "role": participant.role,
                 "provider": participant.provider ?? "",
                 "model": participant.model ?? "",
-                "system": participant.system ?? ""
+                "system": participant.system ?? "",
+                "avatar_symbol": participant.avatarSymbol ?? "",
+                "avatar_accent": participant.avatarAccent ?? "",
+                "avatar_background": participant.avatarBackground ?? "",
+                "avatar_image": participant.avatarImage ?? ""
             ]
         }
 
@@ -303,6 +309,9 @@ public final class DiscussionViewModel {
         artifactGenerationIDs = artifactGenerationIDs.filter { !$0.hasPrefix("\(discussionID):") }
         if selectedDiscussionID == discussionID {
             selectedDiscussionID = nil
+        }
+        Task {
+            try? await apiClient.deleteDiscussionSession(id: discussionID)
         }
     }
 
@@ -534,7 +543,11 @@ public final class DiscussionViewModel {
                 role: participant.role,
                 provider: participant.provider,
                 model: participant.model,
-                system: participant.system
+                system: participant.system,
+                avatarSymbol: participant.avatarSymbol,
+                avatarAccent: participant.avatarAccent,
+                avatarBackground: participant.avatarBackground,
+                avatarImage: participant.avatarImage
             )
         }
         var summary: String?

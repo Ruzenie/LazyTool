@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 public struct AgentAvatarView: View {
     private let id: String
@@ -8,6 +9,7 @@ public struct AgentAvatarView: View {
     private let symbolOverride: String?
     private let accentOverride: String?
     private let backgroundOverride: String?
+    private let imageDataURL: String?
 
     public init(
         id: String,
@@ -16,7 +18,8 @@ public struct AgentAvatarView: View {
         showsRing: Bool = false,
         symbol: String? = nil,
         accentHex: String? = nil,
-        backgroundHex: String? = nil
+        backgroundHex: String? = nil,
+        imageDataURL: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -25,10 +28,20 @@ public struct AgentAvatarView: View {
         symbolOverride = symbol
         accentOverride = accentHex
         backgroundOverride = backgroundHex
+        self.imageDataURL = imageDataURL
     }
 
     public init(participant: Discussion.Participant, size: CGFloat = 32, showsRing: Bool = false) {
-        self.init(id: participant.id, name: participant.name, size: size, showsRing: showsRing)
+        self.init(
+            id: participant.id,
+            name: participant.name,
+            size: size,
+            showsRing: showsRing,
+            symbol: participant.avatarSymbol,
+            accentHex: participant.avatarAccent,
+            backgroundHex: participant.avatarBackground,
+            imageDataURL: participant.avatarImage
+        )
     }
 
     public var body: some View {
@@ -42,9 +55,17 @@ public struct AgentAvatarView: View {
         ZStack {
             RoundedRectangle(cornerRadius: max(8, size * 0.28), style: .continuous)
                 .fill(style.background)
-            Image(systemName: style.symbol)
-                .font(.system(size: max(11, size * 0.43), weight: .semibold))
-                .foregroundStyle(style.foreground)
+            if let image = AgentAvatarImage.image(from: imageDataURL) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: max(8, size * 0.28), style: .continuous))
+            } else {
+                Image(systemName: style.symbol)
+                    .font(.system(size: max(11, size * 0.43), weight: .semibold))
+                    .foregroundStyle(style.foreground)
+            }
         }
         .frame(width: size, height: size)
         .overlay {
@@ -52,6 +73,21 @@ public struct AgentAvatarView: View {
                 .stroke(showsRing ? style.foreground.opacity(0.36) : Color.white.opacity(0.58), lineWidth: Theme.hairline)
         }
         .help(name)
+    }
+}
+
+private enum AgentAvatarImage {
+    static func image(from dataURL: String?) -> NSImage? {
+        guard let dataURL = dataURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !dataURL.isEmpty,
+              let comma = dataURL.firstIndex(of: ",") else {
+            return nil
+        }
+        let base64 = String(dataURL[dataURL.index(after: comma)...])
+        guard let data = Data(base64Encoded: base64) else {
+            return nil
+        }
+        return NSImage(data: data)
     }
 }
 

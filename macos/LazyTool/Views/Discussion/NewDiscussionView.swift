@@ -15,6 +15,7 @@ public struct NewDiscussionView: View {
     @State private var selectedSystemAgentIDs: Set<String> = []
     @State private var selectionMode: DiscussionPresetSelection.Mode = .systemPreset
     @State private var providerModels: [String: [String]] = [:]
+    @State private var agentModelDrafts: [String: DiscussionAgentModelDraft] = [:]
     @State private var roleDrafts = DiscussionRoleDraft.defaults
     @State private var isLoadingProviders = false
     @State private var loadingModelProviders: Set<String> = []
@@ -231,7 +232,7 @@ public struct NewDiscussionView: View {
     private var canStart: Bool {
         let hasTopic = !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if usePreset {
-            return hasTopic && selectedPreset != nil && selectedAgentIDs.count >= 2
+            return hasTopic && selectedPreset != nil && selectedAgentIDs.count >= 2 && selectedAgentIDs.allSatisfy(agentModelConfigured)
         }
         return hasTopic && customModeParticipants.count >= 2 &&
             activeCustomRoleDrafts.allSatisfy { draft in
@@ -239,7 +240,8 @@ public struct NewDiscussionView: View {
                     !draft.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                     !draft.provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                     !draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
+            } &&
+            selectedSystemAgentIDs.allSatisfy(agentModelConfigured)
     }
 
     private func startDiscussion() {
@@ -247,7 +249,7 @@ public struct NewDiscussionView: View {
         let selectedMaxRounds = DiscussionRoundSelection.normalized(maxRoundsText, fallback: maxRounds)
         setMaxRounds(selectedMaxRounds)
         guard canStart else {
-            localError = usePreset ? "需要填写讨论目标，并至少选择两个系统 Agent。" : "需要填写讨论目标，并至少配置两个完整 AI 角色。"
+            localError = usePreset ? "需要填写讨论目标，至少选择两个系统 Agent，并为每个 Agent 配好模型。" : "需要填写讨论目标，并至少配置两个完整 AI 角色；已选系统 Agent 也需要模型。"
             return
         }
         if usePreset, let preset = selectedPreset {
@@ -256,6 +258,7 @@ public struct NewDiscussionView: View {
                     topic: topic.trimmingCharacters(in: .whitespacesAndNewlines),
                     preset: preset,
                     selectedAgentIDs: selectedAgentIDs,
+                    agentModels: selectedAgentModelPayload,
                     maxRounds: selectedMaxRounds
                 )
             }
@@ -359,40 +362,90 @@ public struct NewDiscussionView: View {
 
     private func systemAgentToggle(_ agent: SystemAgent, enforceMinimum: Bool) -> some View {
         let isSelected = selectedSystemAgentIDs.contains(agent.id)
-        return Button {
-            toggleSystemAgent(agent.id, enforceMinimum: enforceMinimum)
-        } label: {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
-                    .frame(width: 22, height: 22)
-                AgentAvatarView(id: agent.id, name: agent.name, size: 32, showsRing: isSelected)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(agent.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                        StatusPill(categoryLabel(agent.category), color: Theme.textTertiary)
+        return VStack(alignment: .leading, spacing: 10) {
+            Button {
+                toggleSystemAgent(agent.id, enforceMinimum: enforceMinimum)
+            } label: {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
+                        .frame(width: 22, height: 22)
+                    AgentAvatarView(
+                        id: agent.id,
+                        name: agent.name,
+                        size: 32,
+                        showsRing: isSelected,
+                        symbol: agent.avatarSymbol,
+                        accentHex: agent.avatarAccent,
+                        backgroundHex: agent.avatarBackground,
+                        imageDataURL: agent.avatarImage
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(agent.name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            StatusPill(categoryLabel(agent.category), color: Theme.textTertiary)
+                        }
+                        Text(agent.role)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(2)
                     }
-                    Text(agent.role)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(2)
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .contentShape(Rectangle())
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 74, alignment: .topLeading)
-            .background(isSelected ? Theme.primarySoft.opacity(0.64) : Theme.raisedBackground)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                    .stroke(isSelected ? Theme.primary.opacity(0.2) : Theme.separator, lineWidth: Theme.hairline)
+            .buttonStyle(.plain)
+
+            if isSelected {
+                agentModelControls(for: agent)
             }
         }
-        .buttonStyle(.plain)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: isSelected ? 128 : 74, alignment: .topLeading)
+        .background(isSelected ? Theme.primarySoft.opacity(0.64) : Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.2) : Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private func agentModelControls(for agent: SystemAgent) -> some View {
+        let draft = agentModelDraft(for: agent)
+        let models = modelChoices(for: draft.provider)
+        return HStack(spacing: 8) {
+            DiscussionCompactMenu(
+                title: "Provider",
+                value: draft.provider.isEmpty ? "未配置" : providerDisplayName(draft.provider),
+                icon: "network"
+            ) {
+                ForEach(configuredProviders) { provider in
+                    Button(providerDisplayName(provider.name)) {
+                        selectAgentProvider(agentID: agent.id, provider: provider)
+                    }
+                }
+            }
+            DiscussionCompactMenu(
+                title: "模型",
+                value: draft.model.isEmpty ? "未配置" : draft.model,
+                icon: "cpu"
+            ) {
+                ForEach(models, id: \.self) { model in
+                    Button(model) {
+                        updateAgentModel(agentID: agent.id, model: model)
+                    }
+                }
+            }
+            .disabled(draft.provider.isEmpty || models.isEmpty)
+            DiscussionIconButton(icon: "antenna.radiowaves.left.and.right", help: "拉取模型") {
+                Task { await loadModels(for: draft.provider) }
+            }
+            .disabled(draft.provider.isEmpty || loadingModelProviders.contains(draft.provider))
+        }
     }
 
     @MainActor
@@ -403,6 +456,7 @@ public struct NewDiscussionView: View {
             let loadedAgents = try await agents
             systemAgents = loadedAgents.map(\.asSystemAgent)
             discussionPresets = try await presets
+            ensureAgentModelDrafts()
             if selectedPresetID == nil {
                 selectedPresetID = discussionPresets.first { $0.id == "technical_architecture" }?.id ?? discussionPresets.first?.id
             }
@@ -428,6 +482,7 @@ public struct NewDiscussionView: View {
             providers = try await apiClient.fetchProviders()
             providerModels = Dictionary(uniqueKeysWithValues: providers.map { ($0.name, $0.models) })
             applyDefaultProviderIfNeeded()
+            ensureAgentModelDrafts()
         } catch {
             localError = error.localizedDescription
         }
@@ -442,6 +497,7 @@ public struct NewDiscussionView: View {
 
         do {
             providerModels[providerName] = try await apiClient.fetchModels(provider: providerName)
+            normalizeAgentModelDrafts(for: providerName)
         } catch {
             localError = error.localizedDescription
         }
@@ -450,6 +506,81 @@ public struct NewDiscussionView: View {
     private func modelChoices(for providerName: String) -> [String] {
         guard let provider = providers.first(where: { $0.name == providerName }) else { return [] }
         return providerModels[providerName] ?? provider.models
+    }
+
+    private var configuredProviders: [LLMProviderInfo] {
+        providers.filter(\.available)
+    }
+
+    private func providerDisplayName(_ name: String) -> String {
+        name
+            .split(separator: "-")
+            .map { $0.capitalized }
+            .joined(separator: " ")
+    }
+
+    private func agentModelDraft(for agent: SystemAgent) -> DiscussionAgentModelDraft {
+        agentModelDrafts[agent.id] ?? defaultAgentModelDraft(for: agent)
+    }
+
+    private func agentModelDraft(for id: String) -> DiscussionAgentModelDraft {
+        if let agent = systemAgents.first(where: { $0.id == id }) {
+            return agentModelDraft(for: agent)
+        }
+        return agentModelDrafts[id] ?? DiscussionAgentModelDraft(provider: "", model: "")
+    }
+
+    private func defaultAgentModelDraft(for agent: SystemAgent) -> DiscussionAgentModelDraft {
+        let provider = providerForAgent(agent)
+        let providerModels = modelChoices(for: provider?.name ?? "")
+        let model = firstNonEmpty(agent.defaultModel, provider?.defaultModel, providerModels.first)
+        return DiscussionAgentModelDraft(provider: provider?.name ?? "", model: model)
+    }
+
+    private func providerForAgent(_ agent: SystemAgent) -> LLMProviderInfo? {
+        let available = configuredProviders
+        if let defaultProvider = agent.defaultProvider?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !defaultProvider.isEmpty,
+           let provider = available.first(where: { $0.name == defaultProvider }) {
+            return provider
+        }
+        return available.first
+    }
+
+    private func agentModelConfigured(_ id: String) -> Bool {
+        let draft = agentModelDraft(for: id)
+        return !draft.provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var selectedAgentModelPayload: [String: [String: String]] {
+        Dictionary(uniqueKeysWithValues: selectedAgentIDs.compactMap { id in
+            let draft = agentModelDraft(for: id)
+            let provider = draft.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !provider.isEmpty, !model.isEmpty else { return nil }
+            return (id, ["provider": provider, "model": model])
+        })
+    }
+
+    private var selectedAgentModelOverrides: [String: DiscussionParticipantBuilder.AgentModelOverride] {
+        Dictionary(uniqueKeysWithValues: selectedSystemAgentIDs.compactMap { id in
+            let draft = agentModelDraft(for: id)
+            let provider = draft.provider.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !provider.isEmpty, !model.isEmpty else { return nil }
+            return (id, DiscussionParticipantBuilder.AgentModelOverride(provider: provider, model: model))
+        })
+    }
+
+    private func firstNonEmpty(_ values: String?...) -> String {
+        for value in values {
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return ""
     }
 
     private func agentNames(for preset: DiscussionPreset) -> String {
@@ -487,7 +618,8 @@ public struct NewDiscussionView: View {
                     model: draft.model.trimmingCharacters(in: .whitespacesAndNewlines),
                     system: draft.system.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
-            }
+            },
+            agentModelOverrides: selectedAgentModelOverrides
         )
     }
 
@@ -536,6 +668,41 @@ public struct NewDiscussionView: View {
         }
     }
 
+    private func ensureAgentModelDrafts() {
+        var next = agentModelDrafts
+        let validIDs = Set(systemAgents.map(\.id))
+        next = next.filter { validIDs.contains($0.key) }
+        for agent in systemAgents {
+            let current = next[agent.id]
+            if current == nil ||
+                current?.provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ||
+                current?.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+                next[agent.id] = defaultAgentModelDraft(for: agent)
+            }
+        }
+        agentModelDrafts = next
+    }
+
+    private func normalizeAgentModelDrafts(for providerName: String) {
+        let models = modelChoices(for: providerName)
+        guard !models.isEmpty else { return }
+        for (agentID, draft) in agentModelDrafts where draft.provider == providerName && draft.model.isEmpty {
+            agentModelDrafts[agentID] = DiscussionAgentModelDraft(provider: providerName, model: models[0])
+        }
+    }
+
+    private func selectAgentProvider(agentID: String, provider: LLMProviderInfo) {
+        let models = modelChoices(for: provider.name)
+        let model = firstNonEmpty(provider.defaultModel, models.first)
+        agentModelDrafts[agentID] = DiscussionAgentModelDraft(provider: provider.name, model: model)
+    }
+
+    private func updateAgentModel(agentID: String, model: String) {
+        var draft = agentModelDraft(for: agentID)
+        draft.model = model
+        agentModelDrafts[agentID] = draft
+    }
+
     private func toggleSystemAgent(_ id: String, enforceMinimum: Bool = true) {
         if selectedSystemAgentIDs.contains(id) {
             guard !enforceMinimum || selectedSystemAgentIDs.count > 2 else {
@@ -545,6 +712,10 @@ public struct NewDiscussionView: View {
             selectedSystemAgentIDs.remove(id)
         } else {
             selectedSystemAgentIDs.insert(id)
+            if let agent = systemAgents.first(where: { $0.id == id }),
+               agentModelDrafts[id] == nil {
+                agentModelDrafts[id] = defaultAgentModelDraft(for: agent)
+            }
             localError = nil
         }
     }
@@ -663,6 +834,11 @@ private struct DiscussionRoleDraft: Identifiable, Equatable {
             system: "主动找出方案中的风险、缺口、成本和验证盲点，并提出修正建议。"
         )
     ]
+}
+
+private struct DiscussionAgentModelDraft: Equatable {
+    var provider: String
+    var model: String
 }
 
 private struct DiscussionRoleEditor: View {
@@ -842,6 +1018,53 @@ private struct DiscussionProviderButton: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct DiscussionCompactMenu<Content: View>: View {
+    let title: String
+    let value: String
+    let icon: String
+    let content: () -> Content
+
+    init(title: String, value: String, icon: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.value = value
+        self.icon = icon
+        self.content = content
+    }
+
+    var body: some View {
+        Menu {
+            content()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                    Text(value)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 38)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .frame(minWidth: 110)
     }
 }
 

@@ -158,6 +158,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Post("/api/discussions/stream", s.StreamDiscussion)
 	r.Post("/api/discussions/artifacts", s.CreateDiscussionArtifact)
 	r.Get("/api/discussions/{id}", s.GetDiscussionSession)
+	r.Delete("/api/discussions/{id}", s.DeleteDiscussionSession)
 	r.Post("/api/discussions/{id}/messages", s.PostDiscussionMessage)
 	r.Post("/api/discussions/{id}/stage-actions", s.PostDiscussionStageAction)
 	r.Post("/api/discussions/{id}/stream", s.StreamDiscussionSession)

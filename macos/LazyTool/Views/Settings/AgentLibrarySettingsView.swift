@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 struct AgentLibrarySettingsView: View {
     let apiClient: APIClient
@@ -140,7 +142,8 @@ struct AgentLibrarySettingsView: View {
                         size: 46,
                         symbol: agent.avatarSymbol,
                         accentHex: agent.avatarAccent,
-                        backgroundHex: agent.avatarBackground
+                        backgroundHex: agent.avatarBackground,
+                        imageDataURL: agent.avatarImage
                     )
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
@@ -229,11 +232,25 @@ struct AgentLibrarySettingsView: View {
                             size: 54,
                             symbol: draft.avatarSymbol,
                             accentHex: draft.avatarAccent,
-                            backgroundHex: draft.avatarBackground
+                            backgroundHex: draft.avatarBackground,
+                            imageDataURL: draft.avatarImage
                         )
-                        AgentLibraryTextField(title: "头像图标", placeholder: "paperplane.fill", text: $draft.avatarSymbol, width: 180)
-                        AgentLibraryTextField(title: "主色", placeholder: "#3370FF", text: $draft.avatarAccent, width: 140)
-                        AgentLibraryTextField(title: "背景", placeholder: "#E8F0FF", text: $draft.avatarBackground, width: 140)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                AgentLibraryButton(title: "上传头像", icon: "photo", style: .secondary) {
+                                    selectAvatarImage()
+                                }
+                                AgentLibraryButton(title: "移除图片", icon: "xmark", style: .secondary) {
+                                    draft.avatarImage = ""
+                                }
+                                .disabled(draft.avatarImage.isEmpty)
+                            }
+                            HStack(spacing: 10) {
+                                AgentLibraryTextField(title: "头像图标", placeholder: "paperplane.fill", text: $draft.avatarSymbol, width: 180)
+                                AgentLibraryTextField(title: "主色", placeholder: "#3370FF", text: $draft.avatarAccent, width: 140)
+                                AgentLibraryTextField(title: "背景", placeholder: "#E8F0FF", text: $draft.avatarBackground, width: 140)
+                            }
+                        }
                     }
 
                     AgentLibraryTextField(title: "名称", placeholder: "发布协调员", text: $draft.name)
@@ -400,6 +417,51 @@ struct AgentLibrarySettingsView: View {
             agents.append(agent)
         }
     }
+
+    private func selectAvatarImage() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.png, .jpeg]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let image = NSImage(contentsOf: url),
+              let dataURL = Self.avatarDataURL(from: image) else {
+            errorMessage = "头像图片读取失败"
+            return
+        }
+        draft.avatarImage = dataURL
+        noticeMessage = "头像已载入"
+    }
+
+    private static func avatarDataURL(from image: NSImage) -> String? {
+        let targetSize = NSSize(width: 256, height: 256)
+        let resized = NSImage(size: targetSize)
+        resized.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let source = centeredCropRect(imageSize: image.size)
+        image.draw(in: NSRect(origin: .zero, size: targetSize), from: source, operation: .copy, fraction: 1)
+        resized.unlockFocus()
+        guard let tiff = resized.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let png = bitmap.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        return "data:image/png;base64,\(png.base64EncodedString())"
+    }
+
+    private static func centeredCropRect(imageSize: NSSize) -> NSRect {
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return NSRect(origin: .zero, size: imageSize)
+        }
+        let side = min(imageSize.width, imageSize.height)
+        return NSRect(
+            x: (imageSize.width - side) / 2,
+            y: (imageSize.height - side) / 2,
+            width: side,
+            height: side
+        )
+    }
 }
 
 private enum AgentLibraryMode {
@@ -456,6 +518,7 @@ private struct AgentDraft {
     var avatarSymbol = "sparkles"
     var avatarAccent = "#3370FF"
     var avatarBackground = "#E8F0FF"
+    var avatarImage = ""
 
     init() {}
 
@@ -472,6 +535,7 @@ private struct AgentDraft {
         avatarSymbol = agent.avatarSymbol ?? "sparkles"
         avatarAccent = agent.avatarAccent ?? "#3370FF"
         avatarBackground = agent.avatarBackground ?? "#E8F0FF"
+        avatarImage = agent.avatarImage ?? ""
     }
 
     init(copying agent: AgentCatalogItem) {
@@ -501,7 +565,8 @@ private struct AgentDraft {
             availableIn: ["discussion"],
             avatarSymbol: avatarSymbol,
             avatarAccent: avatarAccent,
-            avatarBackground: avatarBackground
+            avatarBackground: avatarBackground,
+            avatarImage: avatarImage
         )
     }
 
@@ -529,7 +594,8 @@ private struct AgentLibraryCard: View {
                     showsRing: isSelected,
                     symbol: agent.avatarSymbol,
                     accentHex: agent.avatarAccent,
-                    backgroundHex: agent.avatarBackground
+                    backgroundHex: agent.avatarBackground,
+                    imageDataURL: agent.avatarImage
                 )
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {

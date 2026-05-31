@@ -207,6 +207,57 @@ func TestResolveDiscussionParticipantsUsesRequestedProviderDefaultModel(t *testi
 	}
 }
 
+func TestResolveDiscussionParticipantsAppliesAgentModelOverrides(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+			{Name: "zdeepseek", DefaultModel: "deepseek-chat", Available: true},
+		},
+	}
+	server := &Server{llmClient: llm}
+	req := StartDiscussionRequest{
+		AgentIDs: []string{"requirements_analyst", "product_analyst"},
+		AgentModels: map[string]AgentModelSelection{
+			"requirements_analyst": {Provider: "zdeepseek", Model: "deepseek-reasoner"},
+		},
+	}
+
+	participants, err := server.resolveDiscussionParticipants(req, llm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(participants) != 2 {
+		t.Fatalf("expected 2 participants, got %d", len(participants))
+	}
+	if participants[0].ID != "requirements_analyst" || participants[0].Provider != "zdeepseek" || participants[0].Model != "deepseek-reasoner" {
+		t.Fatalf("agent override not applied: %#v", participants[0])
+	}
+	if participants[1].ID != "product_analyst" || participants[1].Provider != "openai" || participants[1].Model != "gpt-4o" {
+		t.Fatalf("default model should still apply to other agents: %#v", participants[1])
+	}
+}
+
+func TestResolveDiscussionParticipantsRejectsAgentModelOverrideWithoutProvider(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{
+			{Name: "openai", DefaultModel: "gpt-4o", Available: true},
+		},
+	}
+	server := &Server{llmClient: llm}
+	_, err := server.resolveDiscussionParticipants(StartDiscussionRequest{
+		AgentIDs: []string{"requirements_analyst"},
+		AgentModels: map[string]AgentModelSelection{
+			"requirements_analyst": {Model: "gpt-4o"},
+		},
+	}, llm)
+	if err == nil {
+		t.Fatal("expected agent model override without provider to be rejected")
+	}
+	if !strings.Contains(err.Error(), "provider is required when model is specified") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestResolveDiscussionParticipantsRejectsModelWithoutProvider(t *testing.T) {
 	llm := &discussionMockLLM{
 		providers: []discussion.ProviderInfo{
@@ -303,6 +354,28 @@ func TestResolveDiscussionParticipantsRejectsUnknownPreset(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "unknown discussion preset") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestDeleteDiscussionSessionRemovesSession(t *testing.T) {
+	server := &Server{discussionSessions: discussion.NewSessionStore()}
+	session := server.discussionStore().Save(discussion.DiscussionSession{
+		ID:        "discussion-delete-me",
+		Topic:     "temporary discussion",
+		Stage:     discussion.StageDiscussion,
+		Status:    discussion.StatusIdle,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	})
+	router := server.Router()
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/discussions/"+session.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE discussion status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := server.discussionStore().Get(session.ID); ok {
+		t.Fatal("deleted discussion still exists")
 	}
 }
 

@@ -65,6 +65,16 @@ public enum DiscussionPresetSelection {
 }
 
 public enum DiscussionParticipantBuilder {
+    public struct AgentModelOverride: Equatable {
+        public let provider: String
+        public let model: String
+
+        public init(provider: String, model: String) {
+            self.provider = provider
+            self.model = model
+        }
+    }
+
     public struct CustomRole: Equatable {
         public let id: String
         public let name: String
@@ -86,7 +96,8 @@ public enum DiscussionParticipantBuilder {
     public static func customParticipants(
         selectedSystemAgentIDs: Set<String>,
         systemAgents: [SystemAgent],
-        customRoles: [CustomRole]
+        customRoles: [CustomRole],
+        agentModelOverrides: [String: AgentModelOverride] = [:]
     ) -> [Discussion.Participant] {
         let selectedAgents = SystemAgentSelection.orderedAgentIDs(
             selectedIDs: selectedSystemAgentIDs,
@@ -95,13 +106,18 @@ public enum DiscussionParticipantBuilder {
         )
         .compactMap { id in systemAgents.first { $0.id == id } }
         .map { agent in
-            Discussion.Participant(
+            let override = agentModelOverrides[agent.id]
+            return Discussion.Participant(
                 id: agent.id,
                 name: agent.name,
                 role: agent.role,
-                provider: agent.defaultProvider,
-                model: agent.defaultModel,
-                system: agent.systemPrompt
+                provider: override?.provider ?? agent.defaultProvider,
+                model: override?.model ?? agent.defaultModel,
+                system: agent.systemPrompt,
+                avatarSymbol: agent.avatarSymbol,
+                avatarAccent: agent.avatarAccent,
+                avatarBackground: agent.avatarBackground,
+                avatarImage: agent.avatarImage
             )
         }
 
