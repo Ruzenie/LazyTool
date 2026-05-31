@@ -56,9 +56,7 @@ private struct NavItem: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                Image(systemName: page.icon)
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
-                    .frame(width: 20)
+                pageIcon
                 if !isCollapsed {
                     Text(page.rawValue)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
@@ -80,5 +78,17 @@ private struct NavItem: View {
         }
         .buttonStyle(.plain)
         .help(isCollapsed ? page.rawValue : "")
+    }
+
+    @ViewBuilder
+    private var pageIcon: some View {
+        if page == .home {
+            AppMarkView(size: 24)
+                .frame(width: 24, height: 24)
+        } else {
+            Image(systemName: page.icon)
+                .font(.system(size: 14, weight: isSelected ? .semibold : .regular))
+                .frame(width: 20)
+        }
     }
 }
