@@ -10,6 +10,8 @@
     <string>LazyTool</string>
     <key>CFBundleDisplayName</key>
     <string>LazyTool</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>

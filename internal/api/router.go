@@ -19,19 +19,26 @@ import (
 )
 
 type Server struct {
-	store            *core.Store
-	bus              *core.EventBus
-	execMgr          *executors.Manager
-	hub              *WSHub
-	discussionCfg    DiscussionCfg
-	llmClient        discussion.LLMClient
-	cfg              *config.Config
-	cfgPath          string
-	cfgMu            sync.RWMutex
-	automationBridge *automation.Bridge
-	toolService      *tools.Service
-	agentSessions    *agenthost.Manager
-	cancel           context.CancelFunc
+	store              *core.Store
+	bus                *core.EventBus
+	execMgr            *executors.Manager
+	hub                *WSHub
+	discussionCfg      DiscussionCfg
+	discussionSessions *discussion.SessionStore
+	llmClient          discussion.LLMClient
+	cfg                *config.Config
+	cfgPath            string
+	cfgMu              sync.RWMutex
+	automationBridge   *automation.Bridge
+	toolService        *tools.Service
+	agentSessions      *agenthost.Manager
+	agentCatalog       *AgentCatalogStore
+	cancel             context.CancelFunc
+
+	// runCancels maps an active discussion runID to its cancel func so pause can
+	// actually stop the in-flight background run (and its LLM calls).
+	runCancelMu sync.Mutex
+	runCancels  map[string]context.CancelFunc
 
 	deviceCacheMu   sync.Mutex
 	deviceCacheTime time.Time
@@ -45,19 +52,29 @@ type DiscussionCfg struct {
 }
 
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	if bus == nil {
+		bus = core.NewEventBus()
+	}
+	discussionStore, err := discussion.NewPersistentSessionStore(filepath.Join(userAutomationDirectory(), "discussion_sessions.json"))
+	if err != nil {
+		discussionStore = discussion.NewSessionStore()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:         store,
-		bus:           bus,
-		execMgr:       execMgr,
-		hub:           NewWSHub(),
-		discussionCfg: dcfg,
-		cfg:           cfg,
-		cfgPath:       cfgPath,
-		llmClient:     llm,
-		cancel:        cancel,
+		store:              store,
+		bus:                bus,
+		execMgr:            execMgr,
+		hub:                NewWSHub(),
+		discussionCfg:      dcfg,
+		cfg:                cfg,
+		cfgPath:            cfgPath,
+		llmClient:          llm,
+		cancel:             cancel,
+		discussionSessions: discussionStore,
+		runCancels:         map[string]context.CancelFunc{},
 	}
 	automationDir := userAutomationDirectory()
+	s.agentCatalog = NewAgentCatalogStore(automationDir)
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)
@@ -129,8 +146,22 @@ func (s *Server) Router() *chi.Mux {
 	r.Delete("/api/providers/{name}", s.DeleteProvider)
 	r.Get("/api/providers/{name}/models", s.ListModels)
 	r.Get("/ws", s.HandleWebSocket)
+	r.Get("/api/system-agents", s.ListSystemAgents)
+	r.Get("/api/agents", s.ListAgents)
+	r.Patch("/api/agents/{id}/enabled", s.SetAgentEnabled)
+	r.Post("/api/custom-agents", s.CreateCustomAgent)
+	r.Put("/api/custom-agents/{id}", s.UpdateCustomAgent)
+	r.Delete("/api/custom-agents/{id}", s.DeleteCustomAgent)
+	r.Get("/api/discussion-presets", s.ListDiscussionPresets)
+	r.Get("/api/discussions", s.ListDiscussionSessions)
 	r.Post("/api/discussions", s.StartDiscussion)
 	r.Post("/api/discussions/stream", s.StreamDiscussion)
+	r.Post("/api/discussions/artifacts", s.CreateDiscussionArtifact)
+	r.Get("/api/discussions/{id}", s.GetDiscussionSession)
+	r.Delete("/api/discussions/{id}", s.DeleteDiscussionSession)
+	r.Post("/api/discussions/{id}/messages", s.PostDiscussionMessage)
+	r.Post("/api/discussions/{id}/stage-actions", s.PostDiscussionStageAction)
+	r.Post("/api/discussions/{id}/stream", s.StreamDiscussionSession)
 
 	return r
 }

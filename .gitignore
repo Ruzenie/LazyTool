@@ -6,6 +6,7 @@ data/
 web/node_modules/
 web/dist/
 .superpowers/
-**/docs/superpowers/
+docs/
 .vscode/
 macos/build/
+.claude

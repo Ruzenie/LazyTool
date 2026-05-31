@@ -24,9 +24,7 @@ public struct AgentHomeView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.primary)
+            AppMarkView(size: 26)
                 .frame(width: 32, height: 32)
                 .background(Theme.primarySoft)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -119,9 +117,7 @@ public struct AgentHomeView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "wand.and.stars")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(Theme.primary)
+            AppMarkView(size: 42)
                 .frame(width: 52, height: 52)
                 .background(Theme.primarySoft)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))

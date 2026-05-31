@@ -25,6 +25,7 @@ public enum NavigationPage: String, CaseIterable {
 public enum SettingsCategory: String, CaseIterable, Identifiable {
     case general = "通用设置"
     case api = "API 设置"
+    case agentLibrary = "Agent 库"
     case backend = "后端服务"
     case notifications = "通知设置"
     case about = "关于"
@@ -35,6 +36,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "slider.horizontal.3"
         case .api: return "network"
+        case .agentLibrary: return "person.2.badge.gearshape"
         case .backend: return "server.rack"
         case .notifications: return "bell"
         case .about: return "info.circle"
@@ -45,6 +47,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "启动与界面偏好"
         case .api: return "模型提供商与可用模型"
+        case .agentLibrary: return "启用、停用和自定义 Agent"
         case .backend: return "服务端口与日志"
         case .notifications: return "系统、Telegram、Webhook"
         case .about: return "版本与运行信息"
@@ -86,6 +89,14 @@ public enum AppNotificationLevel {
     }
 }
 
+public enum AppInitializationState: Equatable {
+    case starting
+    case backendError(String)
+    case needsAPIConfiguration
+    case loadingWorkspace
+    case ready
+}
+
 public struct AppNotificationItem: Identifiable {
     public let id = UUID()
     public let title: String
@@ -101,6 +112,7 @@ public final class AppState {
     public var isNavCollapsed = false
     public var isListCollapsed = false
     public var serverState: ServerState = .idle
+    public var initializationState: AppInitializationState = .starting
     public var selectedSettingsCategory: SettingsCategory = .general
     public var notifications: [AppNotificationItem] = []
     private var hasStartedBootstrap = false
@@ -171,6 +183,7 @@ public final class AppState {
     }
 
     public func bootstrap() async {
+        initializationState = .starting
         NotificationManager.shared.requestPermission()
         NotificationManager.shared.onNotificationTapped = { [weak self] page in
             if let navPage = NavigationPage(rawValue: page) {
@@ -183,11 +196,9 @@ public final class AppState {
             serverState = .running
             addNotification(title: "后端已启动", message: "LazyTool 服务正在运行。", level: .success)
             wsClient.connect()
-            await deviceVM.loadDevices()
             wsClient.onDeviceUpdate = { [weak self] device in
                 self?.deviceVM.updateDevice(device)
             }
-            await taskVM.loadTasks()
             wsClient.onTaskCompleted = { [weak self] task in
                 self?.taskVM.addTask(task)
                 if task.status == .failed {
@@ -199,16 +210,57 @@ public final class AppState {
                     )
                 }
             }
-            await hostedAgentVM.loadSessions()
             wsClient.onAgentSessionEvent = { [weak self] event in
                 Task { @MainActor in
                     self?.hostedAgentVM.applyEvent(event)
                 }
             }
+            try await refreshInitializationGate()
         } catch {
             serverState = .error
+            initializationState = .backendError(error.localizedDescription)
             addNotification(title: "后端启动失败", message: error.localizedDescription, level: .error)
         }
+    }
+
+    @MainActor
+    public func retryBootstrap() async {
+        hasStartedBootstrap = false
+        initializationState = .starting
+        await bootstrapIfNeeded()
+    }
+
+    @MainActor
+    public func refreshInitializationGate() async throws {
+        guard serverState == .running else {
+            initializationState = .backendError("后端服务未运行。")
+            return
+        }
+
+        do {
+            let providers = try await apiClient.fetchProviders()
+            let hasUsableProvider = providers.contains { provider in
+                provider.available && provider.apiKeyConfigured && !provider.defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            if !hasUsableProvider {
+                initializationState = .needsAPIConfiguration
+                return
+            }
+            initializationState = .loadingWorkspace
+            await loadWorkspaceData()
+            initializationState = .ready
+        } catch {
+            initializationState = .backendError(error.localizedDescription)
+            throw error
+        }
+    }
+
+    @MainActor
+    private func loadWorkspaceData() async {
+        await deviceVM.loadDevices()
+        await taskVM.loadTasks()
+        await discussionVM.loadSessions()
+        await hostedAgentVM.loadSessions()
     }
 
     public func addNotification(
@@ -504,6 +556,7 @@ public final class AppState {
         switch target?.lowercased() {
         case .some("general"): return .general
         case .some("api"): return .api
+        case .some("agent-library"), .some("agent_library"), .some("agents-library"), .some("agents_library"), .some("agentlib"): return .agentLibrary
         case .some("backend"): return .backend
         case .some("notifications"): return .notifications
         case .some("about"): return .about

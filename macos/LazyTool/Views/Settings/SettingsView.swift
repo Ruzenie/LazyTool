@@ -100,6 +100,8 @@ public struct SettingsView: View {
             generalSection
         case .api:
             apiSection
+        case .agentLibrary:
+            AgentLibrarySettingsView(apiClient: apiClient)
         case .backend:
             backendSection
         case .notifications:
@@ -400,7 +402,7 @@ public struct SettingsView: View {
                 alignment: .leading,
                 spacing: 8
             ) {
-                ForEach(Self.providerPresets) { preset in
+                ForEach(ProviderPresetCatalog.all) { preset in
                     ProviderPresetChip(
                         preset: preset,
                         isSelected: selectedPresetID == preset.id
@@ -744,7 +746,7 @@ public struct SettingsView: View {
     }
 
     private var selectedPreset: ProviderPreset? {
-        Self.providerPresets.first { $0.id == selectedPresetID }
+        ProviderPresetCatalog.all.first { $0.id == selectedPresetID }
     }
 
     private var canSaveAgentConfig: Bool {
@@ -994,7 +996,7 @@ public struct SettingsView: View {
     }
 
     private func providerDisplayName(_ name: String) -> String {
-        Self.providerPresets.first { $0.name == name }?.title ?? name
+        ProviderPresetCatalog.all.first { $0.name == name }?.title ?? name
             .split(separator: "-")
             .map { $0.capitalized }
             .joined(separator: " ")
@@ -1011,7 +1013,7 @@ public struct SettingsView: View {
     private func startNewProvider() {
         isCreatingProvider = true
         selectedProviderName = nil
-        selectPreset(Self.providerPresets[0])
+        selectPreset(ProviderPresetCatalog.defaultPreset)
         providerAPIKey = ""
         apiError = nil
         apiNotice = nil
@@ -1312,38 +1314,11 @@ public struct SettingsView: View {
         ),
     ]
 
-    private static let providerPresets: [ProviderPreset] = [
-        ProviderPreset(id: "custom", name: "", title: "自定义配置", baseURL: "", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "openai", name: "openai", title: "OpenAI Official", baseURL: "https://api.openai.com/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "claude", name: "claude", title: "Claude Official", baseURL: "https://api.anthropic.com/v1", protocol: "anthropic_messages", badge: nil),
-        ProviderPreset(id: "gemini", name: "gemini", title: "Gemini Native", baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "gemini_generate_content", badge: nil),
-        ProviderPreset(id: "deepseek", name: "deepseek", title: "DeepSeek", baseURL: "https://api.deepseek.com", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "glm", name: "glm", title: "Zhipu GLM", baseURL: "https://open.bigmodel.cn/api/paas/v4", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "kimi", name: "kimi", title: "Kimi / Moonshot", baseURL: "https://api.moonshot.ai/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "siliconflow", name: "siliconflow", title: "SiliconFlow", baseURL: "https://api.siliconflow.cn/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "modelscope", name: "modelscope", title: "ModelScope", baseURL: "https://api-inference.modelscope.cn/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "openrouter", name: "openrouter", title: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "aihubmix", name: "aihubmix", title: "AiHubMix", baseURL: "https://aihubmix.com/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "dmxapi", name: "dmxapi", title: "DMXAPI", baseURL: "https://www.dmxapi.com/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "therouter", name: "therouter", title: "TheRouter", baseURL: "https://api.therouter.ai/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "novita", name: "novita", title: "Novita AI", baseURL: "https://api.novita.ai/openai/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "nvidia", name: "nvidia", title: "Nvidia", baseURL: "https://integrate.api.nvidia.com/v1", protocol: "openai_chat_completions", badge: nil),
-        ProviderPreset(id: "minimax", name: "minimax", title: "MiniMax", baseURL: "https://api.minimax.io/v1", protocol: "openai_chat_completions", badge: nil),
-    ]
 }
 
 private enum ProviderFormMode {
     case create
     case edit
-}
-
-private struct ProviderPreset: Identifiable {
-    let id: String
-    let name: String
-    let title: String
-    let baseURL: String
-    let `protocol`: String
-    let badge: String?
 }
 
 private struct ProviderPresetChip: View {

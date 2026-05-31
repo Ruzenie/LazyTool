@@ -8,7 +8,11 @@ let package = Package(
         .target(
             name: "LazyToolCore",
             path: "LazyTool",
-            exclude: ["LazyToolApp.swift"]
+            exclude: [
+                "LazyToolApp.swift",
+                "Assets",
+                "Resources"
+            ]
         ),
         .executableTarget(
             name: "LazyTool",

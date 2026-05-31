@@ -54,3 +54,34 @@ func TestChatReturnsParseErrorWithBody(t *testing.T) {
 		t.Errorf("error should include body snippet, got %v", err)
 	}
 }
+
+func TestChatOpenAIStreamEmitsDeltas(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			t.Fatalf("expected text/event-stream accept header, got %q", r.Header.Get("Accept"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"流式\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"输出\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	client := NewMultiLLMClient(map[string]config.Provider{
+		"p": {APIKey: "k", BaseURL: srv.URL, Protocol: "openai_chat_completions", DefaultModel: "m"},
+	})
+	var chunks []string
+	full, err := client.ChatStream(context.Background(), "p", "m", "sys", "hi", 100, func(delta string) error {
+		chunks = append(chunks, delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full != "流式输出" {
+		t.Fatalf("expected full streamed content, got %q", full)
+	}
+	if strings.Join(chunks, "") != "流式输出" || len(chunks) != 2 {
+		t.Fatalf("unexpected chunks: %#v", chunks)
+	}
+}

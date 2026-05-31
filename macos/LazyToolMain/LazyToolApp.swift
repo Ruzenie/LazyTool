@@ -6,6 +6,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .aqua)
+        configureApplicationIcon()
         showMainWindowSoon()
     }
 
@@ -21,6 +22,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.showMainWindow()
         }
+    }
+
+    private func configureApplicationIcon() {
+        guard let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+              let icon = NSImage(contentsOf: iconURL) else {
+            return
+        }
+        NSApp.applicationIconImage = icon
     }
 
     private func showMainWindow() {
@@ -54,7 +63,7 @@ struct LazyToolApp: App {
 
     var body: some Scene {
         WindowGroup(systemTitle, id: "main") {
-            MainWindowView(appState: appState)
+            rootView
                 .frame(minWidth: 900, minHeight: 600)
                 .ignoresSafeArea(.container, edges: .top)
                 .toolbar(.hidden, for: .windowToolbar)
@@ -67,6 +76,15 @@ struct LazyToolApp: App {
             MenuBarPanel(appState: appState)
         }
         .menuBarExtraStyle(.window)
+    }
+
+    @ViewBuilder
+    private var rootView: some View {
+        if appState.initializationState == .ready {
+            MainWindowView(appState: appState)
+        } else {
+            InitializationView(appState: appState)
+        }
     }
 }
 

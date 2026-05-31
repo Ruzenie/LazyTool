@@ -39,7 +39,12 @@ public struct ListSidebar<Content: View>: View {
             collapseButton
         }
         .frame(width: isCollapsed ? Theme.listCollapsedWidth : Theme.listExpandedWidth)
-        .background(Theme.workspace)
+        .background(Theme.raisedBackground.opacity(0.68))
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(width: Theme.hairline)
+        }
     }
 
     private var header: some View {
@@ -78,6 +83,7 @@ public struct ListSidebar<Content: View>: View {
                 .frame(height: 28)
                 .background(Theme.panelBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: Color.black.opacity(0.025), radius: 6, x: 0, y: 3)
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Theme.separator, lineWidth: Theme.hairline)

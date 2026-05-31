@@ -4,6 +4,7 @@ public enum APIClientError: Error, LocalizedError {
     case invalidResponse
     case httpStatus(Int, String)
     case automationReceipt(AutomationReceipt, String)
+    case decoding(String)
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +19,8 @@ public enum APIClientError: Error, LocalizedError {
             if message.isEmpty {
                 return receipt.error ?? "Automation failed"
             }
+            return message
+        case let .decoding(message):
             return message
         }
     }
@@ -146,6 +149,9 @@ public struct DiscussionRunResponse: Decodable, Equatable {
 public struct DiscussionStreamEvent: Decodable, Equatable {
     public let type: String
     public let id: String?
+    public let runID: String?
+    public let stage: String?
+    public let status: String?
     public let participant: String?
     public let content: String?
     public let round: Int?
@@ -154,10 +160,18 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
     public let roundsUsed: Int?
     public let finalPlan: String?
     public let message: String?
+    public let sessionMessage: DiscussionSessionMessage?
+    public let artifact: DiscussionSessionArtifact?
+    public let classification: String?
+    public let suggestedAction: String?
+    public let messageText: String?
 
     private enum CodingKeys: String, CodingKey {
         case type
         case id
+        case runID = "run_id"
+        case stage
+        case status
         case participant
         case content
         case round
@@ -166,6 +180,435 @@ public struct DiscussionStreamEvent: Decodable, Equatable {
         case roundsUsed = "rounds_used"
         case finalPlan = "final_plan"
         case message
+        case artifact
+        case classification
+        case suggestedAction = "suggested_action"
+        case messageText = "message_text"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decode(String.self, forKey: .type)
+        id = try container.decodeIfPresent(String.self, forKey: .id)
+        runID = try container.decodeIfPresent(String.self, forKey: .runID)
+        stage = try container.decodeIfPresent(String.self, forKey: .stage)
+        status = try container.decodeIfPresent(String.self, forKey: .status)
+        participant = try container.decodeIfPresent(String.self, forKey: .participant)
+        content = try container.decodeIfPresent(String.self, forKey: .content)
+        round = try container.decodeIfPresent(Int.self, forKey: .round)
+        consensusReached = try container.decodeIfPresent(Bool.self, forKey: .consensusReached)
+        consensusScore = try container.decodeIfPresent(Double.self, forKey: .consensusScore)
+        roundsUsed = try container.decodeIfPresent(Int.self, forKey: .roundsUsed)
+        finalPlan = try container.decodeIfPresent(String.self, forKey: .finalPlan)
+        artifact = try container.decodeIfPresent(DiscussionSessionArtifact.self, forKey: .artifact)
+        classification = try container.decodeIfPresent(String.self, forKey: .classification)
+        suggestedAction = try container.decodeIfPresent(String.self, forKey: .suggestedAction)
+        messageText = try container.decodeIfPresent(String.self, forKey: .messageText)
+        if let text = try? container.decodeIfPresent(String.self, forKey: .message) {
+            message = text
+            sessionMessage = nil
+        } else {
+            message = nil
+            sessionMessage = try container.decodeIfPresent(DiscussionSessionMessage.self, forKey: .message)
+        }
+    }
+}
+
+public struct DiscussionSessionResponse: Decodable, Equatable {
+    public let id: String
+    public let topic: String
+    public let presetID: String?
+    public let stage: String
+    public let status: String
+    public let participants: [DiscussionSessionParticipant]
+    public let messages: [DiscussionSessionMessage]
+    public let artifacts: [DiscussionSessionArtifact]
+    public let suggestedNextAction: String?
+    public let activeRunID: String?
+    public let streamURL: String?
+    public let maxRounds: Int?
+    public let consensusScore: Double?
+    public let consensusReached: Bool?
+    public let createdAt: Date
+    public let updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, topic, stage, status, participants, messages, artifacts
+        case presetID = "preset_id"
+        case suggestedNextAction = "suggested_next_action"
+        case activeRunID = "active_run_id"
+        case streamURL = "stream_url"
+        case maxRounds = "max_rounds"
+        case consensusScore = "consensus_score"
+        case consensusReached = "consensus_reached"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct DiscussionSessionParticipant: Decodable, Equatable, Identifiable {
+    public let id: String?
+    public let name: String
+    public let role: String
+    public let provider: String?
+    public let model: String?
+    public let system: String?
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+    public let avatarImage: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, role, provider, model, system
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
+    }
+}
+
+public struct DiscussionSessionMessage: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let senderType: String
+    public let senderID: String
+    public let content: String
+    public let round: Int
+    public let stage: String
+    public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, content, round, stage
+        case senderType = "sender_type"
+        case senderID = "sender_id"
+        case createdAt = "created_at"
+    }
+}
+
+public struct DiscussionSessionArtifact: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let type: String
+    public let stage: String
+    public let status: String
+    public let version: Int
+    public let content: String
+    public let contentJSON: JSONValue?
+    public let sourceMessageIDs: [String]
+    public let error: String?
+    public let updatedAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, stage, status, version, content, error
+        case contentJSON = "content_json"
+        case sourceMessageIDs = "source_message_ids"
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        type = try container.decode(String.self, forKey: .type)
+        stage = try container.decode(String.self, forKey: .stage)
+        status = try container.decode(String.self, forKey: .status)
+        version = try container.decode(Int.self, forKey: .version)
+        content = try container.decode(String.self, forKey: .content)
+        contentJSON = try container.decodeIfPresent(JSONValue.self, forKey: .contentJSON)
+        sourceMessageIDs = try container.decodeIfPresent([String].self, forKey: .sourceMessageIDs) ?? []
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    }
+}
+
+public struct DiscussionMessagePostResponse: Decodable, Equatable {
+    public let sessionID: String
+    public let messageID: String
+    public let classification: String
+    public let confidence: Double?
+    public let targetAgentIDs: [String]
+    public let suggestedAction: String
+    public let reason: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case messageID = "message_id"
+        case classification
+        case confidence
+        case targetAgentIDs = "target_agent_ids"
+        case suggestedAction = "suggested_action"
+        case reason
+    }
+}
+
+public enum JSONValue: Decodable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+}
+
+public struct DiscussionStageActionResponse: Decodable, Equatable {
+    public let sessionID: String
+    public let runID: String
+    public let stage: String
+    public let status: String
+    public let streamURL: String
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case runID = "run_id"
+        case stage, status
+        case streamURL = "stream_url"
+    }
+}
+
+public enum DiscussionArtifactType: String, Codable, Equatable, CaseIterable, Sendable {
+    case solution
+    case plan
+    case dispatch
+}
+
+public struct DiscussionArtifactResponse: Decodable, Equatable {
+    public let artifactType: DiscussionArtifactType
+    public let content: String
+    public let agentID: String
+    public let agentName: String
+
+    private enum CodingKeys: String, CodingKey {
+        case content
+        case artifactType = "artifact_type"
+        case agentID = "agent_id"
+        case agentName = "agent_name"
+    }
+}
+
+public struct SystemAgent: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String?
+    public let defaultModel: String?
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+    public let avatarImage: String?
+
+    public init(
+        id: String,
+        name: String,
+        category: String,
+        role: String,
+        capabilities: [String],
+        defaultProvider: String?,
+        defaultModel: String?,
+        systemPrompt: String,
+        styleRules: [String],
+        outputContract: String,
+        availableIn: [String],
+        avatarSymbol: String? = nil,
+        avatarAccent: String? = nil,
+        avatarBackground: String? = nil,
+        avatarImage: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.role = role
+        self.capabilities = capabilities
+        self.defaultProvider = defaultProvider
+        self.defaultModel = defaultModel
+        self.systemPrompt = systemPrompt
+        self.styleRules = styleRules
+        self.outputContract = outputContract
+        self.availableIn = availableIn
+        self.avatarSymbol = avatarSymbol
+        self.avatarAccent = avatarAccent
+        self.avatarBackground = avatarBackground
+        self.avatarImage = avatarImage
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, category, role, capabilities
+        case defaultProvider = "default_provider"
+        case defaultModel = "default_model"
+        case systemPrompt = "system_prompt"
+        case styleRules = "style_rules"
+        case outputContract = "output_contract"
+        case availableIn = "available_in"
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
+    }
+}
+
+public struct AgentCatalogItem: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let source: String
+    public let editable: Bool
+    public let enabled: Bool
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String?
+    public let defaultModel: String?
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+    public let avatarSymbol: String?
+    public let avatarAccent: String?
+    public let avatarBackground: String?
+    public let avatarImage: String?
+
+    public var isSystem: Bool { source == "system" }
+    public var isCustom: Bool { source == "custom" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, source, editable, enabled, name, category, role, capabilities
+        case defaultProvider = "default_provider"
+        case defaultModel = "default_model"
+        case systemPrompt = "system_prompt"
+        case styleRules = "style_rules"
+        case outputContract = "output_contract"
+        case availableIn = "available_in"
+        case avatarSymbol = "avatar_symbol"
+        case avatarAccent = "avatar_accent"
+        case avatarBackground = "avatar_background"
+        case avatarImage = "avatar_image"
+    }
+}
+
+public struct CustomAgentPayload {
+    public let name: String
+    public let category: String
+    public let role: String
+    public let capabilities: [String]
+    public let defaultProvider: String
+    public let defaultModel: String
+    public let systemPrompt: String
+    public let styleRules: [String]
+    public let outputContract: String
+    public let availableIn: [String]
+    public let avatarSymbol: String
+    public let avatarAccent: String
+    public let avatarBackground: String
+    public let avatarImage: String
+
+    public init(
+        name: String,
+        category: String,
+        role: String,
+        capabilities: [String],
+        defaultProvider: String,
+        defaultModel: String,
+        systemPrompt: String,
+        styleRules: [String],
+        outputContract: String,
+        availableIn: [String],
+        avatarSymbol: String,
+        avatarAccent: String,
+        avatarBackground: String,
+        avatarImage: String
+    ) {
+        self.name = name
+        self.category = category
+        self.role = role
+        self.capabilities = capabilities
+        self.defaultProvider = defaultProvider
+        self.defaultModel = defaultModel
+        self.systemPrompt = systemPrompt
+        self.styleRules = styleRules
+        self.outputContract = outputContract
+        self.availableIn = availableIn
+        self.avatarSymbol = avatarSymbol
+        self.avatarAccent = avatarAccent
+        self.avatarBackground = avatarBackground
+        self.avatarImage = avatarImage
+    }
+
+    var body: [String: Any] {
+        [
+            "name": name,
+            "category": category,
+            "role": role,
+            "capabilities": capabilities,
+            "default_provider": defaultProvider,
+            "default_model": defaultModel,
+            "system_prompt": systemPrompt,
+            "style_rules": styleRules,
+            "output_contract": outputContract,
+            "available_in": availableIn,
+            "avatar_symbol": avatarSymbol,
+            "avatar_accent": avatarAccent,
+            "avatar_background": avatarBackground,
+            "avatar_image": avatarImage
+        ]
+    }
+}
+
+public extension AgentCatalogItem {
+    var asSystemAgent: SystemAgent {
+        SystemAgent(
+            id: id,
+            name: name,
+            category: category,
+            role: role,
+            capabilities: capabilities,
+            defaultProvider: defaultProvider,
+            defaultModel: defaultModel,
+            systemPrompt: systemPrompt,
+            styleRules: styleRules,
+            outputContract: outputContract,
+            availableIn: availableIn,
+            avatarSymbol: avatarSymbol,
+            avatarAccent: avatarAccent,
+            avatarBackground: avatarBackground,
+            avatarImage: avatarImage
+        )
+    }
+}
+
+public struct DiscussionPreset: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let purpose: String
+    public let stages: [String]
+    public let agentIDs: [String]
+    public let recommendedRounds: Int
+    public let artifactTypes: [String]
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, purpose, stages
+        case agentIDs = "agent_ids"
+        case recommendedRounds = "recommended_rounds"
+        case artifactTypes = "artifact_types"
     }
 }
 
@@ -438,9 +881,9 @@ public final class APIClient {
     private let session: URLSession
     private let decoder: JSONDecoder
 
-    public init(baseURL: String = "http://localhost:8080") {
+    public init(baseURL: String = "http://localhost:8080", session: URLSession = .shared) {
         self.baseURL = baseURL
-        self.session = URLSession.shared
+        self.session = session
         self.decoder = .lazyTool
     }
 
@@ -513,6 +956,54 @@ public final class APIClient {
         try await delete("/api/agent-sessions/\(id)")
     }
 
+    public func fetchSystemAgents() async throws -> [SystemAgent] {
+        try await get("/api/system-agents")
+    }
+
+    public func fetchAgentCatalog(enabled: Bool? = nil, availableIn: String? = nil) async throws -> [AgentCatalogItem] {
+        var queryItems: [URLQueryItem] = []
+        if let enabled {
+            queryItems.append(URLQueryItem(name: "enabled", value: enabled ? "true" : "false"))
+        }
+        if let availableIn, !availableIn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            queryItems.append(URLQueryItem(name: "available_in", value: availableIn))
+        }
+        var path = "/api/agents"
+        if !queryItems.isEmpty {
+            var components = URLComponents()
+            components.queryItems = queryItems
+            path += components.string ?? ""
+        }
+        return try await get(path)
+    }
+
+    public func setAgentEnabled(id: String, enabled: Bool) async throws -> AgentCatalogItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await patch("/api/agents/\(encodedID)/enabled", body: ["enabled": enabled])
+    }
+
+    public func createCustomAgent(_ payload: CustomAgentPayload) async throws -> AgentCatalogItem {
+        try await post("/api/custom-agents", body: payload.body)
+    }
+
+    public func updateCustomAgent(id: String, payload: CustomAgentPayload) async throws -> AgentCatalogItem {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await put("/api/custom-agents/\(encodedID)", body: payload.body)
+    }
+
+    public func deleteCustomAgent(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/custom-agents/\(encodedID)")
+    }
+
+    public func fetchDiscussionPresets() async throws -> [DiscussionPreset] {
+        try await get("/api/discussion-presets")
+    }
+
+    public func fetchDiscussionSessions() async throws -> [DiscussionSessionResponse] {
+        try await get("/api/discussions")
+    }
+
     public func startDiscussion(topic: String, participants: [[String: String]], maxRounds: Int) async throws -> DiscussionRunResponse {
         let body: [String: Any] = [
             "topic": topic,
@@ -533,7 +1024,161 @@ public final class APIClient {
             "participants": participants,
             "max_rounds": maxRounds
         ]
-        let url = URL(string: baseURL + "/api/discussions/stream")!
+        try await streamDiscussion(body: body, onEvent: onEvent)
+    }
+
+    public func streamDiscussion(
+        topic: String,
+        presetID: String,
+        agentIDs: [String] = [],
+        provider: String? = nil,
+        model: String? = nil,
+        maxRounds: Int,
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        var body: [String: Any] = [
+            "topic": topic,
+            "preset_id": presetID,
+            "max_rounds": maxRounds
+        ]
+        if !agentIDs.isEmpty {
+            body["agent_ids"] = agentIDs
+        }
+        if let provider, !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["provider"] = provider
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = model
+        }
+        try await streamDiscussion(body: body, onEvent: onEvent)
+    }
+
+    public func createDiscussionSession(
+        topic: String,
+        presetID: String,
+        agentIDs: [String] = [],
+        agentModels: [String: [String: String]] = [:],
+        provider: String? = nil,
+        model: String? = nil,
+        maxRounds: Int,
+        startImmediately: Bool = false
+    ) async throws -> DiscussionSessionResponse {
+        var body: [String: Any] = [
+            "topic": topic,
+            "preset_id": presetID,
+            "max_rounds": maxRounds,
+            "stage_mode": "guided",
+            "start_immediately": startImmediately
+        ]
+        if !agentIDs.isEmpty {
+            body["agent_ids"] = agentIDs
+        }
+        if !agentModels.isEmpty {
+            body["agent_models"] = agentModels
+        }
+        if let provider, !provider.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["provider"] = provider
+        }
+        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["model"] = model
+        }
+        return try await post("/api/discussions", body: body)
+    }
+
+    public func fetchDiscussionSession(id: String) async throws -> DiscussionSessionResponse {
+        try await get("/api/discussions/\(id)")
+    }
+
+    public func deleteDiscussionSession(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: EmptyResponse = try await delete("/api/discussions/\(encodedID)")
+    }
+
+    public func postDiscussionMessage(
+        sessionID: String,
+        content: String,
+        mode: String = "auto"
+    ) async throws -> DiscussionMessagePostResponse {
+        try await post("/api/discussions/\(sessionID)/messages", body: [
+            "content": content,
+            "mode": mode
+        ])
+    }
+
+    public func postDiscussionStageAction(
+        sessionID: String,
+        action: String,
+        clientRequestID: String = UUID().uuidString
+    ) async throws -> DiscussionStageActionResponse {
+        try await post("/api/discussions/\(sessionID)/stage-actions", body: [
+            "action": action,
+            "client_request_id": clientRequestID
+        ])
+    }
+
+    public func streamDiscussionSession(
+        sessionID: String,
+        runID: String? = nil,
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        var path = "/api/discussions/\(sessionID)/stream"
+        if let runID, !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            path += "?run_id=\(runID)"
+        }
+        try await streamDiscussion(path: path, body: [:], onEvent: onEvent)
+    }
+
+    public func createDiscussionArtifact(
+        topic: String,
+        artifactType: DiscussionArtifactType,
+        summary: String?,
+        solutionDraft: String?,
+        planDraft: String?,
+        messages: [Discussion.DiscussionMessage],
+        participants: [Discussion.Participant]
+    ) async throws -> DiscussionArtifactResponse {
+        let participantNames = Dictionary(uniqueKeysWithValues: participants.map { ($0.id, $0.name) })
+        let modelParticipant = participants.first { participant in
+            !(participant.provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        var body: [String: Any] = [
+            "topic": topic,
+            "artifact_type": artifactType.rawValue,
+            "summary": summary ?? "",
+            "solution_draft": solutionDraft ?? "",
+            "plan_draft": planDraft ?? "",
+            "messages": messages.map { message in
+                [
+                    "participant": message.isHumanInput ? "用户" : participantNames[message.participantID] ?? "未知",
+                    "content": message.content,
+                    "round": message.round
+                ] as [String: Any]
+            }
+        ]
+        if let provider = modelParticipant?.provider?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !provider.isEmpty {
+            body["provider"] = provider
+        }
+        if let model = modelParticipant?.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !model.isEmpty {
+            body["model"] = model
+        }
+        return try await post("/api/discussions/artifacts", body: body)
+    }
+
+    private func streamDiscussion(
+        body: [String: Any],
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        try await streamDiscussion(path: "/api/discussions/stream", body: body, onEvent: onEvent)
+    }
+
+    private func streamDiscussion(
+        path: String,
+        body: [String: Any],
+        onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + path)!
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -651,7 +1296,7 @@ public final class APIClient {
         let url = URL(string: baseURL + path)!
         let (data, response) = try await session.data(from: url)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
@@ -670,13 +1315,17 @@ public final class APIClient {
         try await send(path, method: "PUT", body: body)
     }
 
+    private func patch<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
+        try await send(path, method: "PATCH", body: body)
+    }
+
     private func delete<T: Decodable>(_ path: String) async throws -> T {
         let url = URL(string: baseURL + path)!
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func send<T: Decodable>(_ path: String, method: String, body: [String: Any]) async throws -> T {
@@ -687,7 +1336,7 @@ public final class APIClient {
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
-        return try decoder.decode(T.self, from: data)
+        return try decode(T.self, from: data, context: path)
     }
 
     private func sendAutomationExecute(body: [String: Any]) async throws -> AutomationReceiptResponse {
@@ -708,7 +1357,36 @@ public final class APIClient {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw APIClientError.httpStatus(httpResponse.statusCode, message)
         }
-        return try decoder.decode(AutomationReceiptResponse.self, from: data)
+        return try decode(AutomationReceiptResponse.self, from: data, context: "/api/automation/execute")
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data, context: String) throws -> T {
+        do {
+            return try decoder.decode(type, from: data)
+        } catch let error as DecodingError {
+            throw APIClientError.decoding("Decode failed for \(context): \(Self.describeDecodingError(error))")
+        } catch {
+            throw error
+        }
+    }
+
+    private static func describeDecodingError(_ error: DecodingError) -> String {
+        switch error {
+        case let .keyNotFound(key, context):
+            return "missing '\(key.stringValue)' at \(codingPath(context.codingPath))"
+        case let .typeMismatch(type, context):
+            return "type mismatch for \(type) at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        case let .valueNotFound(type, context):
+            return "missing value for \(type) at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        case let .dataCorrupted(context):
+            return "data corrupted at \(codingPath(context.codingPath)): \(context.debugDescription)"
+        @unknown default:
+            return error.localizedDescription
+        }
+    }
+
+    private static func codingPath(_ path: [CodingKey]) -> String {
+        path.isEmpty ? "<root>" : path.map(\.stringValue).joined(separator: ".")
     }
 
     private func validate(response: URLResponse, data: Data) throws {
