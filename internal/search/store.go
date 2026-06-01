@@ -691,7 +691,6 @@ func fallbackTerms(query string) []string {
 		"包含": true, "包括": true, "可能": true, "只是": true, "或者": true,
 		"以及": true, "帮我": true, "里面的": true, "里面": true, "的": true, "了": true, "一下": true, "在": true, "里": true,
 		"模块": true, "功能": true, "代码": true, "源码": true,
-		"search": true, "find": true, "lookup": true, "module": true,
 	}
 	seen := map[string]bool{}
 	terms := []string{}

@@ -316,6 +316,14 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string) 
 		}, true
 	}
 	hits := pruneAgentSearchHits(message, result.Hits)
+	if len(hits) == 0 {
+		return AgentChatResponse{
+			Message:         "没有找到足够具体的证据，无法可靠回答这个问题。可以开启深度检索后再试，或补充更具体的路径/文件名。",
+			Actions:         []AgentAction{},
+			Knowledge:       []AgentKnowledgeItem{},
+			SearchPerformed: true,
+		}, true
+	}
 	citations := make([]SearchCitation, 0, len(hits))
 	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
 	for _, hit := range hits {
@@ -405,20 +413,20 @@ func nonDestructiveActions(actions []AgentAction) []AgentAction {
 
 func pruneAgentSearchHits(query string, hits []search.Hit) []search.Hit {
 	if len(hits) <= 1 {
-		return hits
+		return pruneOverbroadProjectStructureHits(query, hits)
 	}
 	hits = pruneOperationalSearchNoise(query, hits)
 	if len(hits) <= 1 {
-		return hits
+		return pruneOverbroadProjectStructureHits(query, hits)
 	}
 	first := hits[0]
 	if first.SourceType != string(search.SourceApp) || !strings.HasPrefix(first.URI, "lazytool://knowledge/") {
-		return hits
+		return pruneOverbroadProjectStructureHits(query, hits)
 	}
 	if strongKnowledgeHit(query, first, hits[1]) {
-		return hits[:1]
+		return pruneOverbroadProjectStructureHits(query, hits[:1])
 	}
-	return hits
+	return pruneOverbroadProjectStructureHits(query, hits)
 }
 
 func pruneOperationalSearchNoise(query string, hits []search.Hit) []search.Hit {
@@ -452,6 +460,30 @@ func isTaskSearchHit(hit search.Hit) bool {
 	titleKey := compactSemanticText(hit.Title)
 	return strings.HasPrefix(hit.URI, "lazytool://tasks/") ||
 		strings.HasPrefix(hit.URI, "lazytool://knowledge/") && (titleKey == "最近任务" || titleKey == "任务历史")
+}
+
+func pruneOverbroadProjectStructureHits(query string, hits []search.Hit) []search.Hit {
+	if len(hits) == 0 {
+		return hits
+	}
+	specific := make([]search.Hit, 0, len(hits))
+	for _, hit := range hits {
+		if isOverbroadProjectStructureHit(query, hit) {
+			continue
+		}
+		specific = append(specific, hit)
+	}
+	return specific
+}
+
+func isOverbroadProjectStructureHit(query string, hit search.Hit) bool {
+	if !strings.HasPrefix(hit.URI, "lazytool://project-structure/") {
+		return false
+	}
+	if strings.TrimSpace(hit.RelativePath) != "" {
+		return false
+	}
+	return !containsAny(strings.ToLower(query), "项目结构", "目录结构", "所有目录", "结构", "project structure")
 }
 
 func isDeviceSearchIntent(query string) bool {

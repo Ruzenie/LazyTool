@@ -702,6 +702,7 @@ func (s *Server) projectStructureDocuments(now time.Time) []appSearchDocument {
 		return nil
 	}
 	groups := map[string][]string{}
+	directories := map[string][]string{}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -725,6 +726,15 @@ func (s *Server) projectStructureDocuments(now time.Time) []appSearchDocument {
 			return nil
 		}
 		groups[top] = append(groups[top], relative)
+		dir := filepath.ToSlash(filepath.Dir(relative))
+		for dir != "." && dir != "" {
+			directories[dir] = append(directories[dir], relative)
+			parent := filepath.ToSlash(filepath.Dir(dir))
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
 		return nil
 	})
 	if err != nil || len(groups) == 0 {
@@ -749,6 +759,26 @@ func (s *Server) projectStructureDocuments(now time.Time) []appSearchDocument {
 			Content:    strings.Join(append([]string{title}, paths...), "\n"),
 			ModifiedAt: now,
 			Metadata:   `{"type":"project_structure"}`,
+		})
+	}
+	dirKeys := make([]string, 0, len(directories))
+	for key := range directories {
+		dirKeys = append(dirKeys, key)
+	}
+	sortProjectDirectories(dirKeys)
+	for _, key := range dirKeys {
+		paths := uniqueStrings(directories[key])
+		sortStrings(paths)
+		if len(paths) > 120 {
+			paths = paths[:120]
+		}
+		title := "项目目录 " + key
+		documents = append(documents, appSearchDocument{
+			URI:        "lazytool://project-structure/" + key,
+			Title:      title,
+			Content:    strings.Join(append([]string{title, key}, paths...), "\n"),
+			ModifiedAt: now,
+			Metadata:   projectDirectoryMetadata(key, len(paths)),
 		})
 	}
 	return documents
@@ -790,8 +820,29 @@ func findProjectRoot(start string) string {
 	if info, err := os.Stat(abs); err == nil && !info.IsDir() {
 		abs = filepath.Dir(abs)
 	}
+	if root := nearestAncestorWithMarker(abs, ".git"); root != "" {
+		return root
+	}
+	if root := nearestAncestorWithMarker(abs, "go.mod"); root != "" {
+		return root
+	}
+	if root := nearestAncestorWithMarker(abs, "Package.swift"); root != "" {
+		return root
+	}
+	return ""
+}
+
+func nearestAncestorWithMarker(start string, marker string) string {
+	start = strings.TrimSpace(start)
+	if start == "" || strings.TrimSpace(marker) == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(start)
+	if err != nil {
+		return ""
+	}
 	for {
-		if hasProjectRootMarker(abs) {
+		if _, err := os.Stat(filepath.Join(abs, marker)); err == nil {
 			return abs
 		}
 		parent := filepath.Dir(abs)
@@ -802,19 +853,44 @@ func findProjectRoot(start string) string {
 	}
 }
 
-func hasProjectRootMarker(dir string) bool {
-	for _, name := range []string{"go.mod", "Package.swift", ".git"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
 func sortStrings(values []string) {
 	sort.SliceStable(values, func(i, j int) bool {
 		return values[i] < values[j]
 	})
+}
+
+func sortProjectDirectories(values []string) {
+	sort.SliceStable(values, func(i, j int) bool {
+		leftDepth := strings.Count(values[i], "/")
+		rightDepth := strings.Count(values[j], "/")
+		if leftDepth != rightDepth {
+			return leftDepth < rightDepth
+		}
+		return values[i] < values[j]
+	})
+}
+
+func projectDirectoryMetadata(relativePath string, size int) string {
+	metadata := struct {
+		Type         string `json:"type"`
+		Kind         string `json:"kind"`
+		RelativePath string `json:"relative_path"`
+		ParentPath   string `json:"parent_path,omitempty"`
+		FileName     string `json:"file_name"`
+		Size         int    `json:"size"`
+	}{
+		Type:         "project_structure",
+		Kind:         "folder",
+		RelativePath: relativePath,
+		ParentPath:   filepath.ToSlash(filepath.Dir(relativePath)),
+		FileName:     filepath.Base(relativePath),
+		Size:         size,
+	}
+	if metadata.ParentPath == "." {
+		metadata.ParentPath = ""
+	}
+	raw, _ := json.Marshal(metadata)
+	return string(raw)
 }
 
 func appDiscussionDocuments(session discussion.DiscussionSession, fallback time.Time) []appSearchDocument {

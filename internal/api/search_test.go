@@ -596,6 +596,56 @@ func TestSearchAnswerRejectsUnsupportedClaimWithoutHits(t *testing.T) {
 	}
 }
 
+func TestFindProjectRootPrefersRepositoryRootOverNestedSwiftPackage(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "macos")
+	if err := os.MkdirAll(filepath.Join(nested, "build", "LazyTool.app", "Contents", "MacOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "Package.swift"), []byte("// swift package\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := findProjectRoot(filepath.Join(nested, "build", "LazyTool.app", "Contents", "MacOS"))
+
+	if got != root {
+		t.Fatalf("project root = %q, want repository root %q", got, root)
+	}
+}
+
+func TestProjectStructureDocumentsIncludeSpecificDirectories(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	searchDir := filepath.Join(root, "internal", "search")
+	if err := os.MkdirAll(searchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(searchDir, "store.go"), []byte("package search\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{cfgPath: filepath.Join(root, "configs", "server.yaml")}
+
+	docs := server.projectStructureDocuments(time.Now())
+
+	var found bool
+	for _, doc := range docs {
+		if doc.URI == "lazytool://project-structure/internal/search" && strings.Contains(doc.Title, "internal/search") && strings.Contains(doc.Metadata, `"relative_path":"internal/search"`) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected specific internal/search project directory document, got %#v", docs)
+	}
+}
+
 func TestSearchFeedbackAPIPersistsFeedback(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
@@ -1002,6 +1052,9 @@ func TestAgentSearchResponseUsesDeepSearchExpansionForProjectConcepts(t *testing
 	}
 	if response.Knowledge[0].Title == "搜索模块" {
 		t.Fatalf("expected project-structure evidence instead of hard-coded module catalog: %#v", response.Knowledge)
+	}
+	if response.Knowledge[0].RelativePath == "" || response.Knowledge[0].RelativePath == "LazyTool" {
+		t.Fatalf("expected specific project directory evidence, got %#v", response.Knowledge)
 	}
 }
 

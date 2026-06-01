@@ -113,8 +113,11 @@ func TestFallbackTermsRemoveLongStopWordsBeforeShortWords(t *testing.T) {
 			t.Fatalf("stopword fragment leaked into terms: %#v", terms)
 		}
 	}
-	if containsString(terms, "search") || containsString(terms, "internal/search") {
+	if containsString(terms, "internal/search") {
 		t.Fatalf("fallback terms should not inject hard-coded semantic aliases: %#v", terms)
+	}
+	if !containsString(terms, "lazytool") {
+		t.Fatalf("fallback terms should keep user-provided product tokens: %#v", terms)
 	}
 }
 
