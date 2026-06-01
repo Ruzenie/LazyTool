@@ -11,19 +11,61 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
     public var content: String
     public let createdAt: Date
     public let actions: [AppAgentAction]
+    public var citationSources: [AppAgentCitationSource]
+    public var searchChoices: [SearchChoice]
+    public var searchMedia: [SearchMediaResult]
+    public var searchPerformed: Bool
+    public var searchQuery: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case role
+        case content
+        case createdAt
+        case actions
+        case citationSources
+        case searchChoices
+        case searchMedia
+        case searchPerformed
+        case searchQuery
+    }
 
     public init(
         id: UUID = UUID(),
         role: AppAgentMessageRole,
         content: String,
         createdAt: Date = Date(),
-        actions: [AppAgentAction] = []
+        actions: [AppAgentAction] = [],
+        citationSources: [AppAgentCitationSource] = [],
+        searchChoices: [SearchChoice] = [],
+        searchMedia: [SearchMediaResult] = [],
+        searchPerformed: Bool = false,
+        searchQuery: String? = nil
     ) {
         self.id = id
         self.role = role
         self.content = content
         self.createdAt = createdAt
         self.actions = actions
+        self.citationSources = citationSources
+        self.searchChoices = searchChoices
+        self.searchMedia = searchMedia
+        self.searchPerformed = searchPerformed
+        self.searchQuery = searchQuery
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        role = try container.decode(AppAgentMessageRole.self, forKey: .role)
+        content = try container.decode(String.self, forKey: .content)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        actions = try container.decodeIfPresent([AppAgentAction].self, forKey: .actions) ?? []
+        citationSources = try container.decodeIfPresent([AppAgentCitationSource].self, forKey: .citationSources) ?? []
+        searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
+        searchMedia = try container.decodeIfPresent([SearchMediaResult].self, forKey: .searchMedia) ?? []
+        searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
+        searchQuery = try container.decodeIfPresent(String.self, forKey: .searchQuery)
     }
 }
 
@@ -224,9 +266,7 @@ public final class AppAgentViewModel {
         guard sessions.contains(where: { $0.id == id }) else { return }
         selectedSessionID = id
         errorMessage = nil
-        if searchResultSessionID != id {
-            resetSearchResultState()
-        }
+        restoreSearchResultState(for: id)
     }
 
     public func deleteSession(_ id: String) {
@@ -393,28 +433,26 @@ public final class AppAgentViewModel {
             )
             lastProvider = response.provider
             lastKnowledge = response.knowledge
-            if selectedSessionID == sessionID {
-                let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
-                let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
-                var responseSearchMedia: [SearchMediaResult] = []
-                if response.searchPerformed, !response.needsSelection {
-                    responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
-                }
+            let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
+            let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
+            var responseSearchMedia: [SearchMediaResult] = []
+            if response.searchPerformed, !response.needsSelection {
+                responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
+            }
 
-                if selectedSessionID == sessionID {
-                    lastSearchPerformed = response.searchPerformed
-                    lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
-                    searchChoices = response.searchChoices
-                    citationSources = responseCitationSources
-                    searchResultSessionID = response.searchPerformed ? sessionID : nil
-                    searchMedia = responseSearchMedia
-                    if response.searchPerformed {
-                        activeSearchProgress = .started(
-                            query: effectiveSearchQuery,
-                            sources: responseCitationSources.isEmpty ? [] : responseCitationSources
-                        )
-                    }
+            if selectedSessionID == sessionID {
+                lastSearchPerformed = response.searchPerformed
+                lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
+                searchChoices = response.searchChoices
+                citationSources = responseCitationSources
+                searchResultSessionID = response.searchPerformed ? sessionID : nil
+                searchMedia = responseSearchMedia
+                if response.searchPerformed {
+                    activeSearchProgress = .started(
+                        query: effectiveSearchQuery,
+                        sources: responseCitationSources.isEmpty ? [] : responseCitationSources
+                    )
                 }
             }
             if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
@@ -429,7 +467,12 @@ public final class AppAgentViewModel {
             let assistantMessage = AppAgentMessage(
                 role: .assistant,
                 content: "",
-                actions: response.actions
+                actions: response.actions,
+                citationSources: responseCitationSources,
+                searchChoices: response.searchChoices,
+                searchMedia: responseSearchMedia,
+                searchPerformed: response.searchPerformed,
+                searchQuery: response.searchPerformed ? effectiveSearchQuery : nil
             )
             if appendMessage(assistantMessage, toSessionID: sessionID) {
                 Task {
@@ -509,7 +552,15 @@ public final class AppAgentViewModel {
                 persistSessions()
             }
             let text = selectedChoiceAnswer(query: query, choice: choice, hits: result.hits)
-            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
+            let assistantMessage = AppAgentMessage(
+                role: .assistant,
+                content: "",
+                citationSources: AppAgentCitationSource.sources(from: result.hits),
+                searchChoices: [],
+                searchMedia: result.media,
+                searchPerformed: true,
+                searchQuery: query
+            )
             if appendMessage(assistantMessage, toSessionID: sessionID) {
                 Task {
                     await revealAssistantMessage(sessionID: sessionID, messageID: assistantMessage.id, text: text)
@@ -537,6 +588,20 @@ public final class AppAgentViewModel {
         searchChoices = []
         lastSearchQuery = ""
         searchResultSessionID = nil
+    }
+
+    private func restoreSearchResultState(for sessionID: String) {
+        guard let session = sessions.first(where: { $0.id == sessionID }),
+              let message = session.messages.last(where: { $0.role == .assistant && $0.searchPerformed }) else {
+            resetSearchResultState()
+            return
+        }
+        lastSearchPerformed = message.searchPerformed
+        citationSources = message.citationSources
+        searchChoices = message.searchChoices
+        searchMedia = message.searchMedia
+        lastSearchQuery = message.searchQuery ?? ""
+        searchResultSessionID = message.searchPerformed ? sessionID : nil
     }
 
     private func selectedSessionIndex() -> Int? {

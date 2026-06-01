@@ -932,12 +932,12 @@ public struct AppAgentPipelineStep: Decodable, Equatable, Identifiable {
     }
 }
 
-public enum SearchMediaKind: String, Decodable, Equatable {
+public enum SearchMediaKind: String, Codable, Equatable {
     case image
     case video
 }
 
-public struct SearchMediaResult: Decodable, Equatable, Identifiable {
+public struct SearchMediaResult: Codable, Equatable, Identifiable {
     public let id: String
     public let kind: SearchMediaKind
     public let title: String

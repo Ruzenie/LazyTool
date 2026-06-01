@@ -416,6 +416,67 @@ struct AppAgentViewModelTests {
         #expect(sessions.first?.memory == AppAgentMemory())
     }
 
+    @Test("app agent message persists search result state")
+    func appAgentMessagePersistsSearchResultState() throws {
+        let message = AppAgentMessage(
+            role: .assistant,
+            content: "答案 [1]",
+            citationSources: [
+                AppAgentCitationSource(
+                    id: "c1",
+                    title: "搜索模块",
+                    detail: "LazyTool 内部数据",
+                    snippet: "搜索模块负责混合检索"
+                )
+            ],
+            searchChoices: [
+                SearchChoice(
+                    id: "choice-1",
+                    kind: "file",
+                    sourceID: "folder-docs",
+                    sourceTitle: "课程资料",
+                    documentID: "doc-1",
+                    pathPrefix: nil,
+                    title: "实验一.md",
+                    relativePath: "课程A/实验一.md",
+                    parentPath: "课程A",
+                    snippet: "实验一 报告",
+                    updatedAt: Date(timeIntervalSince1970: 0),
+                    score: 0.1
+                )
+            ],
+            searchMedia: [
+                SearchMediaResult(
+                    id: "media-1",
+                    kind: .image,
+                    title: "示例图",
+                    sourceURL: "https://example.com/page",
+                    mediaURL: "https://example.com/image.png",
+                    base64Data: nil,
+                    mimeType: "image/png",
+                    thumbnailURL: nil,
+                    width: 640,
+                    height: 480,
+                    duration: nil,
+                    citationID: "c1"
+                )
+            ],
+            searchPerformed: true,
+            searchQuery: "搜索模块"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(message)
+
+        let decoded = try JSONDecoder.lazyTool.decode(AppAgentMessage.self, from: data)
+
+        #expect(decoded.searchPerformed)
+        #expect(decoded.searchQuery == "搜索模块")
+        #expect(decoded.citationSources.first?.title == "搜索模块")
+        #expect(decoded.searchChoices.first?.relativePath == "课程A/实验一.md")
+        #expect(decoded.searchMedia.first?.mediaURL == "https://example.com/image.png")
+    }
+
     @Test("session persistence uses injected storage directory")
     func sessionPersistenceUsesInjectedStorageDirectory() throws {
         let directory = FileManager.default.temporaryDirectory

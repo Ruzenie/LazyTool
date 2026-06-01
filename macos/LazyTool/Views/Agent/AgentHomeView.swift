@@ -111,8 +111,8 @@ public struct AgentHomeView: View {
                     ForEach(appState.agentVM.messages) { message in
                         AgentMessageBubble(
                             message: message,
-                            citationSources: message.id == latestAssistantMessageID ? appState.agentVM.citationSources : [],
-                            searchChoices: message.id == latestAssistantMessageID ? appState.agentVM.searchChoices : [],
+                            citationSources: message.citationSources,
+                            searchChoices: message.searchChoices,
                             showsActionsByDefault: message.id == latestAssistantMessageID && message.role == .assistant,
                             decision: { action in
                                 appState.agentVM.actionDecision(messageID: message.id, action: action)
@@ -189,12 +189,12 @@ public struct AgentHomeView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
-                    Text("\(appState.agentVM.citationSources.count)")
+                    Text("\(activeCitationSources.count)")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.textTertiary)
                 }
 
-                if appState.agentVM.citationSources.isEmpty {
+                if activeCitationSources.isEmpty {
                     AgentEmptyResultView(icon: "doc.text.magnifyingglass", title: "暂无来源")
                         .frame(maxWidth: .infinity, minHeight: 260)
                 } else {
@@ -202,7 +202,7 @@ public struct AgentHomeView: View {
                         columns: [GridItem(.adaptive(minimum: 220), spacing: 12)],
                         spacing: 12
                     ) {
-                        ForEach(Array(appState.agentVM.citationSources.enumerated()), id: \.element.id) { index, source in
+                        ForEach(Array(activeCitationSources.enumerated()), id: \.element.id) { index, source in
                             AgentSourceCard(index: index + 1, source: source)
                         }
                     }
@@ -218,7 +218,7 @@ public struct AgentHomeView: View {
     }
 
     private func mediaContent(kind: SearchMediaKind) -> some View {
-        let media = appState.agentVM.searchMedia.filter { $0.kind == kind && AppAgentMediaRenderer.isRenderable($0) }
+        let media = activeSearchMedia.filter { $0.kind == kind && AppAgentMediaRenderer.isRenderable($0) }
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
@@ -349,8 +349,8 @@ public struct AgentHomeView: View {
 
     private var shouldShowSearchResults: Bool {
         AppAgentSearchResult.shouldShowNavigation(
-            searchPerformed: appState.agentVM.lastSearchPerformed,
-            sources: appState.agentVM.citationSources
+            searchPerformed: activeSearchMessage?.searchPerformed ?? appState.agentVM.lastSearchPerformed,
+            sources: activeCitationSources
         )
     }
 
@@ -374,6 +374,24 @@ public struct AgentHomeView: View {
 
     private var latestAssistantMessageID: UUID? {
         appState.agentVM.messages.last(where: { $0.role == .assistant })?.id
+    }
+
+    private var activeSearchMessage: AppAgentMessage? {
+        appState.agentVM.messages.last { $0.role == .assistant && $0.searchPerformed }
+    }
+
+    private var activeCitationSources: [AppAgentCitationSource] {
+        if let message = activeSearchMessage {
+            return message.citationSources
+        }
+        return appState.agentVM.citationSources
+    }
+
+    private var activeSearchMedia: [SearchMediaResult] {
+        if let message = activeSearchMessage {
+            return message.searchMedia
+        }
+        return appState.agentVM.searchMedia
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
