@@ -54,6 +54,8 @@ type AgentChatResponse struct {
 	SearchPerformed bool                  `json:"search_performed"`
 	NeedsSelection  bool                  `json:"needs_selection"`
 	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
+	Pipeline        string                `json:"pipeline,omitempty"`
+	Plan            []AgentPipelineStep   `json:"plan,omitempty"`
 }
 
 func (s *Server) GetAgentConfig(w http.ResponseWriter, r *http.Request) {
@@ -114,20 +116,43 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	knowledge := s.agentKnowledge()
-	searchQuery, searchPerformed := s.routeAgentSearchIntent(r.Context(), req.Message)
-	if searchPerformed {
-		if response, ok := s.agentSearchResponse(searchQuery); ok {
+	knowledge := s.safeAgentKnowledge()
+	route := RouteAgentRequest(req.Message)
+	switch route.Intent {
+	case AgentIntentAction:
+		if response, ok := s.localProcessControlResponse(req.Message); ok {
+			response.Knowledge = knowledge
+			response.SearchPerformed = false
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
-	}
-	if response, ok := s.localProcessControlResponse(req.Message); ok {
+		response := heuristicAgentResponse(req.Message)
+		response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
 		response.Knowledge = knowledge
 		response.SearchPerformed = false
 		writeJSON(w, http.StatusOK, response)
 		return
+	case AgentIntentSearch:
+		if response, ok := s.agentSearchResponseForRoute(route); ok {
+			response.Pipeline = string(AgentIntentSearch)
+			writeJSON(w, http.StatusOK, response)
+			return
+		}
+	case AgentIntentWorkflow:
+		response := heuristicAgentResponse(req.Message)
+		response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
+		response.Knowledge = knowledge
+		response.SearchPerformed = false
+		response.Pipeline = string(AgentIntentWorkflow)
+		writeJSON(w, http.StatusOK, response)
+		return
+	case AgentIntentMixed:
+		if response, ok := s.agentMixedResponse(req, route, knowledge); ok {
+			writeJSON(w, http.StatusOK, response)
+			return
+		}
 	}
+
 	response, ok := s.llmAgentResponse(r.Context(), req, knowledge)
 	if !ok {
 		response = heuristicAgentResponse(req.Message)
@@ -135,6 +160,7 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
 	response.Knowledge = knowledge
 	response.SearchPerformed = false
+	response.Pipeline = string(AgentIntentQA)
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -150,15 +176,28 @@ func shouldPerformAgentSearch(message string) bool {
 }
 
 func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
+	return s.agentSearchResponseWithSource(message, "")
+}
+
+func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatResponse, bool) {
+	sourceID := ""
+	if len(route.Modules) > 0 {
+		sourceID = search.NewSourceID(search.SourceApp, "LazyTool 内部数据", "")
+	}
+	return s.agentSearchResponseWithSource(route.SearchQuery(), sourceID)
+}
+
+func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (AgentChatResponse, bool) {
 	if s.searchStore == nil {
 		return AgentChatResponse{}, false
 	}
 	if source, err := s.ensureDefaultAppSearchSource(s.searchStore); err == nil {
 		_, _ = s.indexAppSearchSource(context.Background(), s.searchStore, source)
 	}
-	result, err := s.searchStore.Query(context.Background(), search.QueryRequest{Query: message, Limit: 8})
+	req := search.QueryRequest{Query: message, Limit: 8, SourceID: sourceID}
+	result, err := s.searchStore.Query(context.Background(), req)
 	if err != nil || len(result.Hits) == 0 {
-		if !s.hasEnabledFolderSearchSource() {
+		if sourceID == "" && !s.hasEnabledFolderSearchSource() {
 			return AgentChatResponse{
 				Message:         "我只搜索了 LazyTool 内部数据；本机目录检索还没有添加可用目录。请先在设置里的搜索源/知识库添加要搜索的本机目录，例如 /Users/ruzenie/code 或具体项目文件夹，然后重建索引。",
 				Actions:         []AgentAction{},
@@ -219,6 +258,54 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 	}, true
+}
+
+func (s *Server) agentMixedResponse(req AgentChatRequest, route AgentRoute, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
+	response := AgentChatResponse{
+		Message:   "我会按步骤处理：先查证据，再准备需要确认的动作。",
+		Actions:   []AgentAction{},
+		Knowledge: []AgentKnowledgeItem{},
+		Pipeline:  string(AgentIntentMixed),
+		Plan:      route.Steps,
+	}
+	for _, step := range route.Steps {
+		switch step.Intent {
+		case AgentIntentSearch:
+			if searchResponse, ok := s.agentSearchResponseForRoute(route); ok {
+				response.Knowledge = searchResponse.Knowledge
+				response.SearchPerformed = searchResponse.SearchPerformed
+				response.NeedsSelection = searchResponse.NeedsSelection
+				response.SearchChoices = searchResponse.SearchChoices
+				if strings.TrimSpace(searchResponse.Message) != "" {
+					response.Message = searchResponse.Message + "\n\n下一步我可以继续处理需要确认的动作。"
+				}
+			}
+		case AgentIntentAction:
+			actionResponse := heuristicAgentResponse(req.Message)
+			response.Actions = append(response.Actions, nonDestructiveActions(actionResponse.Actions)...)
+		case AgentIntentWorkflow:
+			workflowResponse := heuristicAgentResponse(req.Message)
+			response.Actions = append(response.Actions, nonDestructiveActions(ensureAgentIntentActions(req.Message, workflowResponse.Actions))...)
+		}
+	}
+	if len(response.Knowledge) == 0 {
+		response.Knowledge = knowledge
+	}
+	response.Actions = normalizeAgentActions(response.Actions)
+	return response, true
+}
+
+func nonDestructiveActions(actions []AgentAction) []AgentAction {
+	out := []AgentAction{}
+	for _, action := range normalizeAgentActions(actions) {
+		switch action.Type {
+		case "confirm_kill_process", "automation_request", "run_executor":
+			continue
+		default:
+			out = append(out, action)
+		}
+	}
+	return out
 }
 
 func pruneAgentSearchHits(query string, hits []search.Hit) []search.Hit {

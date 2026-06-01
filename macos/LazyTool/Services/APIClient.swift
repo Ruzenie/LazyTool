@@ -767,6 +767,8 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let searchPerformed: Bool
     public let needsSelection: Bool
     public let searchChoices: [SearchChoice]
+    public let pipeline: String?
+    public let plan: [AppAgentPipelineStep]
 
     private enum CodingKeys: String, CodingKey {
         case message
@@ -776,6 +778,8 @@ public struct AppAgentResponse: Decodable, Equatable {
         case searchPerformed = "search_performed"
         case needsSelection = "needs_selection"
         case searchChoices = "search_choices"
+        case pipeline
+        case plan
     }
 
     public init(
@@ -785,7 +789,9 @@ public struct AppAgentResponse: Decodable, Equatable {
         provider: String?,
         searchPerformed: Bool,
         needsSelection: Bool = false,
-        searchChoices: [SearchChoice] = []
+        searchChoices: [SearchChoice] = [],
+        pipeline: String? = nil,
+        plan: [AppAgentPipelineStep] = []
     ) {
         self.message = message
         self.actions = actions
@@ -794,6 +800,8 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.searchPerformed = searchPerformed
         self.needsSelection = needsSelection
         self.searchChoices = searchChoices
+        self.pipeline = pipeline
+        self.plan = plan
     }
 
     public init(from decoder: Decoder) throws {
@@ -805,6 +813,19 @@ public struct AppAgentResponse: Decodable, Equatable {
         searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
         needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
+        pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
+        plan = try container.decodeIfPresent([AppAgentPipelineStep].self, forKey: .plan) ?? []
+    }
+}
+
+public struct AppAgentPipelineStep: Decodable, Equatable, Identifiable {
+    public var id: String { "\(intent)-\(query)" }
+    public let intent: String
+    public let query: String
+
+    public init(intent: String, query: String = "") {
+        self.intent = intent
+        self.query = query
     }
 }
 

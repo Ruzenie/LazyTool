@@ -673,11 +673,17 @@ func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument
 
 func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
 	if s == nil || s.store == nil || s.cfg == nil {
-		return []AgentKnowledgeItem{
+		items := []AgentKnowledgeItem{
 			{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
 			{Title: "应用控制动作", Content: "可跳转页面、打开设置分类、刷新设备/任务/Agent 会话、进入规则创建、进入新建讨论、按 PID 终止进程、启动托管会话。"},
-			{Title: "搜索模块", Content: "搜索模块 search module 负责 LazyTool 的本地检索、知识库、搜索源、引用、文件路径匹配、FTS 查询和深度检索开关。后端主要在 internal/search/store.go、internal/search/indexer.go、internal/search/types.go、internal/api/search.go、internal/api/agent_llm.go；路由在 /api/search/config、/api/search/sources、/api/search/index、/api/search/query、/api/search/answer。macOS 设置入口在设置 > 知识库/搜索源，前端代码主要在 macos/LazyTool/Views/Settings/SettingsView.swift 和 macos/LazyTool/Services/APIClient.swift。"},
 		}
+		for _, module := range AppModules() {
+			items = append(items, AgentKnowledgeItem{
+				Title:   module.Title,
+				Content: module.SearchText(),
+			})
+		}
+		return items
 	}
 	return s.agentKnowledge()
 }

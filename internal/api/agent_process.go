@@ -23,10 +23,13 @@ type processControlCandidate struct {
 
 func (s *Server) localProcessControlResponse(message string) (AgentChatResponse, bool) {
 	lower := strings.ToLower(strings.TrimSpace(message))
-	if !containsAny(lower, "关闭", "关掉", "退出", "杀死", "终止", "结束进程", "强杀", "close", "quit", "kill") {
+	if !containsAny(lower, "关闭", "关掉", "退出", "杀死", "终止", "停止", "结束进程", "强杀", "close", "quit", "kill") {
 		return AgentChatResponse{}, false
 	}
 
+	if s == nil || s.store == nil {
+		return AgentChatResponse{}, false
+	}
 	devices, err := s.store.ListDevices()
 	if err != nil || len(devices) == 0 {
 		return AgentChatResponse{}, false
@@ -53,6 +56,25 @@ func (s *Server) localProcessControlResponse(message string) (AgentChatResponse,
 	query := processControlQuery(message)
 	if query == "" {
 		return AgentChatResponse{}, false
+	}
+	if isBroadOtherAppsProcessQuery(query) {
+		candidates := otherAppProcessControlCandidates(devices)
+		if len(candidates) == 0 {
+			return AgentChatResponse{
+				Message: "当前设备列表中没有找到可关闭的其他应用。你可以先刷新设备监控后再试。",
+				Actions: []AgentAction{
+					{Type: "navigate", Target: "devices", Payload: map[string]string{}},
+					{Type: "refresh", Target: "devices", Payload: map[string]string{}},
+				},
+			}, true
+		}
+		if len(candidates) > 1 {
+			return AgentChatResponse{
+				Message: fmt.Sprintf("我找到了多个其他应用，请先指定要关闭哪一个：%s。", summarizeProcessCandidates(candidates, 8)),
+				Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+			}, true
+		}
+		return confirmKillResponse(candidates[0], force), true
 	}
 	candidates := findProcessControlCandidates(devices, query)
 	if len(candidates) == 0 {
@@ -112,7 +134,7 @@ func confirmKillResponse(candidate processControlCandidate, force string) AgentC
 }
 
 func processControlQuery(message string) string {
-	replacements := []string{"关闭", "关掉", "退出", "杀死", "终止", "结束进程", "强制", "强杀", "close", "quit", "kill", "帮我", "请", "一下"}
+	replacements := []string{"关闭", "关掉", "退出", "杀死", "终止", "停止", "结束进程", "强制", "强杀", "close", "quit", "kill", "帮我", "请", "一下"}
 	query := strings.TrimSpace(message)
 	for _, item := range replacements {
 		query = strings.ReplaceAll(query, item, " ")
@@ -120,6 +142,11 @@ func processControlQuery(message string) string {
 	}
 	query = strings.Trim(query, " \t\r\n，。,.!?！？“”\"'")
 	return strings.Join(strings.Fields(query), " ")
+}
+
+func isBroadOtherAppsProcessQuery(query string) bool {
+	compact := compactSemanticText(query)
+	return containsAny(compact, "其他应用", "其它应用", "别的应用", "其他app", "其它app", "无关应用")
 }
 
 func findCandidateByPID(devices []core.Device, pid int) (processControlCandidate, bool) {
@@ -187,6 +214,36 @@ func allProcessControlCandidates(devices []core.Device) []processControlCandidat
 		}
 	}
 	return candidates
+}
+
+func otherAppProcessControlCandidates(devices []core.Device) []processControlCandidate {
+	candidates := []processControlCandidate{}
+	for _, candidate := range allProcessControlCandidates(devices) {
+		if candidate.Kind != "app" || shouldSkipOtherAppCandidate(candidate) {
+			continue
+		}
+		candidate.Score = 50
+		candidates = append(candidates, candidate)
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].DeviceID != candidates[j].DeviceID {
+			return candidates[i].DeviceID < candidates[j].DeviceID
+		}
+		return candidates[i].Name < candidates[j].Name
+	})
+	return candidates
+}
+
+func shouldSkipOtherAppCandidate(candidate processControlCandidate) bool {
+	name := strings.ToLower(strings.TrimSpace(candidate.Name))
+	bundleID := strings.ToLower(strings.TrimSpace(candidate.BundleID))
+	return name == "" ||
+		name == "lazytool" ||
+		strings.Contains(bundleID, "lazytool") ||
+		strings.Contains(name, "finder") ||
+		strings.Contains(name, "dock") ||
+		strings.Contains(name, "system settings") ||
+		strings.Contains(name, "系统设置")
 }
 
 func processCandidateScore(candidate processControlCandidate, query string) int {

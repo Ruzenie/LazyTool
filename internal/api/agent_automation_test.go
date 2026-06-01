@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -161,7 +162,7 @@ func TestAgentSearchResponseUsesSearchStoreHits(t *testing.T) {
 	}
 }
 
-func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T) {
+func TestAgentChatUsesDeterministicSearchRoutingWithoutKeywordMatch(t *testing.T) {
 	store, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +215,7 @@ func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T)
 		t.Fatal(err)
 	}
 	if !response.SearchPerformed {
-		t.Fatalf("expected LLM-routed search, got %#v", response)
+		t.Fatalf("expected deterministic routed search, got %#v", response)
 	}
 	if len(response.Actions) != 0 {
 		t.Fatalf("search response should not return app actions: %#v", response.Actions)
@@ -222,16 +223,14 @@ func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T)
 	if len(response.Knowledge) == 0 || !strings.Contains(response.Knowledge[0].Content, "实验一") {
 		t.Fatalf("expected search evidence for experiment, got %#v", response.Knowledge)
 	}
-	calls := llm.lastCalls()
-	if len(calls) == 0 || !strings.Contains(calls[0].system, "意图路由") {
-		t.Fatalf("expected first LLM call to be intent routing, got %#v", calls)
-	}
-	if !strings.Contains(calls[0].system, "不要先反问") {
-		t.Fatalf("intent routing prompt should prefer search before clarification, got %q", calls[0].system)
+	for _, call := range llm.lastCalls() {
+		if strings.Contains(call.system, "意图路由") {
+			t.Fatalf("deterministic search route should not call LLM intent routing, got %#v", call)
+		}
 	}
 }
 
-func TestAgentChatDoesNotUseLLMIntentRoutingWhenDeepSearchOff(t *testing.T) {
+func TestAgentChatUsesDeterministicSearchRoutingWhenDeepSearchOff(t *testing.T) {
 	store, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -272,13 +271,98 @@ func TestAgentChatDoesNotUseLLMIntentRoutingWhenDeepSearchOff(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.SearchPerformed {
-		t.Fatalf("deep search off should not use LLM-only intent routing, got %#v", response)
+	if !response.SearchPerformed {
+		t.Fatalf("deterministic search routing should work with deep search off, got %#v", response)
 	}
 	for _, call := range llm.lastCalls() {
 		if strings.Contains(call.system, "意图路由") {
 			t.Fatalf("deep search off should not call LLM intent routing, got %#v", call)
 		}
+	}
+}
+
+func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	if err := coreStore.SaveDevice(core.Device{
+		ID:       "local-mac",
+		Name:     "开发 Mac",
+		Platform: "macos",
+		Status:   "online",
+		Meta:     `{"Apps":[{"Name":"Safari","PID":123,"IsFront":false},{"Name":"LazyTool","PID":456,"IsFront":true}]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{store: coreStore}
+	body, _ := json.Marshal(AgentChatRequest{Message: "停止其他应用"})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.SearchPerformed {
+		t.Fatalf("action request must not search: %#v", response)
+	}
+	if len(response.Actions) == 0 {
+		t.Fatalf("expected confirmation/navigation action, got %#v", response)
+	}
+}
+
+func TestAgentChatMixedSearchThenActionReturnsPlanAndNoDirectKill(t *testing.T) {
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{
+		store:              coreStore,
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(AgentChatRequest{Message: "找一下工具模块然后打开设置"})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentMixed) || len(response.Plan) < 2 {
+		t.Fatalf("expected mixed plan, got %#v", response)
+	}
+	if hasAction(response.Actions, "confirm_kill_process", "") {
+		t.Fatalf("mixed request should not directly create destructive action: %#v", response.Actions)
 	}
 }
 

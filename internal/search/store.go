@@ -640,7 +640,7 @@ func fallbackTerms(query string) []string {
 	stopWords := map[string]bool{
 		"搜索": true, "查找": true, "查询": true, "查一下": true, "找一下": true,
 		"看下": true, "看看": true, "在哪": true, "在哪里": true, "哪里": true,
-		"位置": true, "哪个": true, "哪台": true, "有没有": true,
+		"位置": true, "定位": true, "哪个": true, "哪台": true, "有没有": true,
 		"文件": true, "文件夹": true, "目录": true, "路径": true, "名称": true,
 		"名字": true, "命名": true, "叫": true, "带": true, "含": true,
 		"包含": true, "包括": true, "可能": true, "只是": true, "或者": true,

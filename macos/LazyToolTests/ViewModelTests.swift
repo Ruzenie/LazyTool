@@ -228,6 +228,29 @@ struct AppAgentSearchUITests {
         #expect(response.needsSelection)
         #expect(response.searchChoices.first?.relativePath == "课程A/实验一.md")
     }
+
+    @Test("agent response decodes mixed pipeline plan")
+    func agentResponseDecodesMixedPipelinePlan() throws {
+        let data = """
+        {
+          "message": "ok",
+          "actions": [],
+          "knowledge": [],
+          "search_performed": true,
+          "needs_selection": false,
+          "pipeline": "mixed",
+          "plan": [
+            {"intent": "search", "query": "工具模块"},
+            {"intent": "action", "query": "打开设置"}
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder.lazyTool.decode(AppAgentResponse.self, from: data)
+
+        #expect(response.pipeline == "mixed")
+        #expect(response.plan.map(\.intent) == ["search", "action"])
+    }
 }
 
 @Suite("HostedAgentSession Tests")

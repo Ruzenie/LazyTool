@@ -618,6 +618,117 @@ func TestSearchAPIIndexesSearchModuleKnowledge(t *testing.T) {
 	}
 }
 
+func TestAgentChatToolModuleUsesSearchPipeline(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(AgentChatRequest{Message: "帮我看下 lazytool 的工具模块"})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.SearchPerformed || len(response.Knowledge) == 0 || response.Knowledge[0].Title != "工具模块" {
+		t.Fatalf("expected tools module search evidence, got %#v", response)
+	}
+}
+
+func TestAgentChatToolModuleSearchIgnoresLocalFolderNoise(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	folderSource := search.Source{
+		ID:      "folder-noise",
+		Type:    search.SourceFolder,
+		Title:   "实验目录",
+		Path:    "/tmp/experiments",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(folderSource); err != nil {
+		t.Fatal(err)
+	}
+	document := search.Document{
+		ID:          "noise-preview-boxes",
+		SourceID:    folderSource.ID,
+		URI:         "file:///tmp/experiments/preview_boxes.png",
+		Title:       "preview_boxes.png",
+		ContentHash: "noise",
+		ModifiedAt:  time.Now(),
+		Metadata:    `{"kind":"file","relative_path":"实验二/results/preview_boxes.png","parent_path":"实验二/results","file_name":"preview_boxes.png","extension":"png"}`,
+	}
+	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+		ID:         "noise-preview-boxes-chunk",
+		DocumentID: document.ID,
+		Heading:    "file",
+		Text:       "file\npreview_boxes.png\n实验二/results/preview_boxes.png\npreview",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(AgentChatRequest{Message: "帮我看下 lazytool 的工具模块"})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.NeedsSelection {
+		t.Fatalf("module lookup must not ask user to choose local files: %#v", response.SearchChoices)
+	}
+	if !response.SearchPerformed || len(response.Knowledge) == 0 || response.Knowledge[0].Title != "工具模块" {
+		t.Fatalf("expected tools module evidence, got %#v", response)
+	}
+}
+
 func TestAgentSearchResponsePrunesLowConfidenceEvidenceAfterStrongKnowledgeHit(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
