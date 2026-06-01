@@ -38,7 +38,7 @@ func AppModules() []AppModule {
 		{
 			ID:             "tools",
 			Title:          "工具模块",
-			Aliases:        []string{"工具模块", "工具系统", "工具执行", "工具审计", "工具注册", "tool module", "tool registry"},
+			Aliases:        []string{"工具模块", "工具系统", "工具执行", "工具审计", "工具注册", "tool module", "tool registry", "internal/tools", "internal/api/tools.go", "/api/tools"},
 			Description:    "负责内置工具注册、工具详情、动作预览、工具执行和工具审计。",
 			BackendFiles:   []string{"internal/tools/registry.go", "internal/tools/service.go", "internal/tools/defaults.go", "internal/api/tools.go"},
 			FrontendFiles:  []string{"macos/LazyTool/ViewModels/AppAgentViewModel.swift", "macos/LazyTool/Views/Agent/AgentHomeView.swift"},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
@@ -117,7 +118,12 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	knowledge := s.safeAgentKnowledge()
-	route := RouteAgentRequest(req.Message)
+	routeMessage, forceSearchRoute := resolveAgentFollowupMessage(req)
+	route := RouteAgentRequest(routeMessage)
+	if forceSearchRoute {
+		route.Intent = AgentIntentSearch
+		route.Steps = nil
+	}
 	switch route.Intent {
 	case AgentIntentAction:
 		if response, ok := s.localProcessControlResponse(req.Message); ok {
@@ -164,6 +170,75 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func resolveAgentFollowupMessage(req AgentChatRequest) (string, bool) {
+	message := strings.TrimSpace(req.Message)
+	if message == "" || !isShortAgentFollowup(message) || len(req.History) == 0 {
+		return message, false
+	}
+	if context := latestSearchContext(req.History); context != "" {
+		return strings.TrimSpace(context + " " + message), true
+	}
+	return message, false
+}
+
+func isShortAgentFollowup(message string) bool {
+	compact := compactSemanticText(message)
+	if compact == "" || len([]rune(compact)) > 12 {
+		return false
+	}
+	return containsAny(compact,
+		"在哪里", "在哪", "哪里", "位置", "路径", "哪个文件", "哪一个", "哪个", "展开", "继续", "详细点", "说清楚",
+	)
+}
+
+func latestSearchContext(history []AgentChatMessage) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		item := history[i]
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		if strings.EqualFold(item.Role, "user") && likelySearchContext(content) {
+			return content
+		}
+		if strings.EqualFold(item.Role, "assistant") {
+			if context := searchContextFromAssistant(content); context != "" {
+				return context
+			}
+		}
+	}
+	return ""
+}
+
+func likelySearchContext(content string) bool {
+	lower := strings.ToLower(content)
+	return shouldPerformAgentSearch(content) || len(ResolveAppModules(content)) > 0 || containsAny(lower, "internal/", "/api/", "lazytool")
+}
+
+func searchContextFromAssistant(content string) string {
+	content = strings.TrimSpace(content)
+	if content == "" {
+		return ""
+	}
+	parts := []string{}
+	for _, module := range ResolveAppModules(content) {
+		parts = append(parts, module.Title)
+		parts = append(parts, module.BackendFiles...)
+		parts = append(parts, module.APIRoutes...)
+		parts = append(parts, module.SearchTerms...)
+	}
+	for _, token := range strings.Fields(content) {
+		token = strings.Trim(token, "，。；;：:,.!?！？[]()（）“”\"'")
+		if strings.HasPrefix(token, "internal/") || strings.HasPrefix(token, "/api/") || strings.Contains(token, ".go") || strings.Contains(token, ".swift") {
+			parts = append(parts, token)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(uniqueStrings(parts), " ")
+}
+
 func shouldPerformAgentSearch(message string) bool {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	if lower == "" {
@@ -176,7 +251,7 @@ func shouldPerformAgentSearch(message string) bool {
 }
 
 func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
-	return s.agentSearchResponseWithSource(message, "")
+	return s.agentSearchResponseWithSource(message, "", nil)
 }
 
 func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatResponse, bool) {
@@ -184,10 +259,10 @@ func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatRespons
 	if len(route.Modules) > 0 {
 		sourceID = search.NewSourceID(search.SourceApp, "LazyTool 内部数据", "")
 	}
-	return s.agentSearchResponseWithSource(route.SearchQuery(), sourceID)
+	return s.agentSearchResponseWithSource(route.SearchQuery(), sourceID, route.Modules)
 }
 
-func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseWithSource(message string, sourceID string, modules []AppModule) (AgentChatResponse, bool) {
 	if s.searchStore == nil {
 		return AgentChatResponse{}, false
 	}
@@ -233,6 +308,7 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string) 
 			SearchChoices:   result.Choices,
 		}, true
 	}
+	prioritizeModuleHits(result.Hits, modules)
 	hits := pruneAgentSearchHits(message, result.Hits)
 	citations := make([]SearchCitation, 0, len(hits))
 	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
@@ -258,6 +334,29 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string) 
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 	}, true
+}
+
+func prioritizeModuleHits(hits []search.Hit, modules []AppModule) {
+	if len(hits) < 2 || len(modules) == 0 {
+		return
+	}
+	moduleTitles := map[string]int{}
+	for index, module := range modules {
+		if _, exists := moduleTitles[module.Title]; !exists {
+			moduleTitles[module.Title] = index
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		left, leftOK := moduleTitles[hits[i].Title]
+		right, rightOK := moduleTitles[hits[j].Title]
+		if leftOK != rightOK {
+			return leftOK
+		}
+		if leftOK && rightOK && left != right {
+			return left < right
+		}
+		return false
+	})
 }
 
 func (s *Server) agentMixedResponse(req AgentChatRequest, route AgentRoute, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {

@@ -658,6 +658,52 @@ func TestAgentChatToolModuleUsesSearchPipeline(t *testing.T) {
 	}
 }
 
+func TestAgentChatFollowupLocationUsesPreviousSearchContext(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(AgentChatRequest{
+		Message: "在哪里",
+		History: []AgentChatMessage{
+			{Role: "user", Content: "帮我找下 lazytool 的工具模块"},
+			{Role: "assistant", Content: "根据已检索到的证据：工具模块 internal/tools/registry.go internal/api/tools.go。"},
+		},
+	})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.SearchPerformed || len(response.Knowledge) == 0 || response.Knowledge[0].Title != "工具模块" {
+		t.Fatalf("expected follow-up to reuse tools module context, got %#v", response)
+	}
+}
+
 func TestAgentChatToolModuleSearchIgnoresLocalFolderNoise(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
