@@ -336,7 +336,7 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 	return QueryResponse{
 		Hits:           hits,
 		Choices:        choices,
-		NeedsSelection: shouldAskForSelection(req, choices),
+		NeedsSelection: shouldAskForSelection(req, hits, choices),
 		Media:          media,
 		LatencyMS:      time.Since(start).Milliseconds(),
 	}, nil
@@ -644,19 +644,26 @@ func fallbackTerms(query string) []string {
 		"文件": true, "文件夹": true, "目录": true, "路径": true, "名称": true,
 		"名字": true, "命名": true, "叫": true, "带": true, "含": true,
 		"包含": true, "包括": true, "可能": true, "只是": true, "或者": true,
-		"以及": true, "帮我": true,
-		"search": true, "find": true, "lookup": true,
+		"以及": true, "帮我": true, "的": true, "了": true, "一下": true, "在": true, "里": true,
+		"模块": true, "功能": true, "代码": true, "源码": true,
+		"search": true, "find": true, "lookup": true, "module": true,
 	}
 	seen := map[string]bool{}
 	terms := []string{}
-	cleaned := cleanFallbackQuery(query, stopWords)
-	for _, field := range strings.Fields(cleaned) {
-		term := strings.TrimSpace(field)
+	addTerm := func(term string) {
+		term = strings.TrimSpace(term)
 		if term == "" || stopWords[strings.ToLower(term)] || seen[term] {
-			continue
+			return
 		}
 		seen[term] = true
 		terms = append(terms, term)
+	}
+	for _, term := range semanticQueryAliases(query) {
+		addTerm(term)
+	}
+	cleaned := cleanFallbackQuery(query, stopWords)
+	for _, field := range strings.Fields(cleaned) {
+		addTerm(field)
 	}
 	if len(terms) == 0 {
 		trimmed := strings.TrimSpace(cleaned)
@@ -667,9 +674,87 @@ func fallbackTerms(query string) []string {
 	return terms
 }
 
+func semanticQueryAliases(query string) []string {
+	normalized := normalizeSemanticQuery(query)
+	if normalized == "" {
+		return nil
+	}
+	rules := []struct {
+		phrases []string
+		aliases []string
+	}{
+		{
+			phrases: []string{"搜索模块", "检索模块", "搜索引擎", "检索引擎", "搜索服务", "检索服务", "搜索代码", "检索代码", "searchmodule", "searchengine"},
+			aliases: []string{"search", "internal/search"},
+		},
+		{
+			phrases: []string{"讨论室模块", "讨论模块", "多agent讨论", "多智能体讨论", "discussionmodule"},
+			aliases: []string{"discussion", "internal/discussion"},
+		},
+		{
+			phrases: []string{"agent库", "agent市场", "智能体库", "智能体市场", "agentlibrary"},
+			aliases: []string{"agent", "agents", "agent_catalog"},
+		},
+		{
+			phrases: []string{"设备模块", "设备监控", "设备列表", "devicemodule"},
+			aliases: []string{"device", "devices"},
+		},
+		{
+			phrases: []string{"规则模块", "规则管理", "rulemodule"},
+			aliases: []string{"rules"},
+		},
+		{
+			phrases: []string{"任务模块", "任务历史", "taskmodule"},
+			aliases: []string{"task", "tasks"},
+		},
+		{
+			phrases: []string{"模型配置", "api配置", "供应商配置", "provider配置"},
+			aliases: []string{"provider", "providers", "api"},
+		},
+	}
+	seen := map[string]bool{}
+	aliases := []string{}
+	for _, rule := range rules {
+		matched := false
+		for _, phrase := range rule.phrases {
+			if strings.Contains(normalized, normalizeSemanticQuery(phrase)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, alias := range rule.aliases {
+			if alias == "" || seen[alias] {
+				continue
+			}
+			seen[alias] = true
+			aliases = append(aliases, alias)
+		}
+	}
+	return aliases
+}
+
+func normalizeSemanticQuery(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	replacer := strings.NewReplacer(" ", "", "\t", "", "\n", "", "　", "", "-", "", "_", "")
+	return replacer.Replace(value)
+}
+
 func cleanFallbackQuery(query string, stopWords map[string]bool) string {
 	cleaned := strings.TrimSpace(query)
+	words := make([]string, 0, len(stopWords))
 	for word := range stopWords {
+		words = append(words, word)
+	}
+	sort.SliceStable(words, func(i, j int) bool {
+		if len([]rune(words[i])) != len([]rune(words[j])) {
+			return len([]rune(words[i])) > len([]rune(words[j]))
+		}
+		return words[i] < words[j]
+	})
+	for _, word := range words {
 		cleaned = strings.ReplaceAll(cleaned, word, " ")
 	}
 	replacer := strings.NewReplacer("？", " ", "?", " ", "，", " ", ",", " ", "。", " ", ".", " ", "「", " ", "」", " ", "\"", " ")
@@ -775,8 +860,11 @@ func choiceTitle(hit Hit) string {
 	return hit.Title
 }
 
-func shouldAskForSelection(req QueryRequest, choices []SearchChoice) bool {
+func shouldAskForSelection(req QueryRequest, hits []Hit, choices []SearchChoice) bool {
 	if strings.TrimSpace(req.DocumentID) != "" || strings.TrimSpace(req.PathPrefix) != "" {
+		return false
+	}
+	if len(hits) > 0 && hits[0].SourceType != string(SourceFolder) {
 		return false
 	}
 	return len(choices) > 1
@@ -800,7 +888,10 @@ func (s *Store) RecordFeedback(feedback Feedback) (Feedback, error) {
 }
 
 func ftsQuery(query string) string {
-	fields := strings.Fields(strings.TrimSpace(query))
+	fields := fallbackTerms(query)
+	if len(fields) == 0 {
+		fields = strings.Fields(strings.TrimSpace(query))
+	}
 	if len(fields) == 0 {
 		return query
 	}

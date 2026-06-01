@@ -978,6 +978,46 @@ public struct SearchIndexResult: Decodable, Equatable {
     }
 }
 
+public struct SearchConfig: Codable, Equatable {
+    public let deepSearchEnabled: Bool
+    public let embeddingProvider: String
+    public let embeddingModel: String
+    public let rerankEnabled: Bool
+    public let queryExpansionEnabled: Bool
+
+    public init(
+        deepSearchEnabled: Bool,
+        embeddingProvider: String = "",
+        embeddingModel: String = "",
+        rerankEnabled: Bool = false,
+        queryExpansionEnabled: Bool = false
+    ) {
+        self.deepSearchEnabled = deepSearchEnabled
+        self.embeddingProvider = embeddingProvider
+        self.embeddingModel = embeddingModel
+        self.rerankEnabled = rerankEnabled
+        self.queryExpansionEnabled = queryExpansionEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deepSearchEnabled = "deep_search_enabled"
+        case embeddingProvider = "embedding_provider"
+        case embeddingModel = "embedding_model"
+        case rerankEnabled = "rerank_enabled"
+        case queryExpansionEnabled = "query_expansion_enabled"
+    }
+
+    public var body: [String: Any] {
+        [
+            "deep_search_enabled": deepSearchEnabled,
+            "embedding_provider": embeddingProvider,
+            "embedding_model": embeddingModel,
+            "rerank_enabled": rerankEnabled,
+            "query_expansion_enabled": queryExpansionEnabled
+        ]
+    }
+}
+
 public extension JSONDecoder {
     static var lazyTool: JSONDecoder {
         let decoder = JSONDecoder()
@@ -1483,6 +1523,14 @@ public final class APIClient {
 
     public func fetchSearchSources() async throws -> [SearchSource] {
         try await get("/api/search/sources")
+    }
+
+    public func fetchSearchConfig() async throws -> SearchConfig {
+        try await get("/api/search/config")
+    }
+
+    public func updateSearchConfig(_ config: SearchConfig) async throws -> SearchConfig {
+        try await put("/api/search/config", body: config.body)
     }
 
     public func createSearchSource(type: SearchSourceType, title: String, path: String, enabled: Bool = true) async throws -> SearchSource {

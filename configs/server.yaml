@@ -42,6 +42,13 @@ discussion:
   consensus_threshold: 0.8
   judge_model: "claude-haiku-4-5-20251001"
 
+search:
+  deep_search_enabled: false
+  embedding_provider: ""
+  embedding_model: ""
+  rerank_enabled: false
+  query_expansion_enabled: false
+
 notify:
   telegram:
     bot_token: "${TELEGRAM_BOT_TOKEN}"

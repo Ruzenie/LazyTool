@@ -14,14 +14,47 @@ type agentIntentRoute struct {
 	Query  string `json:"query"`
 }
 
+type searchQueryExpansion struct {
+	Queries []string `json:"queries"`
+}
+
 func (s *Server) routeAgentSearchIntent(ctx context.Context, message string) (string, bool) {
-	if query, ok := s.llmAgentSearchIntent(ctx, message); ok {
-		return query, true
+	if s.aiQueryExpansionEnabled() {
+		if query, ok := s.llmAgentSearchIntent(ctx, message); ok {
+			return query, true
+		}
 	}
 	if shouldPerformAgentSearch(message) {
 		return message, true
 	}
 	return "", false
+}
+
+func (s *Server) deepSearchEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
+}
+
+func (s *Server) aiQueryExpansionEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.QueryExpansionEnabled
+}
+
+func (s *Server) aiRerankEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.RerankEnabled
 }
 
 func (s *Server) llmAgentSearchIntent(ctx context.Context, message string) (string, bool) {
@@ -58,6 +91,40 @@ func (s *Server) llmAgentSearchIntent(ctx context.Context, message string) (stri
 		query = message
 	}
 	return query, true
+}
+
+func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	s.cfgMu.RUnlock()
+	if llmClient == nil || providerName == "" {
+		return nil
+	}
+
+	system := `你是 LazyTool 本地搜索引擎的查询理解器。只返回 JSON，不要 Markdown，不要解释。
+格式：{"queries":["检索词1","检索词2","检索词3"]}
+任务：把用户的自然语言问题改写成适合本地代码、文件路径、模块名、配置名和文档内容检索的短查询。
+要求：
+- 保留用户原始实体。
+- 为中文产品词补充常见英文工程命名。
+- 为“模块/功能/页面/设置/服务”等说法补充可能的目录、文件、类型或 API 名。
+- 不要回答问题，只生成最多 5 条检索式。
+- 每条检索式 2 到 8 个词，避免长句。`
+	prompt := "用户查询：" + query
+	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 220)
+	if err != nil {
+		return nil
+	}
+	var expansion searchQueryExpansion
+	if err := json.Unmarshal([]byte(extractJSONObject(text)), &expansion); err != nil {
+		return nil
+	}
+	return expansion.Queries
 }
 
 func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {

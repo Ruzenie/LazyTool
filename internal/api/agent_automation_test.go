@@ -192,6 +192,10 @@ func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T)
 				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
 			},
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{
+				DeepSearchEnabled:     true,
+				QueryExpansionEnabled: true,
+			},
 		},
 	}
 	body, err := json.Marshal(AgentChatRequest{Message: "帮我定位实验一"})
@@ -224,6 +228,57 @@ func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T)
 	}
 	if !strings.Contains(calls[0].system, "不要先反问") {
 		t.Fatalf("intent routing prompt should prefer search before clarification, got %q", calls[0].system)
+	}
+}
+
+func TestAgentChatDoesNotUseLLMIntentRoutingWhenDeepSearchOff(t *testing.T) {
+	store, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	llm := &discussionMockLLM{
+		responses: []string{`{"intent":"search","query":"实验一"}`},
+	}
+	server := &Server{
+		store:       coreStore,
+		searchStore: store,
+		llmClient:   llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent:  config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{DeepSearchEnabled: false, QueryExpansionEnabled: true},
+		},
+	}
+	body, err := json.Marshal(AgentChatRequest{Message: "帮我定位实验一"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.SearchPerformed {
+		t.Fatalf("deep search off should not use LLM-only intent routing, got %#v", response)
+	}
+	for _, call := range llm.lastCalls() {
+		if strings.Contains(call.system, "意图路由") {
+			t.Fatalf("deep search off should not call LLM intent routing, got %#v", call)
+		}
 	}
 }
 

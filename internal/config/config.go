@@ -15,6 +15,7 @@ type Config struct {
 	Providers  map[string]Provider     `yaml:"providers"`
 	Agent      AgentConfig             `yaml:"agent"`
 	Discussion DiscussionConfig        `yaml:"discussion"`
+	Search     SearchConfig            `yaml:"search"`
 	Notify     map[string]NotifyConfig `yaml:"notify"`
 }
 
@@ -41,6 +42,14 @@ type DiscussionConfig struct {
 	MaxTokensPerTurn int     `yaml:"max_tokens_per_turn"`
 	ConsensusThresh  float64 `yaml:"consensus_threshold"`
 	JudgeModel       string  `yaml:"judge_model"`
+}
+
+type SearchConfig struct {
+	DeepSearchEnabled     bool   `yaml:"deep_search_enabled" json:"deep_search_enabled"`
+	EmbeddingProvider     string `yaml:"embedding_provider" json:"embedding_provider"`
+	EmbeddingModel        string `yaml:"embedding_model" json:"embedding_model"`
+	RerankEnabled         bool   `yaml:"rerank_enabled" json:"rerank_enabled"`
+	QueryExpansionEnabled bool   `yaml:"query_expansion_enabled" json:"query_expansion_enabled"`
 }
 
 type NotifyConfig struct {
@@ -82,6 +91,7 @@ func Save(path string, cfg *Config) error {
 	if cfg.Notify == nil {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
+	normalizeSearchConfig(&cfg.Search)
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -183,6 +193,19 @@ func applyDefaults(cfg *Config) {
 		}
 		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
+	}
+	normalizeSearchConfig(&cfg.Search)
+}
+
+func normalizeSearchConfig(search *SearchConfig) {
+	if search == nil {
+		return
+	}
+	search.EmbeddingProvider = strings.TrimSpace(search.EmbeddingProvider)
+	search.EmbeddingModel = strings.TrimSpace(search.EmbeddingModel)
+	if !search.DeepSearchEnabled {
+		search.RerankEnabled = false
+		search.QueryExpansionEnabled = false
 	}
 }
 

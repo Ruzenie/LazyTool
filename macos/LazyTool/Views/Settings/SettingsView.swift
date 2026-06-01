@@ -43,11 +43,14 @@ public struct SettingsView: View {
     @State private var automationError: String?
     @State private var isLoadingAutomation = false
     @State private var automationLoadToken = 0
+    @State private var searchConfig = SearchConfig(deepSearchEnabled: false)
     @State private var searchSources: [SearchSource] = []
     @State private var searchSourceTitle = ""
     @State private var searchSourcePath = ""
     @State private var searchNotice: String?
     @State private var searchError: String?
+    @State private var isLoadingSearchConfig = false
+    @State private var isSavingSearchConfig = false
     @State private var isLoadingSearchSources = false
     @State private var isSavingSearchSource = false
     @State private var indexingSourceIDs: Set<String> = []
@@ -74,7 +77,7 @@ public struct SettingsView: View {
                 await loadAutomationData()
             }
             if section == .knowledge {
-                await loadSearchSources()
+                await loadSearchSettings()
             }
         }
     }
@@ -166,11 +169,64 @@ public struct SettingsView: View {
 
     private var knowledgeSection: some View {
         VStack(alignment: .leading, spacing: 18) {
+            settingsPanel("检索模式") {
+                settingsRow(
+                    "深度检索",
+                    detail: searchConfig.deepSearchEnabled
+                        ? "允许后续使用 embedding、AI 重排和查询扩展，会消耗模型 token。"
+                        : "当前只使用本地路径/文件名和 FTS，不会调用 embedding 或 AI 重排。"
+                ) {
+                    HStack(spacing: 10) {
+                        StatusPill(
+                            searchConfig.deepSearchEnabled ? "深度" : "标准",
+                            color: searchConfig.deepSearchEnabled ? Theme.warning : Theme.textTertiary,
+                            icon: searchConfig.deepSearchEnabled ? "bolt.fill" : "magnifyingglass"
+                        )
+                        Toggle("", isOn: Binding(
+                            get: { searchConfig.deepSearchEnabled },
+                            set: { value in
+                                Task { await updateDeepSearchEnabled(value) }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(isLoadingSearchConfig || isSavingSearchConfig)
+                    }
+                }
+
+                if searchConfig.deepSearchEnabled {
+                    settingsRow("Embedding 模型", detail: "后续向量检索使用；留空则只开启 AI 高成本能力边界，不实际调用 embedding。") {
+                        Text(embeddingConfigSummary)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(width: 260, alignment: .trailing)
+                    }
+
+                    settingsRow("AI 重排", detail: "只在深度检索开启时允许使用。") {
+                        Toggle("", isOn: Binding(
+                            get: { searchConfig.rerankEnabled },
+                            set: { value in
+                                Task { await updateSearchConfig(rerankEnabled: value) }
+                            }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled(isSavingSearchConfig)
+                    }
+                }
+
+                if isLoadingSearchConfig {
+                    compactLoadingState("正在加载检索配置")
+                }
+            }
+
             settingsPanel("搜索源") {
                 HStack(spacing: 8) {
                     Spacer()
                     IconActionButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoadingSearchSources) {
-                        Task { await loadSearchSources() }
+                        Task { await loadSearchSettings() }
                     }
                 }
 
@@ -884,6 +940,15 @@ public struct SettingsView: View {
         return version ?? "1.0.0"
     }
 
+    private var embeddingConfigSummary: String {
+        let provider = searchConfig.embeddingProvider.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = searchConfig.embeddingModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider.isEmpty || model.isEmpty {
+            return "未配置"
+        }
+        return "\(provider) / \(model)"
+    }
+
     private func settingsPanel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
@@ -1367,6 +1432,60 @@ public struct SettingsView: View {
             await loadProviders()
         } catch {
             apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadSearchSettings() async {
+        await loadSearchConfig()
+        await loadSearchSources()
+    }
+
+    @MainActor
+    private func loadSearchConfig() async {
+        guard !isLoadingSearchConfig else { return }
+        isLoadingSearchConfig = true
+        searchError = nil
+        defer { isLoadingSearchConfig = false }
+        do {
+            searchConfig = try await apiClient.fetchSearchConfig()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func updateDeepSearchEnabled(_ enabled: Bool) async {
+        await updateSearchConfig(
+            deepSearchEnabled: enabled,
+            rerankEnabled: enabled ? searchConfig.rerankEnabled : false,
+            queryExpansionEnabled: enabled ? searchConfig.queryExpansionEnabled : false
+        )
+    }
+
+    @MainActor
+    private func updateSearchConfig(
+        deepSearchEnabled: Bool? = nil,
+        rerankEnabled: Bool? = nil,
+        queryExpansionEnabled: Bool? = nil
+    ) async {
+        guard !isSavingSearchConfig else { return }
+        let next = SearchConfig(
+            deepSearchEnabled: deepSearchEnabled ?? searchConfig.deepSearchEnabled,
+            embeddingProvider: searchConfig.embeddingProvider,
+            embeddingModel: searchConfig.embeddingModel,
+            rerankEnabled: rerankEnabled ?? searchConfig.rerankEnabled,
+            queryExpansionEnabled: queryExpansionEnabled ?? searchConfig.queryExpansionEnabled
+        )
+        isSavingSearchConfig = true
+        searchError = nil
+        searchNotice = nil
+        defer { isSavingSearchConfig = false }
+        do {
+            searchConfig = try await apiClient.updateSearchConfig(next)
+            searchNotice = searchConfig.deepSearchEnabled ? "已开启深度检索" : "已关闭深度检索"
+        } catch {
+            searchError = error.localizedDescription
         }
     }
 

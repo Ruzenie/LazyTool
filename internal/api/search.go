@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
@@ -25,6 +26,14 @@ type searchSourceRequest struct {
 
 type searchIndexRequest struct {
 	SourceID string `json:"source_id"`
+}
+
+type SearchConfigResponse struct {
+	DeepSearchEnabled     bool   `json:"deep_search_enabled"`
+	EmbeddingProvider     string `json:"embedding_provider"`
+	EmbeddingModel        string `json:"embedding_model"`
+	RerankEnabled         bool   `json:"rerank_enabled"`
+	QueryExpansionEnabled bool   `json:"query_expansion_enabled"`
 }
 
 type SearchAnswerRequest struct {
@@ -55,6 +64,60 @@ func (s *Server) searchService() *search.Store {
 	return s.searchStore
 }
 
+func (s *Server) GetSearchConfig(w http.ResponseWriter, r *http.Request) {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.cfg == nil {
+		writeJSON(w, http.StatusOK, searchConfigResponse(config.SearchConfig{}))
+		return
+	}
+	writeJSON(w, http.StatusOK, searchConfigResponse(s.cfg.Search))
+}
+
+func (s *Server) UpdateSearchConfig(w http.ResponseWriter, r *http.Request) {
+	var req config.SearchConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	req.EmbeddingProvider = strings.TrimSpace(req.EmbeddingProvider)
+	req.EmbeddingModel = strings.TrimSpace(req.EmbeddingModel)
+	if !req.DeepSearchEnabled {
+		req.RerankEnabled = false
+		req.QueryExpansionEnabled = false
+	}
+	if s.cfg == nil || s.cfgPath == "" {
+		http.Error(w, "config is not writable", http.StatusInternalServerError)
+		return
+	}
+	if req.DeepSearchEnabled && req.EmbeddingProvider != "" {
+		s.cfgMu.RLock()
+		provider, ok := s.cfg.Providers[req.EmbeddingProvider]
+		s.cfgMu.RUnlock()
+		if !ok {
+			http.Error(w, "embedding provider not found", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(provider.APIKey) == "" {
+			http.Error(w, "embedding provider has no API key", http.StatusBadRequest)
+			return
+		}
+		if req.EmbeddingModel == "" {
+			http.Error(w, "embedding model is required", http.StatusBadRequest)
+			return
+		}
+	}
+
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.cfg.Search = req
+	if err := config.Save(s.cfgPath, s.cfg); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, searchConfigResponse(s.cfg.Search))
+}
+
 func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Source, error) {
 	id := search.NewSourceID(search.SourceApp, "LazyTool 内部数据", "")
 	if existing, ok, err := store.GetSource(id); err != nil || ok {
@@ -68,6 +131,20 @@ func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Sourc
 		Status:  search.SourceStatusIdle,
 	}
 	return source, store.UpsertSource(source)
+}
+
+func searchConfigResponse(cfg config.SearchConfig) SearchConfigResponse {
+	if !cfg.DeepSearchEnabled {
+		cfg.RerankEnabled = false
+		cfg.QueryExpansionEnabled = false
+	}
+	return SearchConfigResponse{
+		DeepSearchEnabled:     cfg.DeepSearchEnabled,
+		EmbeddingProvider:     strings.TrimSpace(cfg.EmbeddingProvider),
+		EmbeddingModel:        strings.TrimSpace(cfg.EmbeddingModel),
+		RerankEnabled:         cfg.RerankEnabled,
+		QueryExpansionEnabled: cfg.QueryExpansionEnabled,
+	}
 }
 
 func (s *Server) ListSearchSources(w http.ResponseWriter, r *http.Request) {
@@ -223,12 +300,124 @@ func (s *Server) SearchQuery(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	response, err := store.Query(r.Context(), req)
+	response, err := s.querySearch(r.Context(), store, req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) querySearch(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
+	queries := s.searchQueries(ctx, req.Query)
+	if len(queries) <= 1 {
+		return store.Query(ctx, req)
+	}
+	return queryExpandedSearch(ctx, store, req, queries)
+}
+
+func (s *Server) searchQueries(ctx context.Context, query string) []string {
+	queries := []string{strings.TrimSpace(query)}
+	if !s.aiQueryExpansionEnabled() {
+		return compactSearchQueries(queries)
+	}
+	queries = append(queries, s.llmSearchQueryExpansion(ctx, query)...)
+	return compactSearchQueries(queries)
+}
+
+func queryExpandedSearch(ctx context.Context, store *search.Store, req search.QueryRequest, queries []string) (search.QueryResponse, error) {
+	start := time.Now()
+	limit := req.Limit
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	seenHits := map[string]bool{}
+	seenMedia := map[string]bool{}
+	hits := []search.Hit{}
+	media := []search.MediaResult{}
+	var firstErr error
+	for _, query := range queries {
+		expandedReq := req
+		expandedReq.Query = query
+		expandedReq.Limit = limit
+		if expandedReq.Limit < 12 {
+			expandedReq.Limit = 12
+		}
+		result, err := store.Query(ctx, expandedReq)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, hit := range result.Hits {
+			key := hit.CitationID
+			if key == "" {
+				key = hit.ChunkID
+			}
+			if key == "" || seenHits[key] {
+				continue
+			}
+			seenHits[key] = true
+			hits = append(hits, hit)
+		}
+		for _, item := range result.Media {
+			key := item.ID
+			if key == "" {
+				key = item.MediaURL + item.Base64Data
+			}
+			if key == "" || seenMedia[key] {
+				continue
+			}
+			seenMedia[key] = true
+			media = append(media, item)
+		}
+	}
+	if len(hits) == 0 && firstErr != nil {
+		return search.QueryResponse{}, firstErr
+	}
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	choices := search.BuildChoices(hits)
+	return search.QueryResponse{
+		Hits:           hits,
+		Choices:        choices,
+		NeedsSelection: queryNeedsSelection(req, hits, choices),
+		Media:          media,
+		LatencyMS:      time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func queryNeedsSelection(req search.QueryRequest, hits []search.Hit, choices []search.SearchChoice) bool {
+	if strings.TrimSpace(req.DocumentID) != "" || strings.TrimSpace(req.PathPrefix) != "" {
+		return false
+	}
+	if len(hits) > 0 && hits[0].SourceType != string(search.SourceFolder) {
+		return false
+	}
+	return len(choices) > 1
+}
+
+func compactSearchQueries(values []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, value)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
 }
 
 func (s *Server) SearchAnswer(w http.ResponseWriter, r *http.Request) {
@@ -487,6 +676,7 @@ func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
 		return []AgentKnowledgeItem{
 			{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
 			{Title: "应用控制动作", Content: "可跳转页面、打开设置分类、刷新设备/任务/Agent 会话、进入规则创建、进入新建讨论、按 PID 终止进程、启动托管会话。"},
+			{Title: "搜索模块", Content: "搜索模块 search module 负责 LazyTool 的本地检索、知识库、搜索源、引用、文件路径匹配、FTS 查询和深度检索开关。后端主要在 internal/search/store.go、internal/search/indexer.go、internal/search/types.go、internal/api/search.go、internal/api/agent_llm.go；路由在 /api/search/config、/api/search/sources、/api/search/index、/api/search/query、/api/search/answer。macOS 设置入口在设置 > 知识库/搜索源，前端代码主要在 macos/LazyTool/Views/Settings/SettingsView.swift 和 macos/LazyTool/Services/APIClient.swift。"},
 		}
 	}
 	return s.agentKnowledge()

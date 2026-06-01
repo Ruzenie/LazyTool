@@ -53,6 +53,63 @@ func TestStoreIndexesAndQueriesFTSChunks(t *testing.T) {
 	}
 }
 
+func TestStoreUnderstandsSearchModuleAsSearchCode(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source := Source{ID: "folder-code", Type: SourceFolder, Title: "LazyTool", Path: "/tmp/lazytool", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := Document{
+		ID:          "doc-search-store",
+		SourceID:    source.ID,
+		URI:         "file:///tmp/lazytool/internal/search/store.go",
+		Title:       "internal/search/store.go",
+		ContentHash: "hash-search",
+		ModifiedAt:  time.Now(),
+		Metadata: `{
+			"kind":"file",
+			"index_version":2,
+			"relative_path":"internal/search/store.go",
+			"parent_path":"internal/search",
+			"file_name":"store.go",
+			"extension":"go"
+		}`,
+	}
+	chunks := []Chunk{
+		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nstore.go\ninternal/search/store.go\ninternal/search"},
+		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "func (s *Store) Query(ctx context.Context, req QueryRequest)"},
+	}
+	if err := store.ReplaceDocument(document, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := store.Query(context.Background(), QueryRequest{Query: "帮我找一下 lazytool 的搜索模块在哪里", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(result.Hits) == 0 || result.Hits[0].RelativePath != "internal/search/store.go" {
+		t.Fatalf("expected Chinese module query to hit internal/search, got %#v", result.Hits)
+	}
+}
+
+func TestFallbackTermsRemoveLongStopWordsBeforeShortWords(t *testing.T) {
+	terms := fallbackTerms("帮我找一下 lazytool 的搜索模块在哪里")
+	for _, term := range terms {
+		if term == "在" || term == "里" || term == "模块" {
+			t.Fatalf("stopword fragment leaked into terms: %#v", terms)
+		}
+	}
+	if !containsString(terms, "search") && !containsString(terms, "internal/search") {
+		t.Fatalf("semantic alias missing from terms: %#v", terms)
+	}
+}
+
 func TestStoreOpensAbsolutePathWithSpaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Application Support", "LazyTool", "search.db")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -720,6 +777,15 @@ func hasHit(hits []Hit, relativePath, kind string) bool {
 func hasSearchChoice(choices []SearchChoice, kind, relativePath string) bool {
 	for _, choice := range choices {
 		if choice.Kind == kind && choice.RelativePath == relativePath {
+			return true
+		}
+	}
+	return false
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
 			return true
 		}
 	}

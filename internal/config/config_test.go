@@ -43,6 +43,63 @@ discussion:
 	}
 }
 
+func TestLoadConfigSearchDefaultsOff(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers: {}
+discussion:
+  max_rounds: 5
+  max_tokens_per_turn: 500
+  consensus_threshold: 0.8
+  judge_model: "claude-haiku-4-5-20251001"
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Search.DeepSearchEnabled {
+		t.Fatal("deep search must be disabled by default")
+	}
+	if cfg.Search.RerankEnabled || cfg.Search.QueryExpansionEnabled {
+		t.Fatalf("AI search features should be disabled by default: %#v", cfg.Search)
+	}
+}
+
+func TestSaveConfigDisablesAIFeaturesWhenDeepSearchOff(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080, DataDir: "./data"},
+		Search: SearchConfig{
+			DeepSearchEnabled:     false,
+			EmbeddingProvider:     " openai ",
+			EmbeddingModel:        " text-embedding-3-large ",
+			RerankEnabled:         true,
+			QueryExpansionEnabled: true,
+		},
+		Providers: map[string]Provider{},
+		Notify:    map[string]NotifyConfig{},
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Search.RerankEnabled || loaded.Search.QueryExpansionEnabled {
+		t.Fatalf("disabled deep search should clear AI features: %#v", loaded.Search)
+	}
+	if loaded.Search.EmbeddingProvider != "openai" || loaded.Search.EmbeddingModel != "text-embedding-3-large" {
+		t.Fatalf("embedding config should be trimmed and preserved: %#v", loaded.Search)
+	}
+}
+
 func TestLoadConfig_EnvExpansion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")

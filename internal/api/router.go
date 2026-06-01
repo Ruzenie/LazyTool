@@ -136,6 +136,8 @@ func (s *Server) Router() *chi.Mux {
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
 	r.Get("/api/search/sources", s.ListSearchSources)
+	r.Get("/api/search/config", s.GetSearchConfig)
+	r.Put("/api/search/config", s.UpdateSearchConfig)
 	r.Post("/api/search/sources", s.CreateSearchSource)
 	r.Patch("/api/search/sources/{id}", s.UpdateSearchSource)
 	r.Delete("/api/search/sources/{id}", s.DeleteSearchSource)

@@ -194,9 +194,10 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 			SearchChoices:   result.Choices,
 		}, true
 	}
-	citations := make([]SearchCitation, 0, len(result.Hits))
-	knowledge := make([]AgentKnowledgeItem, 0, len(result.Hits))
-	for _, hit := range result.Hits {
+	hits := pruneAgentSearchHits(message, result.Hits)
+	citations := make([]SearchCitation, 0, len(hits))
+	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
+	for _, hit := range hits {
 		citations = append(citations, SearchCitation{
 			CitationID: hit.CitationID,
 			Title:      hit.Title,
@@ -218,6 +219,35 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 	}, true
+}
+
+func pruneAgentSearchHits(query string, hits []search.Hit) []search.Hit {
+	if len(hits) <= 1 {
+		return hits
+	}
+	first := hits[0]
+	if first.SourceType != string(search.SourceApp) || !strings.HasPrefix(first.URI, "lazytool://knowledge/") {
+		return hits
+	}
+	if strongKnowledgeHit(query, first, hits[1]) {
+		return hits[:1]
+	}
+	return hits
+}
+
+func strongKnowledgeHit(query string, first, second search.Hit) bool {
+	queryKey := compactSemanticText(query)
+	titleKey := compactSemanticText(first.Title)
+	if titleKey != "" && strings.Contains(queryKey, titleKey) {
+		return true
+	}
+	return first.Score < -8 && second.Score-first.Score > 5
+}
+
+func compactSemanticText(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	replacer := strings.NewReplacer(" ", "", "\t", "", "\n", "", "　", "", "-", "", "_", "")
+	return replacer.Replace(value)
 }
 
 func (s *Server) hasEnabledFolderSearchSource() bool {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
@@ -64,6 +65,167 @@ func TestSearchAPICreatesIndexesAndQueriesFolderSource(t *testing.T) {
 	}
 	if response.Hits[0].CitationID == "" || response.Hits[0].Title != "search.md" {
 		t.Fatalf("bad hit: %#v", response.Hits[0])
+	}
+}
+
+func TestSearchConfigAPIDefaultsOff(t *testing.T) {
+	server := &Server{}
+	router := server.Router()
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search/config", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("config status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var response SearchConfigResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.DeepSearchEnabled || response.RerankEnabled || response.QueryExpansionEnabled {
+		t.Fatalf("search config should default off: %#v", response)
+	}
+}
+
+func TestSearchConfigAPIForcesAIFeaturesOffWhenDeepSearchOff(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080, DataDir: filepath.Join(dir, "data")},
+		Providers: map[string]config.Provider{
+			"openai": {
+				APIKey:       "sk-test",
+				BaseURL:      "https://api.openai.com/v1",
+				DefaultModel: "gpt-4o",
+				Protocol:     "openai_chat_completions",
+			},
+		},
+		Notify: map[string]config.NotifyConfig{},
+	}
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{cfg: cfg, cfgPath: path}
+	router := server.Router()
+
+	body := bytes.NewBufferString(`{
+		"deep_search_enabled":false,
+		"embedding_provider":" openai ",
+		"embedding_model":" text-embedding-3-large ",
+		"rerank_enabled":true,
+		"query_expansion_enabled":true
+	}`)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/search/config", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update config status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var response SearchConfigResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.DeepSearchEnabled || response.RerankEnabled || response.QueryExpansionEnabled {
+		t.Fatalf("disabled deep search should clear AI features: %#v", response)
+	}
+	if response.EmbeddingProvider != "openai" || response.EmbeddingModel != "text-embedding-3-large" {
+		t.Fatalf("embedding config should be trimmed and preserved: %#v", response)
+	}
+}
+
+func TestSearchConfigAPIRequiresEmbeddingModelWhenProviderSet(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &config.Config{
+		Server: config.ServerConfig{Port: 8080, DataDir: filepath.Join(dir, "data")},
+		Providers: map[string]config.Provider{
+			"openai": {
+				APIKey:       "sk-test",
+				BaseURL:      "https://api.openai.com/v1",
+				DefaultModel: "gpt-4o",
+				Protocol:     "openai_chat_completions",
+			},
+		},
+		Notify: map[string]config.NotifyConfig{},
+	}
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{cfg: cfg, cfgPath: path}
+	router := server.Router()
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/search/config", bytes.NewBufferString(`{
+		"deep_search_enabled":true,
+		"embedding_provider":"openai",
+		"embedding_model":""
+	}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s, want bad request", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSearchQueryUsesAIExpansionOnlyWhenEnabled(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	source := search.Source{ID: "code", Type: search.SourceFolder, Title: "LazyTool", Path: "/tmp/lazytool", Enabled: true}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := search.Document{
+		ID:          "doc-search-store",
+		SourceID:    source.ID,
+		URI:         "file:///tmp/lazytool/internal/search/store.go",
+		Title:       "internal/search/store.go",
+		ContentHash: "hash-search",
+		ModifiedAt:  time.Now(),
+		Metadata: `{
+			"kind":"file",
+			"index_version":2,
+			"relative_path":"internal/search/store.go",
+			"parent_path":"internal/search",
+			"file_name":"store.go",
+			"extension":"go"
+		}`,
+	}
+	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+		ID:         "chunk-search",
+		DocumentID: document.ID,
+		Ordinal:    0,
+		Heading:    "file",
+		Text:       "file\nstore.go\ninternal/search/store.go\ninternal/search\nquery indexer store",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	llm := &discussionMockLLM{
+		responses: []string{`{"queries":["search module","internal/search","query indexer store"]}`},
+	}
+	server := &Server{
+		searchStore: searchStore,
+		llmClient:   llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{
+				DeepSearchEnabled:     true,
+				QueryExpansionEnabled: true,
+			},
+		},
+	}
+
+	response, err := server.querySearch(context.Background(), searchStore, search.QueryRequest{Query: "帮我找一下 lazytool 的搜索模块在哪里", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(response.Hits) == 0 || response.Hits[0].RelativePath != "internal/search/store.go" {
+		t.Fatalf("expected AI-expanded search to hit internal/search, got %#v", response.Hits)
+	}
+	if calls := llm.lastCalls(); len(calls) != 1 || !strings.Contains(calls[0].system, "查询理解器") {
+		t.Fatalf("expected one query expansion call, got %#v", calls)
 	}
 }
 
@@ -416,6 +578,101 @@ func TestSearchAPIIndexesAppDataSource(t *testing.T) {
 	}
 	if !hasSearchHitTitle(deviceResponse.Hits, "设备 开发 MacBook") {
 		t.Fatalf("expected device search hit, got %#v", deviceResponse.Hits)
+	}
+}
+
+func TestSearchAPIIndexesSearchModuleKnowledge(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := searchStore.Query(context.Background(), search.QueryRequest{Query: "帮我找一下 LazyTool 的搜索模块在哪里", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !hasSearchHitTitle(result.Hits, "搜索模块") {
+		t.Fatalf("expected search module knowledge hit, got %#v", result.Hits)
+	}
+	if result.NeedsSelection {
+		t.Fatalf("internal knowledge hit should not require folder selection: %#v", result)
+	}
+}
+
+func TestAgentSearchResponsePrunesLowConfidenceEvidenceAfterStrongKnowledgeHit(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	knowledgeDoc := search.Document{
+		ID:          "doc-search-module",
+		SourceID:    source.ID,
+		URI:         "lazytool://knowledge/search-module",
+		Title:       "搜索模块",
+		ContentHash: "knowledge",
+		ModifiedAt:  time.Now(),
+	}
+	deviceDoc := search.Document{
+		ID:          "doc-device",
+		SourceID:    source.ID,
+		URI:         "lazytool://devices/local-mac",
+		Title:       "设备状态",
+		ContentHash: "device",
+		ModifiedAt:  time.Now(),
+	}
+	if err := searchStore.ReplaceDocument(knowledgeDoc, []search.Chunk{{
+		ID:         "chunk-search-module",
+		DocumentID: knowledgeDoc.ID,
+		Text:       "搜索模块 search module 后端主要在 internal/search/store.go 和 internal/api/search.go。",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := searchStore.ReplaceDocument(deviceDoc, []search.Chunk{{
+		ID:         "chunk-device",
+		DocumentID: deviceDoc.ID,
+		Text:       "LazyTool 进程正在运行，设备在线。",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{searchStore: searchStore}
+
+	response, ok := server.agentSearchResponse("帮我找一下 LazyTool 的搜索模块在哪里")
+
+	if !ok || !response.SearchPerformed {
+		t.Fatalf("expected search response, got ok=%v response=%#v", ok, response)
+	}
+	if len(response.Knowledge) != 1 || response.Knowledge[0].Title != "搜索模块" {
+		t.Fatalf("expected only strong search module evidence, got %#v", response.Knowledge)
 	}
 }
 
