@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/discussion"
+	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
 type discussionMockLLM struct {
@@ -376,6 +377,61 @@ func TestDeleteDiscussionSessionRemovesSession(t *testing.T) {
 	}
 	if _, ok := server.discussionStore().Get(session.ID); ok {
 		t.Fatal("deleted discussion still exists")
+	}
+}
+
+func TestDeleteDiscussionSessionRemovesSearchDocument(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{discussionSessions: discussion.NewSessionStore(), searchStore: searchStore}
+	session := server.discussionStore().Save(discussion.DiscussionSession{
+		ID:        "discussion-indexed-delete",
+		Topic:     "冒烟测试讨论",
+		Stage:     discussion.StageDiscussion,
+		Status:    discussion.StatusIdle,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	})
+	document := search.Document{
+		ID:          search.NewSourceID(search.SourceApp, "lazytool://discussions/"+session.ID, "讨论 冒烟测试讨论"),
+		SourceID:    source.ID,
+		URI:         "lazytool://discussions/" + session.ID,
+		Title:       "讨论 冒烟测试讨论",
+		ContentHash: "hash-discussion-delete",
+		ModifiedAt:  time.Now(),
+	}
+	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+		ID:         "chunk-discussion-delete",
+		DocumentID: document.ID,
+		Text:       "冒烟测试讨论内容",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/discussions/"+session.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE discussion status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	result, err := searchStore.Query(context.Background(), search.QueryRequest{Query: "冒烟测试讨论内容", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hits) != 0 {
+		t.Fatalf("deleted discussion remained searchable: %#v", result.Hits)
 	}
 }
 

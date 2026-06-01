@@ -4,8 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -54,11 +56,14 @@ type DiscussionCfg struct {
 	ConsensusThresh  float64
 }
 
+var testAutomationDirectoryCounter uint64
+
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
 	if bus == nil {
 		bus = core.NewEventBus()
 	}
-	discussionStore, err := discussion.NewPersistentSessionStore(filepath.Join(userAutomationDirectory(), "discussion_sessions.json"))
+	automationDir := userAutomationDirectory()
+	discussionStore, err := discussion.NewPersistentSessionStore(filepath.Join(automationDir, "discussion_sessions.json"))
 	if err != nil {
 		discussionStore = discussion.NewSessionStore()
 	}
@@ -81,7 +86,6 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		searchStore:        searchStore,
 		runCancels:         map[string]context.CancelFunc{},
 	}
-	automationDir := userAutomationDirectory()
 	s.agentCatalog = NewAgentCatalogStore(automationDir)
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
@@ -110,6 +114,13 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	s.agentSessions = agenthost.NewManager(agenthost.Options{
 		OnEvent: s.forwardAgentSessionEvent,
 	})
+	if s.cfg != nil {
+		s.cfgMu.Lock()
+		if changed, err := s.ensureAgentDefaultFromProvidersLocked(); err == nil && changed {
+			s.rebuildLLMClientLocked()
+		}
+		s.cfgMu.Unlock()
+	}
 	go s.forwardEvents(ctx)
 	return s
 }
@@ -184,6 +195,13 @@ func (s *Server) Router() *chi.Mux {
 }
 
 func userAutomationDirectory() string {
+	if value := strings.TrimSpace(os.Getenv("LAZYTOOL_APP_SUPPORT_DIR")); value != "" {
+		return value
+	}
+	if strings.HasSuffix(filepath.Base(os.Args[0]), ".test") {
+		n := atomic.AddUint64(&testAutomationDirectoryCounter, 1)
+		return filepath.Join(os.TempDir(), "LazyTool-tests", filepath.Base(os.Args[0]), "server-"+strconv.FormatUint(n, 10))
+	}
 	home, err := os.UserHomeDir()
 	if err == nil {
 		return filepath.Join(home, "Library", "Application Support", "LazyTool")

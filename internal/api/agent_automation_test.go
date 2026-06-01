@@ -1,9 +1,18 @@
 package api
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -103,6 +112,15 @@ func TestShouldPerformAgentSearchForLookupRequest(t *testing.T) {
 	if !shouldPerformAgentSearch("帮我查一下最近失败的任务") {
 		t.Fatal("expected lookup request to enable agent search")
 	}
+	if !shouldPerformAgentSearch("帮我看下实验一在哪") {
+		t.Fatal("expected location lookup request to enable agent search")
+	}
+	if !shouldPerformAgentSearch("实验一在哪里") {
+		t.Fatal("expected where lookup request to enable agent search")
+	}
+	if !shouldPerformAgentSearch("实验一的位置") {
+		t.Fatal("expected position lookup request to enable agent search")
+	}
 }
 
 func TestShouldPerformAgentSearchSkipsOperationalRequest(t *testing.T) {
@@ -140,6 +158,223 @@ func TestAgentSearchResponseUsesSearchStoreHits(t *testing.T) {
 	}
 	if len(response.Actions) != 0 {
 		t.Fatalf("search response should not include app actions: %#v", response.Actions)
+	}
+}
+
+func TestAgentChatUsesLLMIntentRoutingForSearchWithoutKeywordMatch(t *testing.T) {
+	store, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	source := search.Source{ID: "docs", Type: search.SourceFolder, Title: "Docs", Path: "/tmp", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := search.Document{ID: "doc1", SourceID: source.ID, URI: "file:///tmp/experiment.md", Title: "实验一说明", ContentHash: "h1", ModifiedAt: time.Now()}
+	if err := store.ReplaceDocument(document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "实验一文件在 /Users/ruzenie/Documents/实验一.md"}}); err != nil {
+		t.Fatal(err)
+	}
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	llm := &discussionMockLLM{
+		responses: []string{`{"intent":"search","query":"实验一"}`},
+	}
+	server := &Server{
+		store:       coreStore,
+		searchStore: store,
+		llmClient:   llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	body, err := json.Marshal(AgentChatRequest{Message: "帮我定位实验一"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.SearchPerformed {
+		t.Fatalf("expected LLM-routed search, got %#v", response)
+	}
+	if len(response.Actions) != 0 {
+		t.Fatalf("search response should not return app actions: %#v", response.Actions)
+	}
+	if len(response.Knowledge) == 0 || !strings.Contains(response.Knowledge[0].Content, "实验一") {
+		t.Fatalf("expected search evidence for experiment, got %#v", response.Knowledge)
+	}
+	calls := llm.lastCalls()
+	if len(calls) == 0 || !strings.Contains(calls[0].system, "意图路由") {
+		t.Fatalf("expected first LLM call to be intent routing, got %#v", calls)
+	}
+	if !strings.Contains(calls[0].system, "不要先反问") {
+		t.Fatalf("intent routing prompt should prefer search before clarification, got %q", calls[0].system)
+	}
+}
+
+func TestHeuristicAgentResponseDoesNotNavigateHomeForAmbiguousPrompt(t *testing.T) {
+	resp := heuristicAgentResponse("帮我定位实验一")
+	if len(resp.Actions) != 0 {
+		t.Fatalf("ambiguous fallback should not navigate home: %#v", resp.Actions)
+	}
+}
+
+func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{},
+		},
+		cfgPath: cfgPath,
+	}
+
+	err := server.saveProviderLocked("deepseek", config.Provider{
+		APIKey:       "sk-test",
+		BaseURL:      "https://api.deepseek.com",
+		DefaultModel: "deepseek-chat",
+		Protocol:     "openai_chat_completions",
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.cfg.Agent.Provider != "deepseek" {
+		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
+	}
+	if server.cfg.Agent.Model != "deepseek-chat" {
+		t.Fatalf("expected model deepseek-chat, got %q", server.cfg.Agent.Model)
+	}
+	if response := agentConfigResponse(server.cfg.Agent, server.cfg.Providers); !response.Ready {
+		t.Fatalf("expected agent config to be ready, got %#v", response)
+	}
+}
+
+func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"openai": {
+					APIKey:       "sk-existing",
+					BaseURL:      "https://api.openai.com/v1",
+					DefaultModel: "gpt-4o",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o"},
+		},
+		cfgPath: cfgPath,
+	}
+
+	err := server.saveProviderLocked("deepseek", config.Provider{
+		APIKey:       "sk-test",
+		BaseURL:      "https://api.deepseek.com",
+		DefaultModel: "deepseek-chat",
+		Protocol:     "openai_chat_completions",
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.cfg.Agent.Provider != "openai" {
+		t.Fatalf("expected provider openai to remain selected, got %q", server.cfg.Agent.Provider)
+	}
+	if server.cfg.Agent.Model != "gpt-4o" {
+		t.Fatalf("expected model gpt-4o to remain selected, got %q", server.cfg.Agent.Model)
+	}
+}
+
+func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {
+					APIKey:       "sk-existing",
+					BaseURL:      "https://api.deepseek.com",
+					DefaultModel: "deepseek-v4-flash",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-v4-flash"},
+		},
+		cfgPath: cfgPath,
+	}
+	body, err := json.Marshal(map[string]any{
+		"api_key":              "sk-updated",
+		"base_url":             "https://api.deepseek.com",
+		"default_model":        "deepseek-v4-pro",
+		"protocol":             "openai_chat_completions",
+		"models":               []string{"deepseek-v4-pro", "deepseek-v4-flash"},
+		"set_as_agent_default": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/providers/deepseek", bytes.NewReader(body))
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("name", "deepseek")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeContext))
+	rr := httptest.NewRecorder()
+
+	server.UpsertProvider(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if server.cfg.Agent.Provider != "deepseek" {
+		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
+	}
+	if server.cfg.Agent.Model != "deepseek-v4-pro" {
+		t.Fatalf("expected model deepseek-v4-pro, got %q", server.cfg.Agent.Model)
+	}
+}
+
+func TestEnsureAgentDefaultFromProvidersRepairsExistingConfig(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.deepseek.com",
+					DefaultModel: "deepseek-chat",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "ds", Model: "deepseek-v4-flash"},
+		},
+		cfgPath: cfgPath,
+	}
+
+	changed, err := server.ensureAgentDefaultFromProvidersLocked()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Fatal("expected existing invalid agent config to be repaired")
+	}
+	if server.cfg.Agent.Provider != "deepseek" {
+		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
+	}
+	if server.cfg.Agent.Model != "deepseek-chat" {
+		t.Fatalf("expected model deepseek-chat, got %q", server.cfg.Agent.Model)
 	}
 }
 

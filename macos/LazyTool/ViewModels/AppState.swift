@@ -152,11 +152,13 @@ public final class AppState {
         let userConfigDir = Self.userConfigDirectory()
         let configPath = userConfigDir.appendingPathComponent("server.yaml").path
         let rulesPath = userConfigDir.appendingPathComponent("rules.yaml").path
+        let dataDir = Self.userDataDirectory()
         Self.prepareUserConfig(
             bundledConfigPath: bundledConfigPath,
             bundledRulesPath: bundledRulesPath,
             configPath: configPath,
-            rulesPath: rulesPath
+            rulesPath: rulesPath,
+            dataDir: dataDir.path
         )
 
         var args: [String] = []
@@ -602,22 +604,60 @@ public final class AppState {
         return base.appendingPathComponent("LazyTool/configs", isDirectory: true)
     }
 
+    private static func userDataDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool/data", isDirectory: true)
+    }
+
     private static func prepareUserConfig(
         bundledConfigPath: String,
         bundledRulesPath: String,
         configPath: String,
-        rulesPath: String
+        rulesPath: String,
+        dataDir: String
     ) {
         let fileManager = FileManager.default
         let configURL = URL(fileURLWithPath: configPath)
         try? fileManager.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: URL(fileURLWithPath: dataDir), withIntermediateDirectories: true)
         if !fileManager.fileExists(atPath: configPath),
            fileManager.fileExists(atPath: bundledConfigPath) {
             try? fileManager.copyItem(atPath: bundledConfigPath, toPath: configPath)
         }
+        Self.ensureUserConfigDataDir(configPath: configPath, dataDir: dataDir)
         if !fileManager.fileExists(atPath: rulesPath),
            fileManager.fileExists(atPath: bundledRulesPath) {
             try? fileManager.copyItem(atPath: bundledRulesPath, toPath: rulesPath)
         }
+    }
+
+    private static func ensureUserConfigDataDir(configPath: String, dataDir: String) {
+        guard var content = try? String(contentsOfFile: configPath, encoding: .utf8) else {
+            return
+        }
+        let escapedDataDir = dataDir.replacingOccurrences(of: "\"", with: "\\\"")
+        let dataDirLine = "\(serverChildIndent(in: content))data_dir: \"\(escapedDataDir)\""
+        if let range = content.range(of: #"(?m)^([ \t]*data_dir:\s*).*$"#, options: .regularExpression) {
+            content.replaceSubrange(range, with: dataDirLine)
+        } else if let serverRange = content.range(of: #"(?m)^server:\s*$"#, options: .regularExpression) {
+            content.insert(contentsOf: "\n\(dataDirLine)", at: serverRange.upperBound)
+        } else {
+            content = "server:\n\(dataDirLine)\n" + content
+        }
+        try? content.write(toFile: configPath, atomically: true, encoding: .utf8)
+    }
+
+    private static func serverChildIndent(in content: String) -> String {
+        guard let serverRange = content.range(of: #"(?m)^server:\s*$"#, options: .regularExpression) else {
+            return "    "
+        }
+        let tail = content[serverRange.upperBound...]
+        if let childRange = tail.range(of: #"(?m)^[ \t]+\S+:"#,
+                                       options: .regularExpression) {
+            let line = String(tail[childRange])
+            return String(line.prefix { $0 == " " || $0 == "\t" })
+        }
+        return "    "
     }
 }

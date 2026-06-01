@@ -62,6 +62,7 @@ public struct ProviderConfigPayload {
     public let defaultModel: String
     public let `protocol`: String
     public let models: [String]
+    public let setAsAgentDefault: Bool
 
     public init(
         name: String,
@@ -70,7 +71,8 @@ public struct ProviderConfigPayload {
         baseURL: String,
         defaultModel: String,
         protocol: String,
-        models: [String]
+        models: [String],
+        setAsAgentDefault: Bool = false
     ) {
         self.name = name
         self.apiKey = apiKey
@@ -79,6 +81,7 @@ public struct ProviderConfigPayload {
         self.defaultModel = defaultModel
         self.protocol = `protocol`
         self.models = models
+        self.setAsAgentDefault = setAsAgentDefault
     }
 
     var body: [String: Any] {
@@ -88,7 +91,8 @@ public struct ProviderConfigPayload {
             "base_url": baseURL,
             "default_model": defaultModel,
             "protocol": `protocol`,
-            "models": models
+            "models": models,
+            "set_as_agent_default": setAsAgentDefault
         ]
         if let apiKey {
             body["api_key"] = apiKey
@@ -699,8 +703,37 @@ public struct AppAgentAction: Codable, Equatable, Identifiable {
 public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     public let title: String
     public let content: String
+    public let sourceTitle: String?
+    public let sourceType: String?
+    public let relativePath: String?
+    public let parentPath: String?
 
     public var id: String { title }
+
+    public init(
+        title: String,
+        content: String,
+        sourceTitle: String? = nil,
+        sourceType: String? = nil,
+        relativePath: String? = nil,
+        parentPath: String? = nil
+    ) {
+        self.title = title
+        self.content = content
+        self.sourceTitle = sourceTitle
+        self.sourceType = sourceType
+        self.relativePath = relativePath
+        self.parentPath = parentPath
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title
+        case content
+        case sourceTitle = "source_title"
+        case sourceType = "source_type"
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+    }
 }
 
 public struct AppAgentConfig: Decodable, Equatable {
@@ -732,6 +765,8 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let knowledge: [AppAgentKnowledgeItem]
     public let provider: String?
     public let searchPerformed: Bool
+    public let needsSelection: Bool
+    public let searchChoices: [SearchChoice]
 
     private enum CodingKeys: String, CodingKey {
         case message
@@ -739,6 +774,8 @@ public struct AppAgentResponse: Decodable, Equatable {
         case knowledge
         case provider
         case searchPerformed = "search_performed"
+        case needsSelection = "needs_selection"
+        case searchChoices = "search_choices"
     }
 
     public init(
@@ -746,13 +783,17 @@ public struct AppAgentResponse: Decodable, Equatable {
         actions: [AppAgentAction],
         knowledge: [AppAgentKnowledgeItem],
         provider: String?,
-        searchPerformed: Bool
+        searchPerformed: Bool,
+        needsSelection: Bool = false,
+        searchChoices: [SearchChoice] = []
     ) {
         self.message = message
         self.actions = actions
         self.knowledge = knowledge
         self.provider = provider
         self.searchPerformed = searchPerformed
+        self.needsSelection = needsSelection
+        self.searchChoices = searchChoices
     }
 
     public init(from decoder: Decoder) throws {
@@ -762,6 +803,8 @@ public struct AppAgentResponse: Decodable, Equatable {
         knowledge = try container.decodeIfPresent([AppAgentKnowledgeItem].self, forKey: .knowledge) ?? []
         provider = try container.decodeIfPresent(String.self, forKey: .provider)
         searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
+        needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
+        searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
     }
 }
 
@@ -803,10 +846,16 @@ public struct SearchMediaResult: Decodable, Equatable, Identifiable {
 public struct SearchHit: Decodable, Equatable, Identifiable {
     public let citationID: String
     public let sourceID: String
+    public let sourceType: String?
+    public let sourceTitle: String?
     public let documentID: String
     public let chunkID: String
     public let title: String
     public let uri: String
+    public let relativePath: String?
+    public let parentPath: String?
+    public let fileName: String?
+    public let fileExtension: String?
     public let heading: String?
     public let snippet: String
     public let score: Double
@@ -817,10 +866,16 @@ public struct SearchHit: Decodable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case citationID = "citation_id"
         case sourceID = "source_id"
+        case sourceType = "source_type"
+        case sourceTitle = "source_title"
         case documentID = "document_id"
         case chunkID = "chunk_id"
         case title
         case uri
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+        case fileName = "file_name"
+        case fileExtension = "extension"
         case heading
         case snippet
         case score
@@ -828,13 +883,47 @@ public struct SearchHit: Decodable, Equatable, Identifiable {
     }
 }
 
+public struct SearchChoice: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let sourceID: String
+    public let sourceTitle: String
+    public let documentID: String?
+    public let pathPrefix: String?
+    public let title: String
+    public let relativePath: String?
+    public let parentPath: String?
+    public let snippet: String
+    public let updatedAt: Date
+    public let score: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case kind
+        case sourceID = "source_id"
+        case sourceTitle = "source_title"
+        case documentID = "document_id"
+        case pathPrefix = "path_prefix"
+        case title
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+        case snippet
+        case updatedAt = "updated_at"
+        case score
+    }
+}
+
 public struct SearchQueryResponse: Decodable, Equatable {
     public let hits: [SearchHit]
+    public let choices: [SearchChoice]
+    public let needsSelection: Bool
     public let media: [SearchMediaResult]
     public let latencyMS: Int
 
     private enum CodingKeys: String, CodingKey {
         case hits
+        case choices
+        case needsSelection = "needs_selection"
         case media
         case latencyMS = "latency_ms"
     }
@@ -842,6 +931,8 @@ public struct SearchQueryResponse: Decodable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         hits = try container.decodeIfPresent([SearchHit].self, forKey: .hits) ?? []
+        choices = try container.decodeIfPresent([SearchChoice].self, forKey: .choices) ?? []
+        needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         media = try container.decodeIfPresent([SearchMediaResult].self, forKey: .media) ?? []
         latencyMS = try container.decodeIfPresent(Int.self, forKey: .latencyMS) ?? 0
     }
@@ -1367,11 +1458,27 @@ public final class APIClient {
         return try await post("/api/agent/chat", body: body)
     }
 
-    public func querySearch(_ query: String, limit: Int = 10) async throws -> SearchQueryResponse {
-        try await post("/api/search/query", body: [
+    public func querySearch(
+        _ query: String,
+        limit: Int = 10,
+        sourceID: String? = nil,
+        pathPrefix: String? = nil,
+        documentID: String? = nil
+    ) async throws -> SearchQueryResponse {
+        var body: [String: Any] = [
             "query": query,
             "limit": limit
-        ])
+        ]
+        if let sourceID, !sourceID.isEmpty {
+            body["source_id"] = sourceID
+        }
+        if let pathPrefix, !pathPrefix.isEmpty {
+            body["path_prefix"] = pathPrefix
+        }
+        if let documentID, !documentID.isEmpty {
+            body["document_id"] = documentID
+        }
+        return try await post("/api/search/query", body: body)
     }
 
     public func fetchSearchSources() async throws -> [SearchSource] {

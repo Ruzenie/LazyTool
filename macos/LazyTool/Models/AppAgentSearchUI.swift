@@ -30,11 +30,36 @@ public struct AppAgentCitationSource: Identifiable, Codable, Equatable {
         knowledge.map {
             AppAgentCitationSource(
                 id: $0.id,
-                title: $0.title,
-                detail: "LazyTool 内部数据",
+                title: $0.relativePath ?? $0.title,
+                detail: sourceDetail(for: $0),
                 snippet: $0.content
             )
         }
+    }
+
+    public static func sources(from hits: [SearchHit]) -> [AppAgentCitationSource] {
+        hits.map {
+            AppAgentCitationSource(
+                id: $0.citationID,
+                title: $0.relativePath ?? $0.title,
+                detail: [$0.sourceTitle, $0.parentPath].compactMap { value in
+                    guard let value, !value.isEmpty else { return nil }
+                    return value
+                }.joined(separator: " / "),
+                snippet: $0.snippet
+            )
+        }
+    }
+
+    private static func sourceDetail(for item: AppAgentKnowledgeItem) -> String {
+        let detail = [item.sourceTitle, item.parentPath].compactMap { value in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }.joined(separator: " / ")
+        if !detail.isEmpty {
+            return detail
+        }
+        return "LazyTool 内部数据"
     }
 }
 
@@ -103,7 +128,7 @@ public enum AppAgentSearchIntent {
         if actionWords.contains(where: { value.contains($0) }) {
             return false
         }
-        let searchWords = ["搜索", "查找", "查询", "查一下", "找一下", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup"]
+        let searchWords = ["搜索", "查找", "查询", "查一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup"]
         return searchWords.contains(where: { value.contains($0) })
     }
 }
@@ -111,6 +136,35 @@ public enum AppAgentSearchIntent {
 public enum AppAgentSearchResult {
     public static func shouldShowNavigation(searchPerformed: Bool, sources: [AppAgentCitationSource]) -> Bool {
         searchPerformed && !sources.isEmpty
+    }
+}
+
+public enum AppAgentMessageActionFeedback: Equatable {
+    case copied
+
+    public var title: String {
+        switch self {
+        case .copied: "已复制"
+        }
+    }
+}
+
+public struct AppAgentMessageDeleteConfirmation: Equatable {
+    public let title: String
+    public let message: String
+    public let destructiveTitle: String
+    public let cancelTitle: String
+
+    public init(role: AppAgentMessageRole) {
+        title = "删除这条消息？"
+        destructiveTitle = "删除"
+        cancelTitle = "取消"
+        message = switch role {
+        case .user:
+            "只会删除这条用户消息，不会删除后续 AI 回复。"
+        case .assistant:
+            "只会删除这条 AI 回复，不会删除前后的聊天记录。"
+        }
     }
 }
 

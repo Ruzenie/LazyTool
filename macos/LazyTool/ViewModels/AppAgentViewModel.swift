@@ -49,6 +49,27 @@ public struct AppAgentSession: Identifiable, Equatable, Codable {
     }
 }
 
+public struct AppAgentSessionPersistence {
+    public let sessionsURL: URL
+    public let actionDecisionsURL: URL
+
+    public init(directory: URL? = nil) {
+        let base = directory ?? Self.defaultDirectory
+        sessionsURL = base.appendingPathComponent("agent_sessions.json")
+        actionDecisionsURL = base.appendingPathComponent("agent_action_decisions.json")
+    }
+
+    public static var live: AppAgentSessionPersistence {
+        AppAgentSessionPersistence()
+    }
+
+    private static var defaultDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool", isDirectory: true)
+    }
+}
+
 public enum AppAgentActionDecision: String, Codable {
     case pending
     case confirmed
@@ -122,15 +143,19 @@ public final class AppAgentViewModel {
     public var citationSources: [AppAgentCitationSource] = []
     public var lastSearchPerformed = false
     public var searchMedia: [SearchMediaResult] = []
+    public var searchChoices: [SearchChoice] = []
     public var activeSearchProgress: AppAgentSearchProgress?
     public var config: AppAgentConfig?
+    public var lastSearchQuery = ""
 
     private let apiClient: APIClient
+    private let persistence: AppAgentSessionPersistence
 
-    public init(apiClient: APIClient) {
+    public init(apiClient: APIClient, persistence: AppAgentSessionPersistence = .live) {
         self.apiClient = apiClient
-        self.sessions = Self.loadPersistedSessions()
-        self.actionDecisions = Self.loadPersistedActionDecisions()
+        self.persistence = persistence
+        self.sessions = Self.loadPersistedSessions(from: persistence.sessionsURL)
+        self.actionDecisions = Self.loadPersistedActionDecisions(from: persistence.actionDecisionsURL)
         self.selectedSessionID = nil
     }
 
@@ -149,6 +174,8 @@ public final class AppAgentViewModel {
         lastSearchPerformed = false
         citationSources = []
         searchMedia = []
+        searchChoices = []
+        lastSearchQuery = ""
     }
 
     public func selectSession(_ id: String) {
@@ -158,6 +185,8 @@ public final class AppAgentViewModel {
         lastSearchPerformed = false
         citationSources = []
         searchMedia = []
+        searchChoices = []
+        lastSearchQuery = ""
     }
 
     public func deleteSession(_ id: String) {
@@ -173,6 +202,8 @@ public final class AppAgentViewModel {
             lastSearchPerformed = false
             citationSources = []
             searchMedia = []
+            searchChoices = []
+            lastSearchQuery = ""
         }
         persistSessions()
         persistActionDecisions()
@@ -219,6 +250,41 @@ public final class AppAgentViewModel {
 
     @MainActor
     public func send(_ text: String) async -> AppAgentResponse? {
+        await send(text, appendUserMessage: true)
+    }
+
+    @MainActor
+    public func rethinkAssistantMessage(_ messageID: UUID) async -> AppAgentResponse? {
+        guard !isSending,
+              let sessionIndex = selectedSessionIndex(),
+              let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }),
+              sessions[sessionIndex].messages[messageIndex].role == .assistant,
+              let previousUser = sessions[sessionIndex].messages[..<messageIndex].last(where: { $0.role == .user }) else {
+            return nil
+        }
+        sessions[sessionIndex].messages.remove(at: messageIndex)
+        sessions[sessionIndex].updatedAt = Date()
+        persistSessions()
+        return await send(previousUser.content, appendUserMessage: false)
+    }
+
+    public func deleteMessage(_ messageID: UUID) {
+        guard let sessionIndex = selectedSessionIndex(),
+              let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
+            return
+        }
+        sessions[sessionIndex].messages.remove(at: messageIndex)
+        sessions[sessionIndex].updatedAt = Date()
+        actionDecisions = actionDecisions.filter { key, _ in
+            guard let actionMessageID = key.split(separator: "|").first else { return true }
+            return String(actionMessageID) != messageID.uuidString
+        }
+        persistSessions()
+        persistActionDecisions()
+    }
+
+    @MainActor
+    private func send(_ text: String, appendUserMessage: Bool) async -> AppAgentResponse? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return nil }
 
@@ -228,14 +294,17 @@ public final class AppAgentViewModel {
         let history = sessions[sessionIndex].messages.suffix(30).map {
             AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
         }
-        let wantsSearch = AppAgentSearchIntent.shouldSearch(trimmed)
-        appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
-        updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
+        if appendUserMessage {
+            appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
+            updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
+        }
         isSending = true
-        activeSearchProgress = wantsSearch ? .pending(query: trimmed) : nil
+        activeSearchProgress = nil
         lastSearchPerformed = false
         citationSources = []
         searchMedia = []
+        searchChoices = []
+        lastSearchQuery = ""
         errorMessage = nil
         defer {
             isSending = false
@@ -247,9 +316,11 @@ public final class AppAgentViewModel {
             lastProvider = response.provider
             lastKnowledge = response.knowledge
             lastSearchPerformed = response.searchPerformed
+            lastSearchQuery = response.searchPerformed ? trimmed : ""
+            searchChoices = response.searchChoices
             citationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
             if response.searchPerformed {
-                searchMedia = (try? await apiClient.querySearch(trimmed, limit: 10).media) ?? []
+                searchMedia = response.needsSelection ? [] : ((try? await apiClient.querySearch(trimmed, limit: 10).media) ?? [])
             }
             if response.searchPerformed {
                 activeSearchProgress = .started(
@@ -294,6 +365,58 @@ public final class AppAgentViewModel {
         }
     }
 
+    @MainActor
+    public func selectSearchChoice(_ choice: SearchChoice) async {
+        guard !isSending else { return }
+        let query = lastSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let sessionIndex = ensureSelectedSessionIndex() else { return }
+        let sessionID = sessions[sessionIndex].id
+        isSending = true
+        activeSearchProgress = .pending(query: query)
+        errorMessage = nil
+        defer {
+            isSending = false
+            activeSearchProgress = nil
+        }
+
+        do {
+            let result = try await apiClient.querySearch(
+                query,
+                limit: 8,
+                sourceID: choice.sourceID,
+                pathPrefix: choice.pathPrefix,
+                documentID: choice.documentID
+            )
+            lastSearchPerformed = true
+            searchChoices = []
+            citationSources = AppAgentCitationSource.sources(from: result.hits)
+            searchMedia = result.media
+            let text = selectedChoiceAnswer(query: query, choice: choice, hits: result.hits)
+            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
+            appendMessage(assistantMessage, to: sessionIndex)
+            Task {
+                await revealAssistantMessage(sessionID: sessionID, messageID: assistantMessage.id, text: text)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
+            appendMessage(assistantMessage, to: sessionIndex)
+            Task {
+                await revealAssistantMessage(
+                    sessionID: sessionID,
+                    messageID: assistantMessage.id,
+                    text: "限定到 \(choice.relativePath ?? choice.title) 后搜索失败：\(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    private func selectedSessionIndex() -> Int? {
+        guard let selectedSessionID else { return nil }
+        return sessions.firstIndex { $0.id == selectedSessionID }
+    }
+
     private func ensureSelectedSessionIndex() -> Int? {
         if let selectedSessionID,
            let index = sessions.firstIndex(where: { $0.id == selectedSessionID }) {
@@ -318,6 +441,20 @@ public final class AppAgentViewModel {
         persistSessions()
     }
 
+    private func selectedChoiceAnswer(query: String, choice: SearchChoice, hits: [SearchHit]) -> String {
+        guard !hits.isEmpty else {
+            return "已限定到 \(choice.relativePath ?? choice.title)，但没有找到足够证据。"
+        }
+        var lines = [
+            "已限定到 \(choice.relativePath ?? choice.title)。"
+        ]
+        for (index, hit) in hits.prefix(4).enumerated() {
+            let label = hit.relativePath ?? hit.title
+            lines.append("[\(index + 1)] \(label)：\(hit.snippet)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     @MainActor
     private func revealAssistantMessage(sessionID: String, messageID: UUID, text: String) async {
         guard !text.isEmpty else { return }
@@ -334,8 +471,8 @@ public final class AppAgentViewModel {
         persistSessions()
     }
 
-    private static func loadPersistedSessions() -> [AppAgentSession] {
-        guard let data = try? Data(contentsOf: sessionsURL) else { return [] }
+    private static func loadPersistedSessions(from url: URL) -> [AppAgentSession] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([AppAgentSession].self, from: data)) ?? []
@@ -345,35 +482,21 @@ public final class AppAgentViewModel {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(sessions) else { return }
-        let directory = Self.sessionsURL.deletingLastPathComponent()
+        let directory = persistence.sessionsURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: Self.sessionsURL, options: .atomic)
+        try? data.write(to: persistence.sessionsURL, options: .atomic)
     }
 
-    private static func loadPersistedActionDecisions() -> [String: AppAgentActionDecision] {
-        guard let data = try? Data(contentsOf: actionDecisionsURL) else { return [:] }
+    private static func loadPersistedActionDecisions(from url: URL) -> [String: AppAgentActionDecision] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
         return (try? JSONDecoder().decode([String: AppAgentActionDecision].self, from: data)) ?? [:]
     }
 
     private func persistActionDecisions() {
         guard let data = try? JSONEncoder().encode(actionDecisions) else { return }
-        let directory = Self.actionDecisionsURL.deletingLastPathComponent()
+        let directory = persistence.actionDecisionsURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: Self.actionDecisionsURL, options: .atomic)
-    }
-
-    private static var sessionsURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("LazyTool", isDirectory: true)
-            .appendingPathComponent("agent_sessions.json")
-    }
-
-    private static var actionDecisionsURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("LazyTool", isDirectory: true)
-            .appendingPathComponent("agent_action_decisions.json")
+        try? data.write(to: persistence.actionDecisionsURL, options: .atomic)
     }
 
     private func actionDecisionKey(messageID: UUID, action: AppAgentAction) -> String {

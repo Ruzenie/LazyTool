@@ -2,11 +2,13 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +64,197 @@ func TestSearchAPICreatesIndexesAndQueriesFolderSource(t *testing.T) {
 	}
 	if response.Hits[0].CitationID == "" || response.Hits[0].Title != "search.md" {
 		t.Fatalf("bad hit: %#v", response.Hits[0])
+	}
+}
+
+func TestSearchAPIReturnsFileChoicesForAmbiguousFolderMatches(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "课程A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "课程B"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程A", "实验一.md"), []byte("实验一 报告放在课程A目录。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程B", "实验一.md"), []byte("实验一 报告放在课程B目录。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{searchStore: searchStore}
+	router := server.Router()
+
+	createBody := bytes.NewBufferString(`{"type":"folder","title":"课程资料","path":"` + root + `","enabled":true}`)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/search/sources", createBody))
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create source status = %d body = %s", createRec.Code, createRec.Body.String())
+	}
+	var source search.Source
+	if err := json.Unmarshal(createRec.Body.Bytes(), &source); err != nil {
+		t.Fatal(err)
+	}
+	indexRec := httptest.NewRecorder()
+	router.ServeHTTP(indexRec, httptest.NewRequest(http.MethodPost, "/api/search/index", bytes.NewBufferString(`{"source_id":"`+source.ID+`"}`)))
+	if indexRec.Code != http.StatusOK {
+		t.Fatalf("index status = %d body = %s", indexRec.Code, indexRec.Body.String())
+	}
+
+	queryRec := httptest.NewRecorder()
+	router.ServeHTTP(queryRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"实验一在哪","limit":5}`)))
+	if queryRec.Code != http.StatusOK {
+		t.Fatalf("query status = %d body = %s", queryRec.Code, queryRec.Body.String())
+	}
+	var response search.QueryResponse
+	if err := json.Unmarshal(queryRec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.NeedsSelection || len(response.Choices) != 2 {
+		t.Fatalf("expected two file choices, got %#v", response)
+	}
+	paths := map[string]bool{}
+	for _, choice := range response.Choices {
+		if choice.Kind != "file" || choice.DocumentID == "" || choice.SourceTitle != "课程资料" {
+			t.Fatalf("bad choice: %#v", choice)
+		}
+		paths[choice.RelativePath] = true
+	}
+	if !paths["课程A/实验一.md"] || !paths["课程B/实验一.md"] {
+		t.Fatalf("choices missing relative paths: %#v", response.Choices)
+	}
+}
+
+func TestSearchAPIReturnsDirectoryAndFileChoicesForPathNameMatches(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "实验一"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "课程B"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "实验一", "2023081020-邹锐-实验1.docx"), []byte("binary-ish"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程B", "实验1.docx"), []byte("binary-ish"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{searchStore: searchStore}
+	router := server.Router()
+
+	createBody := bytes.NewBufferString(`{"type":"folder","title":"代码目录","path":"` + root + `","enabled":true}`)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/search/sources", createBody))
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create source status = %d body = %s", createRec.Code, createRec.Body.String())
+	}
+	var source search.Source
+	if err := json.Unmarshal(createRec.Body.Bytes(), &source); err != nil {
+		t.Fatal(err)
+	}
+	indexRec := httptest.NewRecorder()
+	router.ServeHTTP(indexRec, httptest.NewRequest(http.MethodPost, "/api/search/index", bytes.NewBufferString(`{"source_id":"`+source.ID+`"}`)))
+	if indexRec.Code != http.StatusOK {
+		t.Fatalf("index status = %d body = %s", indexRec.Code, indexRec.Body.String())
+	}
+
+	queryRec := httptest.NewRecorder()
+	router.ServeHTTP(queryRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"实验一在哪","limit":10}`)))
+	if queryRec.Code != http.StatusOK {
+		t.Fatalf("query status = %d body = %s", queryRec.Code, queryRec.Body.String())
+	}
+	var response search.QueryResponse
+	if err := json.Unmarshal(queryRec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.NeedsSelection {
+		t.Fatalf("expected choices for ambiguous path matches, got %#v", response)
+	}
+	if !hasSearchChoice(response.Choices, "folder", "实验一") {
+		t.Fatalf("missing folder choice: %#v", response.Choices)
+	}
+	if !hasSearchChoice(response.Choices, "file", "实验一/2023081020-邹锐-实验1.docx") {
+		t.Fatalf("missing docx file-name choice: %#v", response.Choices)
+	}
+}
+
+func TestSearchAPIRestrictsQueryToSelectedDocument(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "课程A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "课程B"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程A", "实验一.md"), []byte("实验一 Alpha 只在课程A。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程B", "实验一.md"), []byte("实验一 Beta 只在课程B。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{searchStore: searchStore}
+	router := server.Router()
+
+	createBody := bytes.NewBufferString(`{"type":"folder","title":"课程资料","path":"` + root + `","enabled":true}`)
+	createRec := httptest.NewRecorder()
+	router.ServeHTTP(createRec, httptest.NewRequest(http.MethodPost, "/api/search/sources", createBody))
+	if createRec.Code != http.StatusOK {
+		t.Fatalf("create source status = %d body = %s", createRec.Code, createRec.Body.String())
+	}
+	var source search.Source
+	if err := json.Unmarshal(createRec.Body.Bytes(), &source); err != nil {
+		t.Fatal(err)
+	}
+	indexRec := httptest.NewRecorder()
+	router.ServeHTTP(indexRec, httptest.NewRequest(http.MethodPost, "/api/search/index", bytes.NewBufferString(`{"source_id":"`+source.ID+`"}`)))
+	if indexRec.Code != http.StatusOK {
+		t.Fatalf("index status = %d body = %s", indexRec.Code, indexRec.Body.String())
+	}
+	firstRec := httptest.NewRecorder()
+	router.ServeHTTP(firstRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"实验一","limit":5}`)))
+	var first search.QueryResponse
+	if err := json.Unmarshal(firstRec.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	var selectedID string
+	for _, choice := range first.Choices {
+		if choice.RelativePath == "课程B/实验一.md" {
+			selectedID = choice.DocumentID
+		}
+	}
+	if selectedID == "" {
+		t.Fatalf("missing selectable document: %#v", first.Choices)
+	}
+
+	selectedRec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"query":"实验一","limit":5,"document_id":"` + selectedID + `"}`)
+	router.ServeHTTP(selectedRec, httptest.NewRequest(http.MethodPost, "/api/search/query", body))
+	if selectedRec.Code != http.StatusOK {
+		t.Fatalf("selected query status = %d body = %s", selectedRec.Code, selectedRec.Body.String())
+	}
+	var selected search.QueryResponse
+	if err := json.Unmarshal(selectedRec.Body.Bytes(), &selected); err != nil {
+		t.Fatal(err)
+	}
+	if selected.NeedsSelection || len(selected.Hits) != 1 {
+		t.Fatalf("expected selected document hit without choices, got %#v", selected)
+	}
+	if selected.Hits[0].RelativePath != "课程B/实验一.md" || !strings.Contains(selected.Hits[0].Snippet, "Beta") {
+		t.Fatalf("selected query returned wrong file: %#v", selected.Hits)
 	}
 }
 
@@ -139,6 +332,22 @@ func TestSearchAPIIndexesAppDataSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer coreStore.Close()
+	if err := coreStore.SaveDevice(core.Device{
+		ID:       "local-mac",
+		Name:     "开发 MacBook",
+		Platform: "macos",
+		Status:   "online",
+		Meta: `{
+			"Apps":[{"BundleID":"com.apple.Safari","Name":"Safari","PID":101,"IsFront":true}],
+			"Processes":[
+				{"PID":202,"PPID":1,"Name":"Codex","Command":"/usr/local/bin/codex","Args":"--project LazyTool","WorkingDir":"/Users/ruzenie/code/偷懒工具","CPUPercent":1.2,"MemoryPercent":0.8,"Kind":"agent","IsAgent":true},
+				{"PID":303,"PPID":1,"Name":"node","Command":"/usr/local/bin/node","Args":"vite --host 127.0.0.1","Kind":"dev","IsAgent":false}
+			]
+		}`,
+		LastSeen: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := coreStore.SaveTaskResult(core.TaskResult{
 		TaskID:    "manual-search-engine",
 		Output:    "AI 搜索引擎使用 FTS5 索引任务历史。",
@@ -195,6 +404,72 @@ func TestSearchAPIIndexesAppDataSource(t *testing.T) {
 	if !hasSearchHitTitle(response.Hits, "任务 manual-search-engine") {
 		t.Fatalf("expected task search hit, got %#v", response.Hits)
 	}
+
+	deviceRec := httptest.NewRecorder()
+	router.ServeHTTP(deviceRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"Safari Codex LazyTool","limit":5}`)))
+	if deviceRec.Code != http.StatusOK {
+		t.Fatalf("query device source status = %d body = %s", deviceRec.Code, deviceRec.Body.String())
+	}
+	var deviceResponse search.QueryResponse
+	if err := json.Unmarshal(deviceRec.Body.Bytes(), &deviceResponse); err != nil {
+		t.Fatal(err)
+	}
+	if !hasSearchHitTitle(deviceResponse.Hits, "设备 开发 MacBook") {
+		t.Fatalf("expected device search hit, got %#v", deviceResponse.Hits)
+	}
+}
+
+func TestSearchAPIReindexAppDataRemovesDeletedTasks(t *testing.T) {
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	if err := coreStore.SaveTaskResult(core.TaskResult{
+		TaskID:    "manual-smoke-test",
+		Output:    "冒烟测试残留不应该在删除后被搜索到。",
+		Status:    "success",
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{
+		store:              coreStore,
+		searchStore:        searchStore,
+		discussionSessions: discussion.NewSessionStore(),
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := coreStore.DeleteTaskResult("manual-smoke-test"); err != nil || !deleted {
+		t.Fatalf("delete task deleted=%v err=%v", deleted, err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := searchStore.Query(context.Background(), search.QueryRequest{Query: "冒烟测试残留", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hits) != 0 {
+		t.Fatalf("deleted task remained searchable: %#v", result.Hits)
+	}
 }
 
 func TestAgentSearchResponseIndexesDefaultAppData(t *testing.T) {
@@ -229,6 +504,85 @@ func TestAgentSearchResponseIndexesDefaultAppData(t *testing.T) {
 	}
 	if len(response.Knowledge) == 0 {
 		t.Fatalf("expected app data knowledge, got %#v", response)
+	}
+}
+
+func TestAgentSearchResponseExplainsMissingLocalFolderSources(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{searchStore: searchStore}
+
+	response, ok := server.agentSearchResponse("帮我找一下实验一")
+
+	if !ok || !response.SearchPerformed {
+		t.Fatalf("expected search response, got ok=%v response=%#v", ok, response)
+	}
+	if !strings.Contains(response.Message, "本机目录") || !strings.Contains(response.Message, "添加") {
+		t.Fatalf("message should explain local folder source setup, got %q", response.Message)
+	}
+}
+
+func TestAgentSearchResponseAsksUserToSelectAmbiguousLocalFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "课程A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "课程B"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程A", "实验一.md"), []byte("实验一 课程A。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "课程B", "实验一.md"), []byte("实验一 课程B。"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceFolder, "课程资料", root),
+		Type:    search.SourceFolder,
+		Title:   "课程资料",
+		Path:    root,
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := search.NewFolderIndexer(searchStore).Index(context.Background(), source); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{searchStore: searchStore}
+
+	response, ok := server.agentSearchResponse("实验一在哪")
+
+	if !ok || !response.SearchPerformed || !response.NeedsSelection {
+		t.Fatalf("expected ambiguous file selection, got ok=%v response=%#v", ok, response)
+	}
+	if len(response.SearchChoices) != 2 {
+		t.Fatalf("choices = %#v, want two files", response.SearchChoices)
+	}
+	raw, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	knowledge, _ := payload["knowledge"].([]any)
+	if len(knowledge) == 0 {
+		t.Fatalf("knowledge missing from response: %s", raw)
+	}
+	firstKnowledge, _ := knowledge[0].(map[string]any)
+	if firstKnowledge["source_title"] != "课程资料" {
+		t.Fatalf("knowledge source_title = %#v, want 课程资料; payload=%s", firstKnowledge["source_title"], raw)
 	}
 }
 
@@ -267,6 +621,15 @@ func TestListSearchSourcesKeepsDefaultAppSourceDisabled(t *testing.T) {
 func hasSearchHitTitle(hits []search.Hit, title string) bool {
 	for _, hit := range hits {
 		if hit.Title == title {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSearchChoice(choices []search.SearchChoice, kind, relativePath string) bool {
+	for _, choice := range choices {
+		if choice.Kind == kind && choice.RelativePath == relativePath {
 			return true
 		}
 	}

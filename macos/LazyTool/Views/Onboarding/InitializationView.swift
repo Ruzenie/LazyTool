@@ -383,7 +383,8 @@ public struct InitializationView: View {
             baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
             defaultModel: model,
             protocol: providerProtocol,
-            models: ProviderModelSelection.modelsForSave(defaultModel: model, probedModels: probedModels)
+            models: ProviderModelSelection.modelsForSave(defaultModel: model, probedModels: probedModels),
+            setAsAgentDefault: true
         )
 
         do {

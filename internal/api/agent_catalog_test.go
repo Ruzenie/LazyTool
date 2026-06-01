@@ -84,8 +84,7 @@ func TestAgentCatalogListsSystemAgentsWithEnableMetadata(t *testing.T) {
 }
 
 func TestAgentCatalogPersistsSystemAgentEnabledState(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("LAZYTOOL_APP_SUPPORT_DIR", t.TempDir())
 	server := NewServer(nil, core.NewEventBus(), nil, DiscussionCfg{}, &config.Config{}, "", nil)
 	router := server.Router()
 	t.Cleanup(server.cancel)

@@ -3,6 +3,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -70,6 +71,7 @@ func Load(path string) (*Config, error) {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
 	applyDefaults(&cfg)
+	normalizePaths(&cfg, filepath.Dir(path))
 	return &cfg, nil
 }
 
@@ -182,4 +184,15 @@ func applyDefaults(cfg *Config) {
 		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
 	}
+}
+
+func normalizePaths(cfg *Config, configDir string) {
+	dataDir := strings.TrimSpace(cfg.Server.DataDir)
+	if dataDir == "" || filepath.IsAbs(dataDir) {
+		return
+	}
+	if configDir == "" {
+		configDir = "."
+	}
+	cfg.Server.DataDir = filepath.Clean(filepath.Join(configDir, dataDir))
 }

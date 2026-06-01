@@ -34,9 +34,10 @@ func main() {
 	}
 
 	os.MkdirAll(cfg.Server.DataDir, 0755)
-	store, err := core.NewStore(cfg.Server.DataDir + "/lazy-tool.db")
+	storePath := cfg.Server.DataDir + "/lazy-tool.db"
+	store, err := core.NewStore(storePath)
 	if err != nil {
-		log.Fatalf("open store: %v", err)
+		log.Fatalf("open store %q: %v", storePath, err)
 	}
 	defer store.Close()
 

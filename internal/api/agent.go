@@ -38,16 +38,22 @@ type AgentAction struct {
 }
 
 type AgentKnowledgeItem struct {
-	Title   string `json:"title"`
-	Content string `json:"content"`
+	Title        string `json:"title"`
+	Content      string `json:"content"`
+	SourceTitle  string `json:"source_title,omitempty"`
+	SourceType   string `json:"source_type,omitempty"`
+	RelativePath string `json:"relative_path,omitempty"`
+	ParentPath   string `json:"parent_path,omitempty"`
 }
 
 type AgentChatResponse struct {
-	Message         string               `json:"message"`
-	Actions         []AgentAction        `json:"actions"`
-	Knowledge       []AgentKnowledgeItem `json:"knowledge"`
-	Provider        string               `json:"provider,omitempty"`
-	SearchPerformed bool                 `json:"search_performed"`
+	Message         string                `json:"message"`
+	Actions         []AgentAction         `json:"actions"`
+	Knowledge       []AgentKnowledgeItem  `json:"knowledge"`
+	Provider        string                `json:"provider,omitempty"`
+	SearchPerformed bool                  `json:"search_performed"`
+	NeedsSelection  bool                  `json:"needs_selection"`
+	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
 }
 
 func (s *Server) GetAgentConfig(w http.ResponseWriter, r *http.Request) {
@@ -109,9 +115,9 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	knowledge := s.agentKnowledge()
-	searchPerformed := shouldPerformAgentSearch(req.Message)
+	searchQuery, searchPerformed := s.routeAgentSearchIntent(r.Context(), req.Message)
 	if searchPerformed {
-		if response, ok := s.agentSearchResponse(req.Message); ok {
+		if response, ok := s.agentSearchResponse(searchQuery); ok {
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
@@ -128,7 +134,7 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
 	response.Knowledge = knowledge
-	response.SearchPerformed = searchPerformed && len(response.Actions) == 0
+	response.SearchPerformed = false
 	writeJSON(w, http.StatusOK, response)
 }
 
@@ -140,7 +146,7 @@ func shouldPerformAgentSearch(message string) bool {
 	if containsAny(lower, "打开", "关闭", "关掉", "退出", "杀死", "终止", "设置", "配置", "新建", "创建", "启动", "运行", "执行", "跳转", "刷新", "open ", "close ", "kill ") {
 		return false
 	}
-	return containsAny(lower, "搜索", "查找", "查询", "查一下", "查找一下", "找一下", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup")
+	return containsAny(lower, "搜索", "查找", "查询", "查一下", "查找一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup")
 }
 
 func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
@@ -152,11 +158,40 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 	}
 	result, err := s.searchStore.Query(context.Background(), search.QueryRequest{Query: message, Limit: 8})
 	if err != nil || len(result.Hits) == 0 {
+		if !s.hasEnabledFolderSearchSource() {
+			return AgentChatResponse{
+				Message:         "我只搜索了 LazyTool 内部数据；本机目录检索还没有添加可用目录。请先在设置里的搜索源/知识库添加要搜索的本机目录，例如 /Users/ruzenie/code 或具体项目文件夹，然后重建索引。",
+				Actions:         []AgentAction{},
+				Knowledge:       []AgentKnowledgeItem{},
+				SearchPerformed: true,
+			}, true
+		}
 		return AgentChatResponse{
 			Message:         "没有找到足够证据，无法可靠回答这个问题。",
 			Actions:         []AgentAction{},
 			Knowledge:       []AgentKnowledgeItem{},
 			SearchPerformed: true,
+		}, true
+	}
+	if result.NeedsSelection {
+		knowledge := make([]AgentKnowledgeItem, 0, len(result.Choices))
+		for _, choice := range result.Choices {
+			knowledge = append(knowledge, AgentKnowledgeItem{
+				Title:        choice.RelativePath,
+				Content:      choice.Snippet,
+				SourceTitle:  choice.SourceTitle,
+				SourceType:   string(search.SourceFolder),
+				RelativePath: choice.RelativePath,
+				ParentPath:   choice.ParentPath,
+			})
+		}
+		return AgentChatResponse{
+			Message:         "找到多个可能位置，请先选择一个文件或目录。",
+			Actions:         []AgentAction{},
+			Knowledge:       knowledge,
+			SearchPerformed: true,
+			NeedsSelection:  true,
+			SearchChoices:   result.Choices,
 		}, true
 	}
 	citations := make([]SearchCitation, 0, len(result.Hits))
@@ -169,8 +204,12 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 			Snippet:    hit.Snippet,
 		})
 		knowledge = append(knowledge, AgentKnowledgeItem{
-			Title:   hit.Title,
-			Content: hit.Snippet,
+			Title:        hit.Title,
+			Content:      hit.Snippet,
+			SourceTitle:  hit.SourceTitle,
+			SourceType:   hit.SourceType,
+			RelativePath: hit.RelativePath,
+			ParentPath:   hit.ParentPath,
 		})
 	}
 	return AgentChatResponse{
@@ -179,4 +218,20 @@ func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 	}, true
+}
+
+func (s *Server) hasEnabledFolderSearchSource() bool {
+	if s == nil || s.searchStore == nil {
+		return false
+	}
+	sources, err := s.searchStore.ListSources()
+	if err != nil {
+		return false
+	}
+	for _, source := range sources {
+		if source.Type == search.SourceFolder && source.Enabled && strings.TrimSpace(source.Path) != "" {
+			return true
+		}
+	}
+	return false
 }

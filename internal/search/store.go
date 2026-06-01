@@ -5,7 +5,11 @@ import (
 	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -18,7 +22,7 @@ type Store struct {
 }
 
 func NewStore(dsn string) (*Store, error) {
-	db, err := sqlx.Open("sqlite", dsn)
+	db, err := sqlx.Open("sqlite", sqliteDSN(dsn))
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +44,17 @@ func NewStore(dsn string) (*Store, error) {
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+func sqliteDSN(dsn string) string {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" || trimmed == ":memory:" || strings.HasPrefix(trimmed, "file:") {
+		return dsn
+	}
+	if !filepath.IsAbs(trimmed) {
+		return dsn
+	}
+	return (&url.URL{Scheme: "file", Path: trimmed}).String()
 }
 
 func migrate(db *sqlx.DB) error {
@@ -128,12 +143,35 @@ func (s *Store) GetSource(id string) (Source, bool, error) {
 }
 
 func (s *Store) DeleteSource(id string) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM search_sources WHERE id = ?`, id)
+	tx, err := s.db.BeginTxx(context.Background(), nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM search_chunks_fts WHERE chunk_id IN (
+		SELECT c.id FROM search_chunks c
+		JOIN search_documents d ON d.id = c.document_id
+		WHERE d.source_id = ?
+	)`, id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM search_chunks WHERE document_id IN (
+		SELECT id FROM search_documents WHERE source_id = ?
+	)`, id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(`DELETE FROM search_documents WHERE source_id = ?`, id); err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`DELETE FROM search_sources WHERE id = ?`, id)
 	if err != nil {
 		return false, err
 	}
 	affected, err := res.RowsAffected()
-	return affected > 0, err
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, tx.Commit()
 }
 
 func (s *Store) DocumentBySourceURI(sourceID, uri string) (Document, bool, error) {
@@ -143,6 +181,53 @@ func (s *Store) DocumentBySourceURI(sourceID, uri string) (Document, bool, error
 		return Document{}, false, nil
 	}
 	return document, err == nil, err
+}
+
+func (s *Store) DeleteDocumentsExcept(sourceID string, keepURIs map[string]bool) (int, error) {
+	documents := []Document{}
+	if err := s.db.Select(&documents, `SELECT * FROM search_documents WHERE source_id = ?`, sourceID); err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, document := range documents {
+		if keepURIs[document.URI] {
+			continue
+		}
+		if err := s.deleteDocument(document.ID); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+func (s *Store) DeleteDocumentBySourceURI(sourceID, uri string) (bool, error) {
+	document, ok, err := s.DocumentBySourceURI(sourceID, uri)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := s.deleteDocument(document.ID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) deleteDocument(documentID string) error {
+	tx, err := s.db.BeginTxx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM search_chunks_fts WHERE chunk_id IN (SELECT id FROM search_chunks WHERE document_id = ?)`, documentID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM search_chunks WHERE document_id = ?`, documentID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM search_documents WHERE id = ?`, documentID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ReplaceDocument(document Document, chunks []Chunk) error {
@@ -187,17 +272,22 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 		limit = 10
 	}
 	match := ftsQuery(query)
+	filterSQL, filterArgs := queryFilters(req, "d")
+	args := append([]any{match}, filterArgs...)
+	args = append(args, limit)
 	rows, err := s.db.QueryxContext(ctx, `
-		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id, d.title, d.uri,
+		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id,
+		       s.type AS source_type, s.title AS source_title,
+		       d.title, d.uri, d.metadata,
 		       c.heading, snippet(search_chunks_fts, 3, '', '', '...', 24) AS snippet,
 		       bm25(search_chunks_fts) AS score, d.modified_at AS updated_at, c.text AS text
 		FROM search_chunks_fts
 		JOIN search_chunks c ON c.id = search_chunks_fts.chunk_id
 		JOIN search_documents d ON d.id = c.document_id
 		JOIN search_sources s ON s.id = d.source_id
-		WHERE search_chunks_fts MATCH ? AND s.enabled = 1
+		WHERE search_chunks_fts MATCH ? AND s.enabled = 1`+filterSQL+`
 		ORDER BY score ASC
-		LIMIT ?`, match, limit)
+		LIMIT ?`, args...)
 	if err != nil {
 		return QueryResponse{}, err
 	}
@@ -205,7 +295,8 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 
 	type queryRow struct {
 		Hit
-		Text string `db:"text"`
+		Metadata string `db:"metadata"`
+		Text     string `db:"text"`
 	}
 	hits := []Hit{}
 	media := []MediaResult{}
@@ -216,24 +307,181 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 		}
 		hit := row.Hit
 		hit.CitationID = stableID(hit.SourceID, hit.DocumentID, hit.ChunkID)
+		enrichHitFromMetadata(&hit, row.Metadata)
 		hits = append(hits, hit)
 		media = append(media, ExtractMedia(row.Text, hit.Title, hit.URI, hit.CitationID)...)
 	}
 	if err := rows.Err(); err != nil {
 		return QueryResponse{}, err
 	}
+	pathHits, err := s.queryPathMatches(ctx, req, query, limit)
+	if err != nil {
+		return QueryResponse{}, err
+	}
+	hits = mergeHits(pathHits, hits)
+	rankPathHits(query, hits)
 	if len(hits) == 0 {
-		fallbackHits, fallbackMedia, err := s.queryLikeFallback(ctx, query, limit)
+		fallbackHits, fallbackMedia, err := s.queryLikeFallback(ctx, req, query, limit)
 		if err != nil {
 			return QueryResponse{}, err
 		}
 		hits = fallbackHits
 		media = fallbackMedia
 	}
-	return QueryResponse{Hits: hits, Media: media, LatencyMS: time.Since(start).Milliseconds()}, nil
+	hits = prunePathMetadataHits(hits)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	choices := BuildChoices(hits)
+	return QueryResponse{
+		Hits:           hits,
+		Choices:        choices,
+		NeedsSelection: shouldAskForSelection(req, choices),
+		Media:          media,
+		LatencyMS:      time.Since(start).Milliseconds(),
+	}, nil
 }
 
-func (s *Store) queryLikeFallback(ctx context.Context, query string, limit int) ([]Hit, []MediaResult, error) {
+func (s *Store) queryPathMatches(ctx context.Context, req QueryRequest, query string, limit int) ([]Hit, error) {
+	terms := expandedPathTerms(fallbackTerms(query))
+	if len(terms) == 0 {
+		return nil, nil
+	}
+	candidateLimit := pathCandidateLimit(limit)
+	clauses := make([]string, 0, len(terms))
+	args := make([]any, 0, len(terms)*3+1)
+	relativePathExpr := "json_extract(d.metadata, '$.relative_path')"
+	fileNameExpr := "json_extract(d.metadata, '$.file_name')"
+	parentPathExpr := "json_extract(d.metadata, '$.parent_path')"
+	for _, term := range terms {
+		clauses = append(clauses, "("+relativePathExpr+" LIKE ? OR "+fileNameExpr+" LIKE ? OR c.text LIKE ?)")
+		like := "%" + term + "%"
+		args = append(args, like, like, like)
+	}
+	rankSQL, rankArgs := pathSQLRankExpression(terms, relativePathExpr, fileNameExpr, parentPathExpr)
+	filterSQL, filterArgs := queryFilters(req, "d")
+	args = append(args, filterArgs...)
+	args = append(args, rankArgs...)
+	args = append(args, candidateLimit)
+	rows, err := s.db.QueryxContext(ctx, `
+		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id,
+		       s.type AS source_type, s.title AS source_title,
+		       d.title, d.uri, d.metadata,
+		       c.heading, substr(c.text, 1, 220) AS snippet,
+		       0.0 AS score, d.modified_at AS updated_at, c.text AS text
+		FROM search_documents d
+		JOIN search_sources s ON s.id = d.source_id
+		JOIN search_chunks c ON c.document_id = d.id AND c.ordinal = 0
+		WHERE s.enabled = 1 AND s.type = ? AND json_valid(d.metadata)
+		  AND (`+strings.Join(clauses, " OR ")+`)`+filterSQL+`
+		ORDER BY (`+rankSQL+`) DESC, d.modified_at DESC
+		LIMIT ?`, append([]any{string(SourceFolder)}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type queryRow struct {
+		Hit
+		Metadata string `db:"metadata"`
+		Text     string `db:"text"`
+	}
+	hits := []Hit{}
+	for rows.Next() {
+		var row queryRow
+		if err := rows.StructScan(&row); err != nil {
+			return nil, err
+		}
+		hit := row.Hit
+		hit.CitationID = stableID(hit.SourceID, hit.DocumentID, hit.ChunkID)
+		enrichHitFromMetadata(&hit, row.Metadata)
+		hits = append(hits, hit)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rankPathHits(query, hits)
+	return hits, nil
+}
+
+func pathSQLRankExpression(terms []string, relativePathExpr, fileNameExpr, parentPathExpr string) (string, []any) {
+	args := []any{}
+	parts := []string{"0"}
+	add := func(points int, predicate string, values ...any) {
+		parts = append(parts, fmt.Sprintf("CASE WHEN %s THEN %d ELSE 0 END", predicate, points))
+		args = append(args, values...)
+	}
+	for _, term := range terms {
+		alias := normalizePathTerm(term)
+		if alias == "" {
+			continue
+		}
+		contains := "%" + alias + "%"
+		add(140, fileNameExpr+" = ? OR "+fileNameExpr+" LIKE ?", alias, alias+".%")
+		add(130, relativePathExpr+" = ?", alias)
+		add(110, fileNameExpr+" LIKE ?", contains)
+		add(80, relativePathExpr+" = ? OR "+relativePathExpr+" LIKE ? OR "+relativePathExpr+" LIKE ?",
+			alias,
+			alias+"/%",
+			"%/"+alias+"/%",
+		)
+		add(40, relativePathExpr+" LIKE ?", contains)
+		add(20, parentPathExpr+" LIKE ?", contains)
+	}
+	return strings.Join(parts, " + "), args
+}
+
+func pathCandidateLimit(limit int) int {
+	if limit < 1 {
+		limit = 10
+	}
+	candidateLimit := limit * 8
+	if candidateLimit < 100 {
+		return 100
+	}
+	if candidateLimit > 500 {
+		return 500
+	}
+	return candidateLimit
+}
+
+func expandedPathTerms(terms []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, term := range terms {
+		candidates := append([]string{term}, numericPathAliases(term)...)
+		for _, candidate := range candidates {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "" || seen[candidate] {
+				continue
+			}
+			seen[candidate] = true
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+func mergeHits(groups ...[]Hit) []Hit {
+	seen := map[string]bool{}
+	out := []Hit{}
+	for _, hits := range groups {
+		for _, hit := range hits {
+			key := hit.ChunkID
+			if key == "" {
+				key = hit.DocumentID
+			}
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, hit)
+		}
+	}
+	return out
+}
+
+func (s *Store) queryLikeFallback(ctx context.Context, req QueryRequest, query string, limit int) ([]Hit, []MediaResult, error) {
 	terms := fallbackTerms(query)
 	if len(terms) == 0 {
 		return nil, nil, nil
@@ -244,15 +492,19 @@ func (s *Store) queryLikeFallback(ctx context.Context, query string, limit int) 
 		clauses = append(clauses, "c.text LIKE ?")
 		args = append(args, "%"+term+"%")
 	}
+	filterSQL, filterArgs := queryFilters(req, "d")
+	args = append(args, filterArgs...)
 	args = append(args, limit)
 	rows, err := s.db.QueryxContext(ctx, `
-		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id, d.title, d.uri,
+		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id,
+		       s.type AS source_type, s.title AS source_title,
+		       d.title, d.uri, d.metadata,
 		       c.heading, substr(c.text, 1, 220) AS snippet,
 		       0.0 AS score, d.modified_at AS updated_at, c.text AS text
 		FROM search_chunks c
 		JOIN search_documents d ON d.id = c.document_id
 		JOIN search_sources s ON s.id = d.source_id
-		WHERE (`+strings.Join(clauses, " OR ")+`) AND s.enabled = 1
+		WHERE (`+strings.Join(clauses, " OR ")+`) AND s.enabled = 1`+filterSQL+`
 		ORDER BY d.modified_at DESC
 		LIMIT ?`, args...)
 	if err != nil {
@@ -262,7 +514,8 @@ func (s *Store) queryLikeFallback(ctx context.Context, query string, limit int) 
 
 	type queryRow struct {
 		Hit
-		Text string `db:"text"`
+		Metadata string `db:"metadata"`
+		Text     string `db:"text"`
 	}
 	hits := []Hit{}
 	media := []MediaResult{}
@@ -273,23 +526,131 @@ func (s *Store) queryLikeFallback(ctx context.Context, query string, limit int) 
 		}
 		hit := row.Hit
 		hit.CitationID = stableID(hit.SourceID, hit.DocumentID, hit.ChunkID)
+		enrichHitFromMetadata(&hit, row.Metadata)
 		hits = append(hits, hit)
 		media = append(media, ExtractMedia(row.Text, hit.Title, hit.URI, hit.CitationID)...)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	rankPathHits(query, hits)
 	return hits, media, nil
+}
+
+func rankPathHits(query string, hits []Hit) {
+	if len(hits) < 2 {
+		return
+	}
+	terms := fallbackTerms(query)
+	sort.SliceStable(hits, func(i, j int) bool {
+		left := pathHitRank(hits[i], terms)
+		right := pathHitRank(hits[j], terms)
+		if left != right {
+			return left > right
+		}
+		return hits[i].Score < hits[j].Score
+	})
+}
+
+func pathHitRank(hit Hit, terms []string) int {
+	if hit.SourceType != string(SourceFolder) {
+		return 0
+	}
+	rank := 0
+	name := normalizePathTerm(pathWithoutExtension(hit.FileName))
+	relative := normalizePathTerm(strings.Trim(strings.TrimSpace(hit.RelativePath), "/"))
+	base := normalizePathTerm(pathWithoutExtension(filepath.Base(hit.RelativePath)))
+	parent := normalizePathTerm(hit.ParentPath)
+	for _, term := range terms {
+		normalized := normalizePathTerm(term)
+		if normalized == "" {
+			continue
+		}
+		aliases := append([]string{normalized}, numericPathAliases(normalized)...)
+		best := 0
+		for _, alias := range aliases {
+			alias = normalizePathTerm(alias)
+			points := 0
+			switch {
+			case name == alias || base == alias:
+				points = 140
+			case relative == alias:
+				points = 130
+			case strings.Contains(name, alias) || strings.Contains(base, alias):
+				points = 110
+			case pathSegmentEquals(relative, alias):
+				points = 80
+			case strings.Contains(relative, alias):
+				points = 40
+			case strings.Contains(parent, alias):
+				points = 20
+			}
+			if points > best {
+				best = points
+			}
+		}
+		rank += best
+	}
+	if hit.Kind == "folder" {
+		rank += 5
+	}
+	return rank
+}
+
+func pathSegmentEquals(path, term string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if normalizePathTerm(segment) == term {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizePathTerm(value string) string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	value = strings.Trim(value, `/\`)
+	return strings.TrimSpace(value)
+}
+
+func prunePathMetadataHits(hits []Hit) []Hit {
+	hasContentHit := map[string]bool{}
+	for _, hit := range hits {
+		if !isPathMetadataHit(hit) {
+			hasContentHit[hit.DocumentID] = true
+		}
+	}
+	if len(hasContentHit) == 0 {
+		return hits
+	}
+	pruned := make([]Hit, 0, len(hits))
+	for _, hit := range hits {
+		if isPathMetadataHit(hit) && hasContentHit[hit.DocumentID] {
+			continue
+		}
+		pruned = append(pruned, hit)
+	}
+	return pruned
+}
+
+func isPathMetadataHit(hit Hit) bool {
+	return hit.SourceType == string(SourceFolder) && (hit.Heading == "file" || hit.Heading == "folder")
 }
 
 func fallbackTerms(query string) []string {
 	stopWords := map[string]bool{
 		"搜索": true, "查找": true, "查询": true, "查一下": true, "找一下": true,
+		"看下": true, "看看": true, "在哪": true, "在哪里": true, "哪里": true,
+		"位置": true, "哪个": true, "哪台": true, "有没有": true,
+		"文件": true, "文件夹": true, "目录": true, "路径": true, "名称": true,
+		"名字": true, "命名": true, "叫": true, "带": true, "含": true,
+		"包含": true, "包括": true, "可能": true, "只是": true, "或者": true,
+		"以及": true, "帮我": true,
 		"search": true, "find": true, "lookup": true,
 	}
 	seen := map[string]bool{}
 	terms := []string{}
-	for _, field := range strings.Fields(strings.TrimSpace(query)) {
+	cleaned := cleanFallbackQuery(query, stopWords)
+	for _, field := range strings.Fields(cleaned) {
 		term := strings.TrimSpace(field)
 		if term == "" || stopWords[strings.ToLower(term)] || seen[term] {
 			continue
@@ -298,12 +659,127 @@ func fallbackTerms(query string) []string {
 		terms = append(terms, term)
 	}
 	if len(terms) == 0 {
-		trimmed := strings.TrimSpace(query)
+		trimmed := strings.TrimSpace(cleaned)
 		if trimmed != "" && !stopWords[strings.ToLower(trimmed)] {
 			terms = append(terms, trimmed)
 		}
 	}
 	return terms
+}
+
+func cleanFallbackQuery(query string, stopWords map[string]bool) string {
+	cleaned := strings.TrimSpace(query)
+	for word := range stopWords {
+		cleaned = strings.ReplaceAll(cleaned, word, " ")
+	}
+	replacer := strings.NewReplacer("？", " ", "?", " ", "，", " ", ",", " ", "。", " ", ".", " ", "「", " ", "」", " ", "\"", " ")
+	return strings.Join(strings.Fields(replacer.Replace(cleaned)), " ")
+}
+
+func queryFilters(req QueryRequest, documentAlias string) (string, []any) {
+	clauses := []string{}
+	args := []any{}
+	if value := strings.TrimSpace(req.SourceID); value != "" {
+		clauses = append(clauses, documentAlias+".source_id = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(req.DocumentID); value != "" {
+		clauses = append(clauses, documentAlias+".id = ?")
+		args = append(args, value)
+	}
+	if value := strings.Trim(strings.TrimSpace(req.PathPrefix), "/"); value != "" {
+		relativePathExpr := "CASE WHEN json_valid(" + documentAlias + ".metadata) THEN json_extract(" + documentAlias + ".metadata, '$.relative_path') ELSE '' END"
+		clauses = append(clauses, "("+relativePathExpr+" = ? OR "+relativePathExpr+" LIKE ?)")
+		args = append(args, value, value+"/%")
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " AND " + strings.Join(clauses, " AND "), args
+}
+
+func enrichHitFromMetadata(hit *Hit, metadata string) {
+	if hit == nil {
+		return
+	}
+	var parsed folderDocumentMetadata
+	if err := json.Unmarshal([]byte(strings.TrimSpace(metadata)), &parsed); err != nil {
+		if hit.FileName == "" {
+			hit.FileName = hit.Title
+		}
+		return
+	}
+	hit.Kind = parsed.Kind
+	hit.RelativePath = parsed.RelativePath
+	hit.ParentPath = parsed.ParentPath
+	hit.FileName = parsed.FileName
+	hit.Extension = parsed.Extension
+	if hit.RelativePath != "" {
+		hit.Title = hit.RelativePath
+	}
+}
+
+func BuildChoices(hits []Hit) []SearchChoice {
+	seen := map[string]int{}
+	choices := []SearchChoice{}
+	for _, hit := range hits {
+		if hit.SourceType != string(SourceFolder) {
+			continue
+		}
+		kind := strings.TrimSpace(hit.Kind)
+		if kind == "" {
+			kind = "file"
+		}
+		key := hit.DocumentID
+		if key == "" {
+			key = hit.URI
+		}
+		if existing, ok := seen[key]; ok {
+			if hit.Score < choices[existing].Score {
+				choices[existing].Score = hit.Score
+				choices[existing].Snippet = hit.Snippet
+			}
+			continue
+		}
+		choice := SearchChoice{
+			ID:           stableID("choice", hit.SourceID, key),
+			Kind:         kind,
+			SourceID:     hit.SourceID,
+			SourceTitle:  hit.SourceTitle,
+			Title:        choiceTitle(hit),
+			RelativePath: hit.RelativePath,
+			ParentPath:   hit.ParentPath,
+			Snippet:      hit.Snippet,
+			UpdatedAt:    hit.UpdatedAt,
+			Score:        hit.Score,
+		}
+		if kind == "folder" {
+			choice.PathPrefix = hit.RelativePath
+		} else {
+			choice.DocumentID = hit.DocumentID
+		}
+		seen[key] = len(choices)
+		choices = append(choices, choice)
+	}
+	return choices
+}
+
+func choiceTitle(hit Hit) string {
+	if hit.FileName != "" {
+		return hit.FileName
+	}
+	if hit.RelativePath != "" {
+		parts := strings.Split(hit.RelativePath, "/")
+		return parts[len(parts)-1]
+	}
+	return hit.Title
+}
+
+func shouldAskForSelection(req QueryRequest, choices []SearchChoice) bool {
+	if strings.TrimSpace(req.DocumentID) != "" || strings.TrimSpace(req.PathPrefix) != "" {
+		return false
+	}
+	return len(choices) > 1
 }
 
 func (s *Store) RecordFeedback(feedback Feedback) (Feedback, error) {

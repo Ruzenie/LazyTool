@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -111,5 +113,28 @@ func TestStore_DeleteTaskResult(t *testing.T) {
 	}
 	if deleted {
 		t.Fatal("expected deleted=false for missing task")
+	}
+}
+
+func TestStoreOpensAbsolutePathWithSpaces(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Application Support", "LazyTool", "lazy-tool.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if err := store.SaveTaskResult(TaskResult{TaskID: "space-path", Output: "ok", Status: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := store.ListTaskResults(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].TaskID != "space-path" {
+		t.Fatalf("unexpected results from space path db: %#v", results)
 	}
 }

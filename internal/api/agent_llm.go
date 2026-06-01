@@ -9,6 +9,57 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/config"
 )
 
+type agentIntentRoute struct {
+	Intent string `json:"intent"`
+	Query  string `json:"query"`
+}
+
+func (s *Server) routeAgentSearchIntent(ctx context.Context, message string) (string, bool) {
+	if query, ok := s.llmAgentSearchIntent(ctx, message); ok {
+		return query, true
+	}
+	if shouldPerformAgentSearch(message) {
+		return message, true
+	}
+	return "", false
+}
+
+func (s *Server) llmAgentSearchIntent(ctx context.Context, message string) (string, bool) {
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	s.cfgMu.RUnlock()
+	if llmClient == nil || providerName == "" {
+		return "", false
+	}
+
+	system := `你是 LazyTool 首页 AI 的意图路由器。只返回 JSON，不要 Markdown，不要解释。
+格式：{"intent":"search|app_action|chat|discussion|automation","query":"用于搜索的短查询"}
+判定规则：
+- 用户在问 LazyTool 内部已有信息、任务/讨论/设备/文件/记录/位置/来源/最近内容时，intent=search。
+- 用户让你“定位/找/看下/帮我看/在哪/有没有”某个对象、材料、实验、记录、文件或内容时，即使没有出现“搜索/查找”二字，也先 intent=search，不要先反问。
+- 用户要求打开页面、设置、启动/关闭应用、杀进程、运行执行器或创建规则时，intent=app_action 或 automation。
+- 用户明确要发起多 Agent 讨论时，intent=discussion。
+- 普通闲聊或无法判断时，intent=chat。
+- 只有 intent=search 时填写 query；query 用用户问题中最适合检索的实体和目的，尽量短。`
+	text, err := llmClient.Chat(ctx, providerName, model, system, "用户输入："+message, 120)
+	if err != nil {
+		return "", false
+	}
+	var route agentIntentRoute
+	if err := json.Unmarshal([]byte(extractJSONObject(text)), &route); err != nil {
+		return "", false
+	}
+	if strings.ToLower(strings.TrimSpace(route.Intent)) != "search" {
+		return "", false
+	}
+	query := strings.TrimSpace(route.Query)
+	if query == "" {
+		query = message
+	}
+	return query, true
+}
+
 func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
@@ -82,17 +133,22 @@ func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) stri
 }
 
 func parseAgentJSON(text string) (AgentChatResponse, error) {
-	text = strings.TrimSpace(text)
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start >= 0 && end > start {
-		text = text[start : end+1]
-	}
+	text = extractJSONObject(text)
 	var response AgentChatResponse
 	if err := json.Unmarshal([]byte(text), &response); err != nil {
 		return AgentChatResponse{}, err
 	}
 	return response, nil
+}
+
+func extractJSONObject(text string) string {
+	text = strings.TrimSpace(text)
+	start := strings.Index(text, "{")
+	end := strings.LastIndex(text, "}")
+	if start >= 0 && end > start {
+		return text[start : end+1]
+	}
+	return text
 }
 
 func firstConfiguredProvider(providers map[string]config.Provider) (string, config.Provider) {

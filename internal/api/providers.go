@@ -29,13 +29,14 @@ type ProviderConfigResponse struct {
 }
 
 type UpsertProviderRequest struct {
-	Name         string   `json:"name"`
-	APIKey       *string  `json:"api_key"`
-	ClearAPIKey  bool     `json:"clear_api_key"`
-	BaseURL      string   `json:"base_url"`
-	DefaultModel string   `json:"default_model"`
-	Protocol     string   `json:"protocol"`
-	Models       []string `json:"models"`
+	Name              string   `json:"name"`
+	APIKey            *string  `json:"api_key"`
+	ClearAPIKey       bool     `json:"clear_api_key"`
+	BaseURL           string   `json:"base_url"`
+	DefaultModel      string   `json:"default_model"`
+	Protocol          string   `json:"protocol"`
+	Models            []string `json:"models"`
+	SetAsAgentDefault bool     `json:"set_as_agent_default"`
 }
 
 type ProbeProviderModelsRequest struct {
@@ -157,7 +158,7 @@ func (s *Server) CreateProvider(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.saveProviderLocked(name, provider); err != nil {
+	if err := s.saveProviderWithOptionsLocked(name, provider, req.SetAsAgentDefault); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -181,7 +182,7 @@ func (s *Server) UpsertProvider(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.saveProviderLocked(name, provider); err != nil {
+	if err := s.saveProviderWithOptionsLocked(name, provider, req.SetAsAgentDefault); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -259,6 +260,10 @@ func providerFromRequest(req UpsertProviderRequest, existing config.Provider) (c
 }
 
 func (s *Server) saveProviderLocked(name string, provider config.Provider) error {
+	return s.saveProviderWithOptionsLocked(name, provider, false)
+}
+
+func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Provider, setAsAgentDefault bool) error {
 	if !providerNameRe.MatchString(name) {
 		return errString("provider name must start with a letter or digit and contain only letters, digits, underscore, or dash")
 	}
@@ -266,11 +271,77 @@ func (s *Server) saveProviderLocked(name string, provider config.Provider) error
 		s.cfg.Providers = map[string]config.Provider{}
 	}
 	s.cfg.Providers[name] = provider
+	if setAsAgentDefault {
+		if err := s.setAgentDefaultProviderLocked(name, provider); err != nil {
+			return err
+		}
+	} else {
+		s.ensureAgentDefaultProviderLocked(name, provider)
+	}
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
 		return err
 	}
 	s.rebuildLLMClientLocked()
 	return nil
+}
+
+func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Provider) error {
+	if strings.TrimSpace(provider.APIKey) == "" {
+		return errString("agent provider has no API key")
+	}
+	model := strings.TrimSpace(provider.DefaultModel)
+	if model == "" {
+		return errString("agent model is required")
+	}
+	s.cfg.Agent = config.AgentConfig{
+		Provider: name,
+		Model:    model,
+	}
+	return nil
+}
+
+func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.Provider) {
+	if strings.TrimSpace(provider.APIKey) == "" || strings.TrimSpace(provider.DefaultModel) == "" {
+		return
+	}
+	if providerName, _, _ := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers); providerName != "" {
+		return
+	}
+	s.cfg.Agent = config.AgentConfig{
+		Provider: name,
+		Model:    strings.TrimSpace(provider.DefaultModel),
+	}
+}
+
+func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
+	if s.cfg == nil || len(s.cfg.Providers) == 0 {
+		return false, nil
+	}
+	if providerName, _, _ := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers); providerName != "" {
+		return false, nil
+	}
+	names := make([]string, 0, len(s.cfg.Providers))
+	for name, provider := range s.cfg.Providers {
+		if strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return false, nil
+	}
+	name := names[0]
+	s.cfg.Agent = config.AgentConfig{
+		Provider: name,
+		Model:    strings.TrimSpace(s.cfg.Providers[name].DefaultModel),
+	}
+	if strings.TrimSpace(s.cfgPath) == "" {
+		return true, nil
+	}
+	if err := config.Save(s.cfgPath, s.cfg); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Server) rebuildLLMClientLocked() {

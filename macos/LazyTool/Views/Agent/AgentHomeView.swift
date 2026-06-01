@@ -110,6 +110,8 @@ public struct AgentHomeView: View {
                         AgentMessageBubble(
                             message: message,
                             citationSources: message.id == latestAssistantMessageID ? appState.agentVM.citationSources : [],
+                            searchChoices: message.id == latestAssistantMessageID ? appState.agentVM.searchChoices : [],
+                            showsActionsByDefault: message.id == latestAssistantMessageID && message.role == .assistant,
                             decision: { action in
                                 appState.agentVM.actionDecision(messageID: message.id, action: action)
                             },
@@ -132,6 +134,19 @@ public struct AgentHomeView: View {
                                         action: action,
                                         rememberForLowRisk: remember
                                     )
+                                }
+                            },
+                            onDeleteMessage: { messageID in
+                                appState.agentVM.deleteMessage(messageID)
+                            },
+                            onRethinkMessage: { messageID in
+                                Task {
+                                    _ = await appState.agentVM.rethinkAssistantMessage(messageID)
+                                }
+                            },
+                            onSelectSearchChoice: { choice in
+                                Task {
+                                    await appState.agentVM.selectSearchChoice(choice)
                                 }
                             }
                         )
@@ -500,6 +515,69 @@ private struct AgentSourceCard: View {
     }
 }
 
+private struct AgentSearchChoiceList: View {
+    let choices: [SearchChoice]
+    let onSelect: (SearchChoice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(choices) { choice in
+                Button {
+                    onSelect(choice)
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: choice.kind == "folder" ? "folder" : "doc.text")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.primary)
+                            .frame(width: 28, height: 28)
+                            .background(Theme.primarySoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(choice.relativePath ?? choice.title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(choiceDetail(choice))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(choice.snippet)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 6)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.top, 8)
+                    }
+                    .padding(9)
+                    .background(Theme.raisedBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("限定到这个位置继续搜索")
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func choiceDetail(_ choice: SearchChoice) -> String {
+        [choice.sourceTitle, choice.parentPath].compactMap { value in
+            guard let value, !value.isEmpty else { return nil }
+            return value
+        }.joined(separator: " / ")
+    }
+}
+
 private struct AgentMediaCard: View {
     let media: SearchMediaResult
 
@@ -625,13 +703,6 @@ private struct AgentThinkingBubble: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-                .frame(width: 26, height: 26)
-                .background(Theme.primarySoft)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
             VStack(alignment: .leading, spacing: 8) {
                 if let progress {
                     ForEach(progress.steps) { step in
@@ -718,95 +789,223 @@ private struct ThinkingDots: View {
 private struct AgentMessageBubble: View {
     let message: AppAgentMessage
     let citationSources: [AppAgentCitationSource]
+    let searchChoices: [SearchChoice]
+    let showsActionsByDefault: Bool
     let decision: (AppAgentAction) -> AppAgentActionDecision
     let automationState: (AppAgentAction) -> AppAgentAutomationState?
     let onConfirmKill: (UUID, AppAgentAction) -> Void
     let onCancelAction: (AppAgentAction) -> Void
     let onPrepareAutomation: (UUID, AppAgentAction) -> Void
     let onExecuteAutomation: (UUID, AppAgentAction, Bool) -> Void
+    let onDeleteMessage: (UUID) -> Void
+    let onRethinkMessage: (UUID) -> Void
+    let onSelectSearchChoice: (SearchChoice) -> Void
+
+    @State private var isHovering = false
+    @State private var actionFeedback: AppAgentMessageActionFeedback?
+    @State private var isDeleteConfirmationVisible = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if message.role == .user {
                 Spacer(minLength: 80)
             }
-            if message.role == .assistant {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.primary)
-                    .frame(width: 26, height: 26)
-                    .background(Theme.primarySoft)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                if message.role == .assistant {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(message.content)
-                            .font(.system(size: 13))
-                            .foregroundStyle(Theme.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if !citationSources.isEmpty {
-                            AgentInlineCitations(sources: citationSources)
-                        }
-                    }
-                } else {
-                    Text(message.content)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 5) {
+                bubbleContent
+                if shouldShowMessageActions {
+                    AgentMessageActionBar(
+                        role: message.role,
+                        feedback: actionFeedback,
+                        onCopy: copyMessage,
+                        onRethink: { onRethinkMessage(message.id) },
+                        onDelete: { isDeleteConfirmationVisible = true }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                if !message.actions.isEmpty {
-                    if message.actions.contains(where: { $0.type == "automation_request" }) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(message.actions) { action in
-                                if action.type == "automation_request" {
-                                    AutomationActionCard(
-                                        messageID: message.id,
-                                        action: action,
-                                        state: automationState(action),
-                                        onPrepare: onPrepareAutomation,
-                                        onExecute: onExecuteAutomation
-                                    )
-                                } else {
-                                    AgentActionChip(
-                                        messageID: message.id,
-                                        action: action,
-                                        decision: decision(action),
-                                        onConfirmKill: onConfirmKill,
-                                        onCancelAction: onCancelAction
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            ForEach(message.actions) { action in
-                                AgentActionChip(
-                                    messageID: message.id,
-                                    action: action,
-                                    decision: decision(action),
-                                    onConfirmKill: onConfirmKill,
-                                    onCancelAction: onCancelAction
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, message.role == .user ? 13 : 14)
-            .padding(.vertical, 10)
-            .background(message.role == .user ? Theme.primary : Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(message.role == .user ? Color.clear : Theme.separator, lineWidth: Theme.hairline)
             }
             .frame(maxWidth: 620, alignment: message.role == .user ? .trailing : .leading)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovering = hovering
+                }
+            }
             if message.role == .assistant {
                 Spacer(minLength: 80)
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+        .confirmationDialog(
+            deleteConfirmation.title,
+            isPresented: $isDeleteConfirmationVisible
+        ) {
+            Button(deleteConfirmation.destructiveTitle, role: .destructive) {
+                onDeleteMessage(message.id)
+            }
+            Button(deleteConfirmation.cancelTitle, role: .cancel) {}
+        } message: {
+            Text(deleteConfirmation.message)
+        }
+    }
+
+    private var shouldShowMessageActions: Bool {
+        showsActionsByDefault || isHovering
+    }
+
+    private var deleteConfirmation: AppAgentMessageDeleteConfirmation {
+        AppAgentMessageDeleteConfirmation(role: message.role)
+    }
+
+    private var bubbleContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if message.role == .assistant {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(message.content)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !citationSources.isEmpty {
+                        AgentInlineCitations(sources: citationSources)
+                    }
+                    if !searchChoices.isEmpty {
+                        AgentSearchChoiceList(
+                            choices: searchChoices,
+                            onSelect: onSelectSearchChoice
+                        )
+                    }
+                }
+            } else {
+                Text(message.content)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.actions.isEmpty {
+                messageActionContent
+            }
+        }
+        .padding(.horizontal, message.role == .user ? 13 : 14)
+        .padding(.vertical, 10)
+        .background(message.role == .user ? Theme.primary : Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(message.role == .user ? Color.clear : Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    @ViewBuilder
+    private var messageActionContent: some View {
+        if message.actions.contains(where: { $0.type == "automation_request" }) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(message.actions) { action in
+                    if action.type == "automation_request" {
+                        AutomationActionCard(
+                            messageID: message.id,
+                            action: action,
+                            state: automationState(action),
+                            onPrepare: onPrepareAutomation,
+                            onExecute: onExecuteAutomation
+                        )
+                    } else {
+                        AgentActionChip(
+                            messageID: message.id,
+                            action: action,
+                            decision: decision(action),
+                            onConfirmKill: onConfirmKill,
+                            onCancelAction: onCancelAction
+                        )
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                ForEach(message.actions) { action in
+                    AgentActionChip(
+                        messageID: message.id,
+                        action: action,
+                        decision: decision(action),
+                        onConfirmKill: onConfirmKill,
+                        onCancelAction: onCancelAction
+                    )
+                }
+            }
+        }
+    }
+
+    private func copyMessage() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(message.content, forType: .string)
+        withAnimation(.easeOut(duration: 0.12)) {
+            actionFeedback = .copied
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await MainActor.run {
+                guard actionFeedback == .copied else { return }
+                withAnimation(.easeOut(duration: 0.12)) {
+                    actionFeedback = nil
+                }
+            }
+        }
+    }
+}
+
+private struct AgentMessageActionBar: View {
+    let role: AppAgentMessageRole
+    let feedback: AppAgentMessageActionFeedback?
+    let onCopy: () -> Void
+    let onRethink: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let feedback {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                    Text(feedback.title)
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+                .background(Theme.primarySoft)
+                .clipShape(Capsule())
+                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+            AgentMessageIconButton(icon: "doc.on.doc", help: "复制", action: onCopy)
+            if role == .assistant {
+                AgentMessageIconButton(icon: "arrow.clockwise", help: "重新思考", action: onRethink)
+            }
+            AgentMessageIconButton(icon: "trash", help: "删除", role: .destructive, action: onDelete)
+        }
+        .padding(3)
+        .background(Theme.panelBackground.opacity(0.96))
+        .clipShape(Capsule())
+        .overlay {
+            Capsule()
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 5)
+    }
+}
+
+private struct AgentMessageIconButton: View {
+    let icon: String
+    let help: String
+    var role: ButtonRole?
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: role, action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(role == .destructive ? Theme.danger : Theme.textSecondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
     }
 }
 

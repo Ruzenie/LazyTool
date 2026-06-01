@@ -17,12 +17,16 @@ type deviceMetaApp struct {
 }
 
 type deviceMetaProcess struct {
-	Name    string
-	Command string
-	Args    string
-	PID     int
-	Kind    string
-	IsAgent bool
+	Name          string
+	Command       string
+	Args          string
+	WorkingDir    string
+	PID           int
+	PPID          int
+	Kind          string
+	CPUPercent    float64
+	MemoryPercent float64
+	IsAgent       bool
 }
 
 type deviceMeta struct {

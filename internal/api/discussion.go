@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/agent"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
+	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
 // discussionIDCounter disambiguates session IDs created within the same
@@ -354,6 +355,7 @@ func (s *Server) DeleteDiscussionSession(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "discussion session not found", http.StatusNotFound)
 		return
 	}
+	s.deleteSearchDocument(search.SourceApp, "lazytool://discussions/"+id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
 }
 

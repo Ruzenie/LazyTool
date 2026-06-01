@@ -308,10 +308,12 @@ func sourceFromRequest(id string, req searchSourceRequest) search.Source {
 func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, source search.Source) (search.IndexResult, error) {
 	result := search.IndexResult{}
 	now := time.Now().UTC()
+	seenURIs := map[string]bool{}
 	for _, doc := range s.appSearchDocuments(now) {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		seenURIs[doc.URI] = true
 		documentID := search.NewSourceID(search.SourceApp, doc.URI, doc.Title)
 		document := search.Document{
 			ID:          documentID,
@@ -338,12 +340,33 @@ func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, 
 		result.IndexedDocuments++
 		result.IndexedChunks += len(chunks)
 	}
+	if _, err := store.DeleteDocumentsExcept(source.ID, seenURIs); err != nil {
+		return result, err
+	}
 	source.LastIndexedAt = &now
 	source.Status = search.SourceStatusIdle
 	if err := store.UpsertSource(source); err != nil {
 		return result, err
 	}
 	return result, nil
+}
+
+func (s *Server) deleteSearchDocument(sourceType search.SourceType, uri string) {
+	if s == nil || s.searchStore == nil {
+		return
+	}
+	source, ok, err := s.findSearchSource(sourceType, "LazyTool 内部数据", "")
+	if err != nil || !ok {
+		return
+	}
+	_, _ = s.searchStore.DeleteDocumentBySourceURI(source.ID, uri)
+}
+
+func (s *Server) findSearchSource(sourceType search.SourceType, title, path string) (search.Source, bool, error) {
+	if s == nil || s.searchStore == nil {
+		return search.Source{}, false, nil
+	}
+	return s.searchStore.GetSource(search.NewSourceID(sourceType, title, path))
 }
 
 type appSearchDocument struct {
@@ -366,6 +389,11 @@ func (s *Server) appSearchDocuments(now time.Time) []appSearchDocument {
 		})
 	}
 	if s.store != nil {
+		if devices, err := s.store.ListDevices(); err == nil {
+			for _, device := range devices {
+				documents = append(documents, appDeviceDocument(device, now))
+			}
+		}
 		if tasks, err := s.store.ListTaskResults(50); err == nil {
 			for _, task := range tasks {
 				content := fmt.Sprintf("任务 ID：%s\n状态：%s\n输出：%s", task.TaskID, task.Status, task.Output)
@@ -385,6 +413,73 @@ func (s *Server) appSearchDocuments(now time.Time) []appSearchDocument {
 		}
 	}
 	return documents
+}
+
+func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument {
+	modified := device.LastSeen
+	if modified.IsZero() {
+		modified = fallback
+	}
+	meta := parseDeviceMeta(device.Meta)
+	var body strings.Builder
+	body.WriteString("设备 ID：")
+	body.WriteString(device.ID)
+	body.WriteString("\n名称：")
+	body.WriteString(device.Name)
+	body.WriteString("\n平台：")
+	body.WriteString(device.Platform)
+	body.WriteString("\n状态：")
+	body.WriteString(device.Status)
+	for _, app := range meta.Apps {
+		body.WriteString("\n运行应用：")
+		body.WriteString(app.Name)
+		if app.BundleID != "" {
+			body.WriteString(" bundle:")
+			body.WriteString(app.BundleID)
+		}
+		if app.PID != 0 {
+			body.WriteString(fmt.Sprintf(" pid:%d", app.PID))
+		}
+		if app.IsFront {
+			body.WriteString(" 前台应用")
+		}
+	}
+	for _, process := range meta.Processes {
+		body.WriteString("\n进程：")
+		body.WriteString(process.Name)
+		if process.PID != 0 {
+			body.WriteString(fmt.Sprintf(" pid:%d", process.PID))
+		}
+		if process.PPID != 0 {
+			body.WriteString(fmt.Sprintf(" ppid:%d", process.PPID))
+		}
+		if process.Kind != "" {
+			body.WriteString(" 类型:")
+			body.WriteString(process.Kind)
+		}
+		if process.Command != "" {
+			body.WriteString(" 命令:")
+			body.WriteString(process.Command)
+		}
+		if process.Args != "" {
+			body.WriteString(" 参数:")
+			body.WriteString(process.Args)
+		}
+		if process.WorkingDir != "" {
+			body.WriteString(" 工作目录:")
+			body.WriteString(process.WorkingDir)
+		}
+		if process.IsAgent {
+			body.WriteString(" AI进程 Agent进程")
+		}
+	}
+	return appSearchDocument{
+		URI:        "lazytool://devices/" + device.ID,
+		Title:      "设备 " + device.Name,
+		Content:    body.String(),
+		ModifiedAt: modified,
+		Metadata:   `{"type":"device"}`,
+	}
 }
 
 func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {

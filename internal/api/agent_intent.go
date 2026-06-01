@@ -194,8 +194,6 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 	case containsAny(lower, "规则", "自动化", "懒人", "帮我做", "创建"):
 		addNavigate("rules")
 		actions = append(actions, AgentAction{Type: "start_rule", Payload: map[string]string{}})
-	default:
-		addNavigate("home")
 	}
 
 	return AgentChatResponse{

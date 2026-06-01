@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
 type CreateTaskRequest struct {
@@ -87,6 +88,7 @@ func (s *Server) DeleteTask(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "task not found", http.StatusNotFound)
 		return
 	}
+	s.deleteSearchDocument(search.SourceApp, "lazytool://tasks/"+id)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"task_id": id, "status": "deleted"})
 }

@@ -43,6 +43,16 @@ type Document struct {
 	Metadata    string    `json:"metadata,omitempty" db:"metadata"`
 }
 
+type folderDocumentMetadata struct {
+	Kind         string `json:"kind,omitempty"`
+	IndexVersion int    `json:"index_version,omitempty"`
+	RelativePath string `json:"relative_path"`
+	ParentPath   string `json:"parent_path,omitempty"`
+	FileName     string `json:"file_name"`
+	Extension    string `json:"extension,omitempty"`
+	Size         int64  `json:"size"`
+}
+
 type Chunk struct {
 	ID         string `json:"id" db:"id"`
 	DocumentID string `json:"document_id" db:"document_id"`
@@ -52,27 +62,54 @@ type Chunk struct {
 }
 
 type QueryRequest struct {
-	Query string `json:"query"`
-	Limit int    `json:"limit"`
+	Query      string `json:"query"`
+	Limit      int    `json:"limit"`
+	SourceID   string `json:"source_id,omitempty"`
+	PathPrefix string `json:"path_prefix,omitempty"`
+	DocumentID string `json:"document_id,omitempty"`
 }
 
 type QueryResponse struct {
-	Hits      []Hit         `json:"hits"`
-	Media     []MediaResult `json:"media,omitempty"`
-	LatencyMS int64         `json:"latency_ms"`
+	Hits           []Hit          `json:"hits"`
+	Choices        []SearchChoice `json:"choices,omitempty"`
+	NeedsSelection bool           `json:"needs_selection"`
+	Media          []MediaResult  `json:"media,omitempty"`
+	LatencyMS      int64          `json:"latency_ms"`
 }
 
 type Hit struct {
-	CitationID string    `json:"citation_id" db:"citation_id"`
-	SourceID   string    `json:"source_id" db:"source_id"`
-	DocumentID string    `json:"document_id" db:"document_id"`
-	ChunkID    string    `json:"chunk_id" db:"chunk_id"`
-	Title      string    `json:"title" db:"title"`
-	URI        string    `json:"uri" db:"uri"`
-	Heading    string    `json:"heading,omitempty" db:"heading"`
-	Snippet    string    `json:"snippet" db:"snippet"`
-	Score      float64   `json:"score" db:"score"`
-	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
+	CitationID   string    `json:"citation_id" db:"citation_id"`
+	SourceID     string    `json:"source_id" db:"source_id"`
+	SourceType   string    `json:"source_type,omitempty" db:"source_type"`
+	SourceTitle  string    `json:"source_title,omitempty" db:"source_title"`
+	DocumentID   string    `json:"document_id" db:"document_id"`
+	ChunkID      string    `json:"chunk_id" db:"chunk_id"`
+	Title        string    `json:"title" db:"title"`
+	URI          string    `json:"uri" db:"uri"`
+	Kind         string    `json:"kind,omitempty" db:"kind"`
+	RelativePath string    `json:"relative_path,omitempty" db:"relative_path"`
+	ParentPath   string    `json:"parent_path,omitempty" db:"parent_path"`
+	FileName     string    `json:"file_name,omitempty" db:"file_name"`
+	Extension    string    `json:"extension,omitempty" db:"extension"`
+	Heading      string    `json:"heading,omitempty" db:"heading"`
+	Snippet      string    `json:"snippet" db:"snippet"`
+	Score        float64   `json:"score" db:"score"`
+	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+}
+
+type SearchChoice struct {
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"`
+	SourceID     string    `json:"source_id"`
+	SourceTitle  string    `json:"source_title"`
+	DocumentID   string    `json:"document_id,omitempty"`
+	PathPrefix   string    `json:"path_prefix,omitempty"`
+	Title        string    `json:"title"`
+	RelativePath string    `json:"relative_path,omitempty"`
+	ParentPath   string    `json:"parent_path,omitempty"`
+	Snippet      string    `json:"snippet"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	Score        float64   `json:"score"`
 }
 
 type IndexResult struct {
