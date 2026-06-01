@@ -1,0 +1,58 @@
+# Domain Rules — Go Code Style
+# Visible to agents with capabilities: code-review, quality, regression
+rules:
+  - id: GO-001
+    category: code-review
+    severity: high
+    pattern: '^\s*[a-zA-Z_][a-zA-Z0-9_]*, err := .+\n\s*if err != nil'
+    description: error 返回值未检查 — Go 中忽略 error 是常见的 bug 来源
+    fix: 必须检查 error 返回值，至少记录日志；不允许使用 `_` 忽略 error
+
+  - id: GO-002
+    category: code-review
+    severity: medium
+    pattern: 'defer .+\.Close\(\)(?!.*error)'
+    description: defer Close() 未检查错误 — 可能导致资源泄漏未被发现
+    fix: 检查 Close() 的 error 返回值并记录
+
+  - id: GO-003
+    category: code-review
+    severity: medium
+    pattern: '\.\([^)]+\)(?!.*ok\b)'
+    description: 类型断言未使用 comma-ok 模式 — 断言失败会导致 panic
+    fix: 使用 `value, ok := x.(Type)` 模式
+
+  - id: GO-004
+    category: code-review
+    severity: low
+    pattern: 'context\.Background\(\)'
+    description: 使用 context.Background() 而非传入的 context — 无法响应取消信号
+    fix: 接收 context 参数，使用传入的 ctx 而非 Background()
+
+  - id: GO-005
+    category: code-review
+    severity: medium
+    pattern: 'sync\.Mutex'
+    description: 使用 Mutex — 检查是否有并发安全问题，考虑使用 sync.RWMutex
+    fix: 如果读多写少，使用 RWMutex；确保 Unlock 使用 defer
+
+  - id: GO-006
+    category: code-review
+    severity: medium
+    pattern: 'make\(\[\][a-zA-Z]+,\s*0\)'
+    description: 空的 slice 未预分配容量 — 频繁 append 会导致多次内存分配
+    fix: 使用 make([]T, 0, capacity) 预估容量
+
+  - id: GO-007
+    category: code-review
+    severity: low
+    pattern: 'time\.Sleep\('
+    description: 使用 time.Sleep 做等待 — 不可取消，测试中会导致不稳定
+    fix: 使用 time.After 配合 select，或使用 context.WithTimeout
+
+  - id: GO-008
+    category: general
+    severity: low
+    pattern: 'panic\('
+    description: 使用 panic — 除非是不可恢复的错误，否则应返回 error
+    fix: 改为返回 error；如果确实不可恢复，加注释说明原因
