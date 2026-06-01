@@ -3,6 +3,8 @@ import SwiftUI
 public struct AgentHomeView: View {
     @Bindable public var appState: AppState
     @State private var draft = ""
+    @State private var selectedTab: AgentHomeResultTab = .answer
+    @State private var requestedScrollID: UUID?
     @FocusState private var isInputFocused: Bool
 
     public init(appState: AppState) {
@@ -23,24 +25,30 @@ public struct AgentHomeView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            AppMarkView(size: 26)
-                .frame(width: 32, height: 32)
-                .background(Theme.primarySoft)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("应用驱动 AI")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Text(providerStatus)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
+        ZStack {
+            HStack(spacing: 10) {
+                AppMarkView(size: 26)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("应用驱动 AI")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(providerStatus)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                StatusPill("Agent", color: Theme.primary, icon: "command")
+                if appState.agentVM.isSending {
+                    ProgressView()
+                        .controlSize(.small)
+                }
             }
-            Spacer()
-            StatusPill("Agent", color: Theme.primary, icon: "command")
-            if appState.agentVM.isSending {
-                ProgressView()
-                    .controlSize(.small)
+
+            if shouldShowSearchResults {
+                AgentResultTabs(selectedTab: $selectedTab)
             }
         }
         .padding(.horizontal, 4)
@@ -49,12 +57,46 @@ public struct AgentHomeView: View {
     }
 
     private var conversationArea: some View {
-        ZStack(alignment: .bottom) {
-            messageList
-                .padding(.bottom, 112)
-            inputBar
+        HStack(spacing: 0) {
+            ZStack(alignment: .bottom) {
+                tabContent
+                    .padding(.bottom, 112)
+                inputBar
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if shouldShowSearchResults {
+                AgentQuestionRail(
+                    questionIDs: questionMessageIDs,
+                    activeID: latestQuestionID,
+                    onSelect: { id in
+                        selectedTab = .answer
+                        requestedScrollID = id
+                    }
+                )
+                .frame(width: 52)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: shouldShowSearchResults) { _, visible in
+            if !visible {
+                selectedTab = .answer
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch selectedTab {
+        case .answer:
+            messageList
+        case .sources:
+            sourcesContent
+        case .images:
+            mediaContent(kind: .image)
+        case .videos:
+            mediaContent(kind: .video)
+        }
     }
 
     private var messageList: some View {
@@ -67,6 +109,7 @@ public struct AgentHomeView: View {
                     ForEach(appState.agentVM.messages) { message in
                         AgentMessageBubble(
                             message: message,
+                            citationSources: message.id == latestAssistantMessageID ? appState.agentVM.citationSources : [],
                             decision: { action in
                                 appState.agentVM.actionDecision(messageID: message.id, action: action)
                             },
@@ -95,7 +138,7 @@ public struct AgentHomeView: View {
                             .id(message.id)
                     }
                     if isAwaitingAssistantResponse {
-                        AgentThinkingBubble()
+                        AgentThinkingBubble(progress: appState.agentVM.activeSearchProgress)
                             .id(AgentThinkingBubble.viewID)
                     }
                 }
@@ -112,7 +155,86 @@ public struct AgentHomeView: View {
             .onChange(of: appState.agentVM.isSending) { _, _ in
                 scrollToLatest(proxy)
             }
+            .onChange(of: requestedScrollID) { _, id in
+                guard let id else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
         }
+    }
+
+    private var sourcesContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("来源")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    Text("\(appState.agentVM.citationSources.count)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+
+                if appState.agentVM.citationSources.isEmpty {
+                    AgentEmptyResultView(icon: "doc.text.magnifyingglass", title: "暂无来源")
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 220), spacing: 12)],
+                        spacing: 12
+                    ) {
+                        ForEach(Array(appState.agentVM.citationSources.enumerated()), id: \.element.id) { index, source in
+                            AgentSourceCard(index: index + 1, source: source)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 820)
+            .padding(.horizontal, 28)
+            .padding(.top, 18)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func mediaContent(kind: SearchMediaKind) -> some View {
+        let media = appState.agentVM.searchMedia.filter { $0.kind == kind && AppAgentMediaRenderer.isRenderable($0) }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text(kind == .image ? "图片" : "视频")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    Text("\(media.count)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+
+                if media.isEmpty {
+                    AgentEmptyResultView(icon: kind == .image ? "photo" : "play.rectangle", title: kind == .image ? "暂无图片" : "暂无视频")
+                        .frame(maxWidth: .infinity, minHeight: 260)
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 220), spacing: 12)],
+                        spacing: 12
+                    ) {
+                        ForEach(media) { item in
+                            AgentMediaCard(media: item)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: 820)
+            .padding(.horizontal, 28)
+            .padding(.top, 18)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollIndicators(.hidden)
     }
 
     private var emptyState: some View {
@@ -174,6 +296,13 @@ public struct AgentHomeView: View {
         appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user
     }
 
+    private var shouldShowSearchResults: Bool {
+        AppAgentSearchResult.shouldShowNavigation(
+            searchPerformed: appState.agentVM.lastSearchPerformed,
+            sources: appState.agentVM.citationSources
+        )
+    }
+
     private var providerStatus: String {
         if let provider = appState.agentVM.lastProvider {
             return "由 \(provider) 驱动"
@@ -182,6 +311,18 @@ public struct AgentHomeView: View {
             return "\(config.provider) / \(config.model)"
         }
         return "应用知识与本地动作"
+    }
+
+    private var questionMessageIDs: [UUID] {
+        appState.agentVM.messages.filter { $0.role == .user }.map(\.id)
+    }
+
+    private var latestQuestionID: UUID? {
+        questionMessageIDs.last
+    }
+
+    private var latestAssistantMessageID: UUID? {
+        appState.agentVM.messages.last(where: { $0.role == .assistant })?.id
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
@@ -219,8 +360,266 @@ public struct AgentHomeView: View {
     }
 }
 
+private enum AgentHomeResultTab: String, CaseIterable, Identifiable {
+    case answer = "回答"
+    case sources = "来源"
+    case images = "图片"
+    case videos = "视频"
+
+    var id: String { rawValue }
+}
+
+private struct AgentResultTabs: View {
+    @Binding var selectedTab: AgentHomeResultTab
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(AgentHomeResultTab.allCases) { tab in
+                Button {
+                    selectedTab = tab
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(selectedTab == tab ? Theme.primary : Theme.textSecondary)
+                        .frame(minWidth: 58)
+                        .frame(height: 34)
+                        .background(selectedTab == tab ? Theme.primarySoft.opacity(0.9) : Color.clear)
+                        .clipShape(Capsule())
+                        .overlay {
+                            if selectedTab == tab {
+                                Capsule()
+                                    .stroke(Theme.primary.opacity(0.16), lineWidth: Theme.hairline)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Theme.panelBackground)
+        .clipShape(Capsule())
+        .overlay {
+            Capsule()
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 6)
+    }
+}
+
+private struct AgentQuestionRail: View {
+    let questionIDs: [UUID]
+    let activeID: UUID?
+    let onSelect: (UUID) -> Void
+
+    var body: some View {
+        VStack(spacing: 42) {
+            ForEach(questionIDs, id: \.self) { id in
+                Button {
+                    onSelect(id)
+                } label: {
+                    Capsule()
+                        .fill(id == activeID ? Theme.primary : Theme.textTertiary.opacity(0.42))
+                        .frame(width: id == activeID ? 25 : 20, height: 5)
+                        .background {
+                            if id == activeID {
+                                Capsule()
+                                    .fill(Theme.primarySoft)
+                                    .frame(width: 40, height: 22)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .help("跳转到这轮问答")
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .background(Color.clear)
+    }
+}
+
+private struct AgentInlineCitations: View {
+    let sources: [AppAgentCitationSource]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(sources.prefix(4).enumerated()), id: \.element.id) { index, source in
+                HStack(spacing: 4) {
+                    Text("\(index + 1)")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(source.title)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(Theme.primarySoft.opacity(0.75))
+                .clipShape(Capsule())
+                .help(source.snippet)
+            }
+        }
+    }
+}
+
+private struct AgentSourceCard: View {
+    let index: Int
+    let source: AppAgentCitationSource
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(index)")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 22, height: 22)
+                    .background(Theme.primarySoft)
+                    .clipShape(Capsule())
+                Spacer()
+            }
+            Text(source.title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+            Text(source.detail)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+            Text(source.snippet)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(3)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
+private struct AgentMediaCard: View {
+    let media: SearchMediaResult
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            preview
+                .frame(maxWidth: .infinity)
+                .aspectRatio(16 / 10, contentMode: .fit)
+                .background(Theme.hoverBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Theme.separator, lineWidth: Theme.hairline)
+                }
+
+            Text(media.title.isEmpty ? media.kind.rawValue : media.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+
+            if let citationID = media.citationID, !citationID.isEmpty {
+                Text("[\(citationID)]")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(10)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        switch media.kind {
+        case .image:
+            if let image = AppAgentMediaRenderer.image(from: media) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else if let url = AppAgentMediaRenderer.url(from: media) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case let .success(image):
+                        image.resizable().scaledToFill()
+                    case .failure:
+                        mediaFallback(icon: "photo")
+                    case .empty:
+                        ProgressView().controlSize(.small)
+                    @unknown default:
+                        mediaFallback(icon: "photo")
+                    }
+                }
+            } else {
+                mediaFallback(icon: "photo")
+            }
+        case .video:
+            ZStack {
+                if let image = media.thumbnailURL.flatMap({ URL(string: $0) }) {
+                    AsyncImage(url: image) { phase in
+                        switch phase {
+                        case let .success(image):
+                            image.resizable().scaledToFill()
+                        default:
+                            Theme.hoverBackground
+                        }
+                    }
+                } else {
+                    Theme.hoverBackground
+                }
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if let url = AppAgentMediaRenderer.url(from: media) {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
+    }
+
+    private func mediaFallback(icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(Theme.textTertiary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct AgentEmptyResultView: View {
+    let icon: String
+    let title: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+                .frame(width: 48, height: 48)
+                .background(Theme.hoverBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 private struct AgentThinkingBubble: View {
     static let viewID = "agent-thinking-indicator"
+
+    let progress: AppAgentSearchProgress?
 
     @State private var isBreathing = false
 
@@ -233,11 +632,24 @@ private struct AgentThinkingBubble: View {
                 .background(Theme.primarySoft)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            HStack(spacing: 9) {
-                ThinkingDots()
-                Text("思考中")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
+            VStack(alignment: .leading, spacing: 8) {
+                if let progress {
+                    ForEach(progress.steps) { step in
+                        HStack(spacing: 8) {
+                            stepIcon(for: step.phase)
+                            Text(step.title)
+                                .font(.system(size: 12, weight: step.phase == .thinking ? .semibold : .medium))
+                                .foregroundStyle(step.phase == .thinking ? Theme.textPrimary : Theme.textSecondary)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 9) {
+                        ThinkingDots()
+                        Text("思考中")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -264,6 +676,24 @@ private struct AgentThinkingBubble: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
+
+    private func stepIcon(for phase: AppAgentSearchPhase) -> some View {
+        Group {
+            switch phase {
+            case .querying:
+                Image(systemName: "magnifyingglass")
+            case .searching:
+                Image(systemName: "doc.text.magnifyingglass")
+            case .filtering:
+                Image(systemName: "line.3.horizontal.decrease.circle")
+            case .thinking:
+                ThinkingDots()
+            }
+        }
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(phase == .thinking ? Theme.primary : Theme.textTertiary)
+        .frame(width: 28, height: 16)
+    }
 }
 
 private struct ThinkingDots: View {
@@ -287,6 +717,7 @@ private struct ThinkingDots: View {
 
 private struct AgentMessageBubble: View {
     let message: AppAgentMessage
+    let citationSources: [AppAgentCitationSource]
     let decision: (AppAgentAction) -> AppAgentActionDecision
     let automationState: (AppAgentAction) -> AppAgentAutomationState?
     let onConfirmKill: (UUID, AppAgentAction) -> Void
@@ -308,10 +739,22 @@ private struct AgentMessageBubble: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 8) {
-                Text(message.content)
-                    .font(.system(size: 13))
-                    .foregroundStyle(message.role == .user ? .white : Theme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if message.role == .assistant {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(message.content)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !citationSources.isEmpty {
+                            AgentInlineCitations(sources: citationSources)
+                        }
+                    }
+                } else {
+                    Text(message.content)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !message.actions.isEmpty {
                     if message.actions.contains(where: { $0.type == "automation_request" }) {
                         VStack(alignment: .leading, spacing: 6) {

@@ -1,6 +1,11 @@
 package api
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/ruzenie/lazy-tool/internal/search"
+)
 
 func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
 	actions := normalizeAgentActions([]AgentAction{
@@ -89,6 +94,53 @@ func TestHeuristicAgentResponseForOpenFeishu(t *testing.T) {
 		}
 	}
 	t.Fatalf("missing Feishu automation action: %#v", resp.Actions)
+}
+
+func TestShouldPerformAgentSearchForLookupRequest(t *testing.T) {
+	if !shouldPerformAgentSearch("搜索最近讨论里的索引方案") {
+		t.Fatal("expected search request to enable agent search")
+	}
+	if !shouldPerformAgentSearch("帮我查一下最近失败的任务") {
+		t.Fatal("expected lookup request to enable agent search")
+	}
+}
+
+func TestShouldPerformAgentSearchSkipsOperationalRequest(t *testing.T) {
+	if shouldPerformAgentSearch("打开 API 设置") {
+		t.Fatal("settings navigation must not enable agent search")
+	}
+	if shouldPerformAgentSearch("关闭飞书") {
+		t.Fatal("process control must not enable agent search")
+	}
+}
+
+func TestAgentSearchResponseUsesSearchStoreHits(t *testing.T) {
+	store, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	source := search.Source{ID: "docs", Type: search.SourceFolder, Title: "Docs", Path: "/tmp", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := search.Document{ID: "doc1", SourceID: source.ID, URI: "file:///tmp/search.md", Title: "search.md", ContentHash: "h1", ModifiedAt: time.Now()}
+	if err := store.ReplaceDocument(document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "FTS5 支持本地搜索引用"}}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{searchStore: store}
+
+	response, ok := server.agentSearchResponse("搜索 FTS5 本地搜索")
+
+	if !ok {
+		t.Fatal("expected search response")
+	}
+	if !response.SearchPerformed || len(response.Knowledge) != 1 {
+		t.Fatalf("bad search response: %#v", response)
+	}
+	if len(response.Actions) != 0 {
+		t.Fatalf("search response should not include app actions: %#v", response.Actions)
+	}
 }
 
 func hasBrowserOpenURLAction(actions []AgentAction) bool {

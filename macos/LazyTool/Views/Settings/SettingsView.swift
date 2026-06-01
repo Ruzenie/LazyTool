@@ -43,6 +43,14 @@ public struct SettingsView: View {
     @State private var automationError: String?
     @State private var isLoadingAutomation = false
     @State private var automationLoadToken = 0
+    @State private var searchSources: [SearchSource] = []
+    @State private var searchSourceTitle = ""
+    @State private var searchSourcePath = ""
+    @State private var searchNotice: String?
+    @State private var searchError: String?
+    @State private var isLoadingSearchSources = false
+    @State private var isSavingSearchSource = false
+    @State private var indexingSourceIDs: Set<String> = []
 
     public init(section: SettingsCategory, apiClient: APIClient) {
         self.section = section
@@ -64,6 +72,9 @@ public struct SettingsView: View {
             }
             if section == .general || section == .notifications {
                 await loadAutomationData()
+            }
+            if section == .knowledge {
+                await loadSearchSources()
             }
         }
     }
@@ -102,6 +113,8 @@ public struct SettingsView: View {
             apiSection
         case .agentLibrary:
             AgentLibrarySettingsView(apiClient: apiClient)
+        case .knowledge:
+            knowledgeSection
         case .backend:
             backendSection
         case .notifications:
@@ -146,6 +159,72 @@ public struct SettingsView: View {
                     createProviderWizard
                 } else {
                     providerDashboard
+                }
+            }
+        }
+    }
+
+    private var knowledgeSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            settingsPanel("搜索源") {
+                HStack(spacing: 8) {
+                    Spacer()
+                    IconActionButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoadingSearchSources) {
+                        Task { await loadSearchSources() }
+                    }
+                }
+
+                if let searchError {
+                    statusMessage(searchError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+                }
+                if let searchNotice {
+                    statusMessage(searchNotice, color: Theme.success, icon: "checkmark.circle.fill")
+                }
+
+                if isLoadingSearchSources && searchSources.isEmpty {
+                    compactLoadingState("正在加载搜索源")
+                } else if searchSources.isEmpty {
+                    statusMessage("暂无搜索源。LazyTool 内部数据会在后端可用时自动创建。", color: Theme.textTertiary, icon: "doc.text.magnifyingglass")
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(searchSources) { source in
+                            SearchSourceRow(
+                                source: source,
+                                isIndexing: indexingSourceIDs.contains(source.id),
+                                onToggle: {
+                                    Task { await updateSearchSource(source, enabled: !source.enabled) }
+                                },
+                                onIndex: {
+                                    Task { await indexSearchSource(source) }
+                                },
+                                onDelete: source.type == .folder ? {
+                                    Task { await deleteSearchSource(source) }
+                                } : nil
+                            )
+                        }
+                    }
+                }
+            }
+
+            settingsPanel("添加本机目录") {
+                StyledTextInput(
+                    title: "名称",
+                    placeholder: "项目文档",
+                    text: $searchSourceTitle,
+                    width: 420
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("目录")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    DirectoryPickerField("选择要索引的目录", path: $searchSourcePath)
+                }
+                HStack {
+                    Spacer()
+                    PrimaryActionButton(title: isSavingSearchSource ? "添加中" : "添加目录", icon: "folder.badge.plus") {
+                        Task { await createFolderSearchSource() }
+                    }
+                    .disabled(isSavingSearchSource || searchSourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -1291,6 +1370,86 @@ public struct SettingsView: View {
         }
     }
 
+    @MainActor
+    private func loadSearchSources() async {
+        guard !isLoadingSearchSources else { return }
+        isLoadingSearchSources = true
+        searchError = nil
+        defer { isLoadingSearchSources = false }
+        do {
+            searchSources = try await apiClient.fetchSearchSources()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func createFolderSearchSource() async {
+        guard !isSavingSearchSource else { return }
+        let path = searchSourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return }
+        let title = searchSourceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        isSavingSearchSource = true
+        searchError = nil
+        searchNotice = nil
+        defer { isSavingSearchSource = false }
+        do {
+            _ = try await apiClient.createSearchSource(
+                type: .folder,
+                title: title.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : title,
+                path: path
+            )
+            searchSourceTitle = ""
+            searchSourcePath = ""
+            searchNotice = "已添加搜索目录"
+            await loadSearchSources()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func updateSearchSource(_ source: SearchSource, enabled: Bool) async {
+        searchError = nil
+        searchNotice = nil
+        do {
+            _ = try await apiClient.updateSearchSource(source, enabled: enabled)
+            searchNotice = enabled ? "已启用 \(source.title)" : "已停用 \(source.title)"
+            await loadSearchSources()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func deleteSearchSource(_ source: SearchSource) async {
+        searchError = nil
+        searchNotice = nil
+        do {
+            try await apiClient.deleteSearchSource(id: source.id)
+            searchNotice = "已删除 \(source.title)"
+            await loadSearchSources()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func indexSearchSource(_ source: SearchSource) async {
+        guard !indexingSourceIDs.contains(source.id) else { return }
+        indexingSourceIDs.insert(source.id)
+        searchError = nil
+        searchNotice = nil
+        defer { indexingSourceIDs.remove(source.id) }
+        do {
+            let result = try await apiClient.indexSearchSource(id: source.id)
+            searchNotice = "已索引 \(result.indexedDocuments) 个文档，\(result.indexedChunks) 个片段"
+            await loadSearchSources()
+        } catch {
+            searchError = error.localizedDescription
+        }
+    }
+
     private static let defaultProtocols: [ProviderProtocolInfo] = [
         ProviderProtocolInfo(
             id: "anthropic_messages",
@@ -1552,6 +1711,80 @@ private struct AgentProviderOptionButton: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct SearchSourceRow: View {
+    let source: SearchSource
+    let isIndexing: Bool
+    let onToggle: () -> Void
+    let onIndex: () -> Void
+    let onDelete: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(source.enabled ? Theme.primary : Theme.textTertiary)
+                .frame(width: 30, height: 30)
+                .background(source.enabled ? Theme.primarySoft : Theme.hoverBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(source.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    StatusPill(source.enabled ? "启用" : "停用", color: source.enabled ? Theme.success : Theme.textTertiary)
+                }
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 12)
+
+            Toggle("", isOn: Binding(
+                get: { source.enabled },
+                set: { _ in onToggle() }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+
+            IconActionButton(icon: "arrow.triangle.2.circlepath", help: "重建索引", isLoading: isIndexing, action: onIndex)
+
+            if let onDelete {
+                IconActionButton(icon: "trash", help: "删除", action: onDelete)
+            }
+        }
+        .padding(12)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var icon: String {
+        switch source.type {
+        case .app: return "sparkles"
+        case .folder: return "folder"
+        case .network: return "globe"
+        }
+    }
+
+    private var detail: String {
+        if source.type == .folder, let path = source.path, !path.isEmpty {
+            return path
+        }
+        if let lastIndexedAt = source.lastIndexedAt {
+            return "上次索引 \(lastIndexedAt.formatted(date: .abbreviated, time: .shortened))"
+        }
+        return source.type == .app ? "任务、讨论、Agent 会话和应用状态" : source.status
     }
 }
 

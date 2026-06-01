@@ -48,12 +48,29 @@ public struct InitializationView: View {
 
     private var header: some View {
         VStack(spacing: 12) {
-            Image(systemName: statusIcon)
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(statusColor)
-                .frame(width: 54, height: 54)
-                .background(statusColor.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            ZStack(alignment: .bottomTrailing) {
+                AppMarkView(size: 46)
+                    .frame(width: 58, height: 58)
+                    .background(Theme.panelBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                    .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 8)
+
+                Image(systemName: statusIcon)
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+                    .background(statusColor)
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(Theme.workspace, lineWidth: 2)
+                    }
+                    .offset(x: 2, y: 2)
+            }
             VStack(spacing: 5) {
                 Text("初始化 LazyTool")
                     .font(.system(size: 22, weight: .semibold))

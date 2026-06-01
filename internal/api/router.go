@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
@@ -33,6 +35,7 @@ type Server struct {
 	toolService        *tools.Service
 	agentSessions      *agenthost.Manager
 	agentCatalog       *AgentCatalogStore
+	searchStore        *search.Store
 	cancel             context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
@@ -59,6 +62,10 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	if err != nil {
 		discussionStore = discussion.NewSessionStore()
 	}
+	var searchStore *search.Store
+	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
+		searchStore, _ = search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db"))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		store:              store,
@@ -71,6 +78,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		llmClient:          llm,
 		cancel:             cancel,
 		discussionSessions: discussionStore,
+		searchStore:        searchStore,
 		runCancels:         map[string]context.CancelFunc{},
 	}
 	automationDir := userAutomationDirectory()
@@ -116,6 +124,15 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/agent/config", s.GetAgentConfig)
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
+	r.Get("/api/search/sources", s.ListSearchSources)
+	r.Post("/api/search/sources", s.CreateSearchSource)
+	r.Patch("/api/search/sources/{id}", s.UpdateSearchSource)
+	r.Delete("/api/search/sources/{id}", s.DeleteSearchSource)
+	r.Post("/api/search/index", s.IndexSearchSource)
+	r.Get("/api/search/status", s.SearchStatus)
+	r.Post("/api/search/query", s.SearchQuery)
+	r.Post("/api/search/answer", s.SearchAnswer)
+	r.Post("/api/search/feedback", s.SearchFeedback)
 	r.Get("/api/agent-commands", s.ListAgentCommands)
 	r.Get("/api/agent-sessions", s.ListAgentSessions)
 	r.Post("/api/agent-sessions", s.StartAgentSession)

@@ -64,6 +64,109 @@ struct TaskViewModelTests {
     }
 }
 
+@Suite("AppAgent Search UI Tests")
+struct AppAgentSearchUITests {
+    @Test("search progress uses query, source search, evidence filtering, and thinking stages")
+    func searchProgressStagesForPromptAndKnowledge() {
+        let progress = AppAgentSearchProgress.started(
+            query: "AI 搜索架构",
+            sources: [
+                AppAgentCitationSource(title: "LazyTool 讨论记录", detail: "讨论室", snippet: "混合检索、引用、评估"),
+                AppAgentCitationSource(title: "search-architecture.md", detail: "/Documents/Projects", snippet: "FTS5、chunk、metadata")
+            ]
+        )
+
+        #expect(progress.steps.map(\.title) == [
+            "查询「AI 搜索架构」中",
+            "搜索 LazyTool 讨论记录 中",
+            "搜索 search-architecture.md 中",
+            "找到 2 条候选，正在筛选证据",
+            "思考中"
+        ])
+        #expect(progress.steps.map(\.phase) == [.querying, .searching, .searching, .filtering, .thinking])
+    }
+
+    @Test("pending search progress uses internal LazyTool source before response")
+    func pendingSearchProgressUsesInternalSourceBeforeResponse() {
+        let progress = AppAgentSearchProgress.pending(query: "最近讨论了什么")
+
+        #expect(progress.sources.map(\.title) == ["LazyTool 内部数据"])
+        #expect(progress.steps.map(\.title) == [
+            "查询「最近讨论了什么」中",
+            "搜索 LazyTool 内部数据 中",
+            "找到 1 条候选，正在筛选证据",
+            "思考中"
+        ])
+    }
+
+    @Test("knowledge items map to citation sources")
+    func knowledgeItemsMapToCitationSources() {
+        let sources = AppAgentCitationSource.sources(from: [
+            AppAgentKnowledgeItem(title: "系统状态", content: "设备在线，最近任务成功"),
+            AppAgentKnowledgeItem(title: "讨论记录", content: "混合检索和引用方案")
+        ])
+
+        #expect(sources.map(\.title) == ["系统状态", "讨论记录"])
+        #expect(sources.map(\.detail) == ["LazyTool 内部数据", "LazyTool 内部数据"])
+        #expect(sources.map(\.snippet) == ["设备在线，最近任务成功", "混合检索和引用方案"])
+    }
+
+    @Test("search intent only enables search UI for lookup requests")
+    func searchIntentOnlyEnablesSearchUIForLookupRequests() {
+        #expect(AppAgentSearchIntent.shouldSearch("搜索最近讨论里的索引方案"))
+        #expect(AppAgentSearchIntent.shouldSearch("帮我查一下最近失败的任务"))
+        #expect(!AppAgentSearchIntent.shouldSearch("打开 API 设置"))
+        #expect(!AppAgentSearchIntent.shouldSearch("关闭飞书"))
+    }
+
+    @Test("result navigation requires a completed search with citations")
+    func resultNavigationRequiresCompletedSearchWithCitations() {
+        let sources = [
+            AppAgentCitationSource(title: "讨论记录", detail: "LazyTool 内部数据", snippet: "索引方案")
+        ]
+
+        #expect(AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: sources))
+        #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: false, sources: sources))
+        #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: []))
+    }
+
+    @Test("media renderer accepts remote URLs and base64 data URLs")
+    func mediaRendererAcceptsRemoteURLAndBase64DataURL() {
+        let remote = SearchMediaResult(
+            id: "m1",
+            kind: .image,
+            title: "远程图",
+            sourceURL: nil,
+            mediaURL: "https://example.com/a.png",
+            base64Data: nil,
+            mimeType: nil,
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+        let embedded = SearchMediaResult(
+            id: "m2",
+            kind: .video,
+            title: "内嵌视频",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "data:video/mp4;base64,AAAA",
+            mimeType: "video/mp4",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+
+        #expect(AppAgentMediaRenderer.isRenderable(remote))
+        #expect(AppAgentMediaRenderer.isRenderable(embedded))
+        #expect(AppAgentMediaRenderer.decodedData(from: embedded.base64Data) != nil)
+    }
+}
+
 @Suite("HostedAgentSession Tests")
 struct HostedAgentSessionTests {
     @Test("displayTranscript strips terminal control sequences")

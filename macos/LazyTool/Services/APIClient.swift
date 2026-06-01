@@ -731,6 +731,160 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let actions: [AppAgentAction]
     public let knowledge: [AppAgentKnowledgeItem]
     public let provider: String?
+    public let searchPerformed: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case actions
+        case knowledge
+        case provider
+        case searchPerformed = "search_performed"
+    }
+
+    public init(
+        message: String,
+        actions: [AppAgentAction],
+        knowledge: [AppAgentKnowledgeItem],
+        provider: String?,
+        searchPerformed: Bool
+    ) {
+        self.message = message
+        self.actions = actions
+        self.knowledge = knowledge
+        self.provider = provider
+        self.searchPerformed = searchPerformed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        message = try container.decode(String.self, forKey: .message)
+        actions = try container.decodeIfPresent([AppAgentAction].self, forKey: .actions) ?? []
+        knowledge = try container.decodeIfPresent([AppAgentKnowledgeItem].self, forKey: .knowledge) ?? []
+        provider = try container.decodeIfPresent(String.self, forKey: .provider)
+        searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
+    }
+}
+
+public enum SearchMediaKind: String, Decodable, Equatable {
+    case image
+    case video
+}
+
+public struct SearchMediaResult: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let kind: SearchMediaKind
+    public let title: String
+    public let sourceURL: String?
+    public let mediaURL: String?
+    public let base64Data: String?
+    public let mimeType: String?
+    public let thumbnailURL: String?
+    public let width: Int?
+    public let height: Int?
+    public let duration: Double?
+    public let citationID: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case kind
+        case title
+        case sourceURL = "source_url"
+        case mediaURL = "media_url"
+        case base64Data = "base64_data"
+        case mimeType = "mime_type"
+        case thumbnailURL = "thumbnail_url"
+        case width
+        case height
+        case duration
+        case citationID = "citation_id"
+    }
+}
+
+public struct SearchHit: Decodable, Equatable, Identifiable {
+    public let citationID: String
+    public let sourceID: String
+    public let documentID: String
+    public let chunkID: String
+    public let title: String
+    public let uri: String
+    public let heading: String?
+    public let snippet: String
+    public let score: Double
+    public let updatedAt: Date
+
+    public var id: String { chunkID }
+
+    private enum CodingKeys: String, CodingKey {
+        case citationID = "citation_id"
+        case sourceID = "source_id"
+        case documentID = "document_id"
+        case chunkID = "chunk_id"
+        case title
+        case uri
+        case heading
+        case snippet
+        case score
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct SearchQueryResponse: Decodable, Equatable {
+    public let hits: [SearchHit]
+    public let media: [SearchMediaResult]
+    public let latencyMS: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case hits
+        case media
+        case latencyMS = "latency_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hits = try container.decodeIfPresent([SearchHit].self, forKey: .hits) ?? []
+        media = try container.decodeIfPresent([SearchMediaResult].self, forKey: .media) ?? []
+        latencyMS = try container.decodeIfPresent(Int.self, forKey: .latencyMS) ?? 0
+    }
+}
+
+public enum SearchSourceType: String, Codable, Equatable {
+    case app
+    case folder
+    case network
+}
+
+public struct SearchSource: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let type: SearchSourceType
+    public let title: String
+    public let path: String?
+    public let enabled: Bool
+    public let lastIndexedAt: Date?
+    public let status: String
+    public let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case type
+        case title
+        case path
+        case enabled
+        case lastIndexedAt = "last_indexed_at"
+        case status
+        case error
+    }
+}
+
+public struct SearchIndexResult: Decodable, Equatable {
+    public let indexedDocuments: Int
+    public let skippedDocuments: Int
+    public let indexedChunks: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case indexedDocuments = "indexed_documents"
+        case skippedDocuments = "skipped_documents"
+        case indexedChunks = "indexed_chunks"
+    }
 }
 
 public extension JSONDecoder {
@@ -1211,6 +1365,45 @@ public final class APIClient {
             "history": history.map(\.body)
         ]
         return try await post("/api/agent/chat", body: body)
+    }
+
+    public func querySearch(_ query: String, limit: Int = 10) async throws -> SearchQueryResponse {
+        try await post("/api/search/query", body: [
+            "query": query,
+            "limit": limit
+        ])
+    }
+
+    public func fetchSearchSources() async throws -> [SearchSource] {
+        try await get("/api/search/sources")
+    }
+
+    public func createSearchSource(type: SearchSourceType, title: String, path: String, enabled: Bool = true) async throws -> SearchSource {
+        try await post("/api/search/sources", body: [
+            "type": type.rawValue,
+            "title": title,
+            "path": path,
+            "enabled": enabled
+        ])
+    }
+
+    public func updateSearchSource(_ source: SearchSource, enabled: Bool) async throws -> SearchSource {
+        try await patch("/api/search/sources/\(source.id)", body: [
+            "type": source.type.rawValue,
+            "title": source.title,
+            "path": source.path ?? "",
+            "enabled": enabled
+        ])
+    }
+
+    public func deleteSearchSource(id: String) async throws {
+        let _: EmptyResponse = try await delete("/api/search/sources/\(id)")
+    }
+
+    public func indexSearchSource(id: String? = nil) async throws -> SearchIndexResult {
+        try await post("/api/search/index", body: [
+            "source_id": id ?? ""
+        ])
     }
 
     public func createAutomationPreview(from action: AppAgentAction) async throws -> AutomationPreview {

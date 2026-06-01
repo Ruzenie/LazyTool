@@ -119,6 +119,10 @@ public final class AppAgentViewModel {
     public var errorMessage: String?
     public var lastProvider: String?
     public var lastKnowledge: [AppAgentKnowledgeItem] = []
+    public var citationSources: [AppAgentCitationSource] = []
+    public var lastSearchPerformed = false
+    public var searchMedia: [SearchMediaResult] = []
+    public var activeSearchProgress: AppAgentSearchProgress?
     public var config: AppAgentConfig?
 
     private let apiClient: APIClient
@@ -142,12 +146,18 @@ public final class AppAgentViewModel {
     public func startNewSession() {
         selectedSessionID = nil
         errorMessage = nil
+        lastSearchPerformed = false
+        citationSources = []
+        searchMedia = []
     }
 
     public func selectSession(_ id: String) {
         guard sessions.contains(where: { $0.id == id }) else { return }
         selectedSessionID = id
         errorMessage = nil
+        lastSearchPerformed = false
+        citationSources = []
+        searchMedia = []
     }
 
     public func deleteSession(_ id: String) {
@@ -160,6 +170,9 @@ public final class AppAgentViewModel {
         }
         if selectedSessionID == id {
             selectedSessionID = nil
+            lastSearchPerformed = false
+            citationSources = []
+            searchMedia = []
         }
         persistSessions()
         persistActionDecisions()
@@ -215,16 +228,35 @@ public final class AppAgentViewModel {
         let history = sessions[sessionIndex].messages.suffix(30).map {
             AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
         }
+        let wantsSearch = AppAgentSearchIntent.shouldSearch(trimmed)
         appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
         updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
         isSending = true
+        activeSearchProgress = wantsSearch ? .pending(query: trimmed) : nil
+        lastSearchPerformed = false
+        citationSources = []
+        searchMedia = []
         errorMessage = nil
-        defer { isSending = false }
+        defer {
+            isSending = false
+            activeSearchProgress = nil
+        }
 
         do {
             let response = try await apiClient.sendAgentMessage(trimmed, history: history)
             lastProvider = response.provider
             lastKnowledge = response.knowledge
+            lastSearchPerformed = response.searchPerformed
+            citationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
+            if response.searchPerformed {
+                searchMedia = (try? await apiClient.querySearch(trimmed, limit: 10).media) ?? []
+            }
+            if response.searchPerformed {
+                activeSearchProgress = .started(
+                    query: trimmed,
+                    sources: citationSources.isEmpty ? [] : citationSources
+                )
+            }
             config = try? await apiClient.fetchAgentConfig()
             let assistantMessage = AppAgentMessage(
                 role: .assistant,
