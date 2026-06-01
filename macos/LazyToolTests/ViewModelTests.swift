@@ -229,6 +229,40 @@ struct AppAgentSearchUITests {
         #expect(response.searchChoices.first?.relativePath == "课程A/实验一.md")
     }
 
+    @Test("agent response decodes structured memory")
+    func agentResponseDecodesStructuredMemory() throws {
+        let data = """
+        {
+          "message":"ok",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":true,
+          "memory":{
+            "last_intent":"search",
+            "last_pipeline":"search",
+            "last_search_query":"工具模块",
+            "last_resolved_targets":[{
+              "type":"app_module",
+              "title":"工具模块",
+              "uri":"app://module/tools",
+              "path":"internal/api/tools.go",
+              "source_title":"LazyTool 内部数据",
+              "summary":"工具模块位置"
+            }],
+            "active_task":{"topic":"工具模块","status":"answered"},
+            "updated_at":"2026-06-01T06:00:00Z"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder.lazyTool.decode(AppAgentResponse.self, from: data)
+
+        #expect(response.memory.lastPipeline == "search")
+        #expect(response.memory.lastSearchQuery == "工具模块")
+        #expect(response.memory.lastResolvedTargets.first?.path == "internal/api/tools.go")
+        #expect(response.memory.activeTask?.status == "answered")
+    }
+
     @Test("agent response decodes mixed pipeline plan")
     func agentResponseDecodesMixedPipelinePlan() throws {
         let data = """
@@ -364,6 +398,24 @@ struct RuleViewModelTests {
 
 @Suite("AppAgentViewModel Tests")
 struct AppAgentViewModelTests {
+    @Test("app agent session decodes old files with empty draft and memory")
+    func appAgentSessionDecodesOldFilesWithEmptyDraftAndMemory() throws {
+        let json = """
+        [{
+          "id":"s1",
+          "title":"旧会话",
+          "createdAt":"2026-06-01T06:00:00Z",
+          "updatedAt":"2026-06-01T06:00:00Z",
+          "messages":[]
+        }]
+        """.data(using: .utf8)!
+
+        let sessions = try JSONDecoder.lazyTool.decode([AppAgentSession].self, from: json)
+
+        #expect(sessions.first?.draftText == "")
+        #expect(sessions.first?.memory == AppAgentMemory())
+    }
+
     @Test("session persistence uses injected storage directory")
     func sessionPersistenceUsesInjectedStorageDirectory() throws {
         let directory = FileManager.default.temporaryDirectory
@@ -415,6 +467,29 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("session draft persists per selected session")
+    func sessionDraftPersistsPerSelectedSession() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LazyTool-AppAgentDraftTests-\(UUID().uuidString)", isDirectory: true)
+        let persistence = AppAgentSessionPersistence(directory: directory)
+        let vm = AppAgentViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"), persistence: persistence)
+        vm.sessions = [
+            AppAgentSession(id: "s1"),
+            AppAgentSession(id: "s2")
+        ]
+
+        vm.selectedSessionID = "s1"
+        vm.updateSelectedDraft("查工具模块")
+        vm.selectedSessionID = "s2"
+        vm.updateSelectedDraft("查搜索模块")
+
+        let reloaded = AppAgentViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"), persistence: persistence)
+
+        #expect(reloaded.sessions.first(where: { $0.id == "s1" })?.draftText == "查工具模块")
+        #expect(reloaded.sessions.first(where: { $0.id == "s2" })?.draftText == "查搜索模块")
+    }
+
+    @MainActor
     @Test("rethinkAssistantMessage removes answer and resends previous user message")
     func rethinkAssistantMessageRemovesAnswerAndResendsPreviousUserMessage() async throws {
         let userID = UUID()
@@ -448,6 +523,283 @@ struct AppAgentViewModelTests {
         #expect(vm.messages.last?.role == .assistant)
         let body = try #require(recorder.requests["/api/agent/chat"])
         #expect(body["message"] as? String == "原问题")
+    }
+
+    @MainActor
+    @Test("send writes response memory and clears selected draft")
+    func sendWritesResponseMemoryAndClearsSelectedDraft() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"在 internal/api/tools.go",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "memory":{"last_pipeline":"search","last_search_query":"工具模块"}
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", draftText: "在哪里")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("在哪里")
+
+        #expect(vm.sessions.first?.draftText == "")
+        #expect(vm.sessions.first?.memory.lastSearchQuery == "工具模块")
+        let body = try #require(recorder.requests["/api/agent/chat"])
+        #expect(body["session_id"] as? String == "s1")
+    }
+
+    @MainActor
+    @Test("send uses response memory search query for follow-up result state")
+    func sendUsesResponseMemorySearchQueryForFollowUpResultState() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"在工具模块",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":true,
+          "needs_selection":true,
+          "search_choices":[{
+            "id":"choice-tools",
+            "kind":"app_module",
+            "source_id":"lazytool",
+            "source_title":"LazyTool",
+            "document_id":"doc-tools",
+            "title":"工具模块",
+            "relative_path":"internal/api/tools.go",
+            "parent_path":"internal/api",
+            "snippet":"工具模块",
+            "updated_at":"2026-06-01T06:00:00Z",
+            "score":0.9
+          }],
+          "memory":{"last_search_query":"工具模块"}
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("在哪里")
+
+        #expect(vm.lastSearchQuery == "工具模块")
+        #expect(vm.searchResultSessionID == "s1")
+        #expect(vm.searchChoices.first?.title == "工具模块")
+    }
+
+    @MainActor
+    @Test("search result state does not leak after session switch")
+    func searchResultStateDoesNotLeakAfterSessionSwitch() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responseDelay = 0.15
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"原会话搜索回答",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":true,
+          "needs_selection":true,
+          "search_choices":[{
+            "id":"choice-tools",
+            "kind":"app_module",
+            "source_id":"lazytool",
+            "source_title":"LazyTool",
+            "document_id":"doc-tools",
+            "title":"工具模块",
+            "relative_path":"internal/api/tools.go",
+            "parent_path":"internal/api",
+            "snippet":"工具模块",
+            "updated_at":"2026-06-01T06:00:00Z",
+            "score":0.9
+          }],
+          "memory":{"last_search_query":"工具模块"}
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(id: "s1"),
+            AppAgentSession(id: "s2")
+        ]
+        vm.selectedSessionID = "s1"
+
+        let sendTask = Task {
+            await vm.send("在哪里")
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        vm.selectedSessionID = "s2"
+
+        _ = await sendTask.value
+
+        #expect(vm.selectedSessionID == "s2")
+        #expect(vm.searchChoices.isEmpty)
+        #expect(vm.lastSearchPerformed == false)
+        #expect(vm.lastSearchQuery.isEmpty)
+        #expect(vm.searchResultSessionID == nil)
+        let originalMessages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        #expect(originalMessages.map(\.role) == [.user, .assistant])
+    }
+
+    @MainActor
+    @Test("send appends response to original session after session list changes")
+    func sendAppendsResponseToOriginalSessionAfterSessionListChanges() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responseDelay = 0.15
+        recorder.responses["/api/agent/chat"] = """
+        {"message":"原会话回答","actions":[],"knowledge":[],"search_performed":false}
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(id: "s1"),
+            AppAgentSession(id: "s2")
+        ]
+        vm.selectedSessionID = "s1"
+
+        let sendTask = Task {
+            await vm.send("在哪里")
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        vm.sessions.insert(AppAgentSession(id: "inserted"), at: 0)
+
+        _ = await sendTask.value
+
+        let originalMessages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        let insertedMessages = try #require(vm.sessions.first(where: { $0.id == "inserted" })?.messages)
+        #expect(originalMessages.map(\.role) == [.user, .assistant])
+        #expect(insertedMessages.isEmpty)
+    }
+
+    @MainActor
+    @Test("send preserves draft typed during in-flight request")
+    func sendPreservesDraftTypedDuringInFlightRequest() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responseDelay = 0.15
+        recorder.responses["/api/agent/chat"] = """
+        {"message":"回答","actions":[],"knowledge":[],"search_performed":false}
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", draftText: "在哪里")]
+        vm.selectedSessionID = "s1"
+
+        let sendTask = Task {
+            await vm.send("在哪里")
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        vm.updateSelectedDraft("继续查一下")
+
+        _ = await sendTask.value
+
+        #expect(vm.sessions.first?.draftText == "继续查一下")
+    }
+
+    @MainActor
+    @Test("failed send keeps draft")
+    func failedSendKeepsDraft() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", draftText: "在哪里")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("在哪里")
+
+        #expect(vm.sessions.first?.draftText == "在哪里")
+        #expect(vm.sessions.first?.messages.map(\.role) == [.user, .assistant])
+    }
+
+    @MainActor
+    @Test("sendAgentMessage includes session id and memory")
+    func sendAgentMessageIncludesSessionIDAndMemory() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {"message":"ok","actions":[],"knowledge":[],"search_performed":false,"memory":{"last_pipeline":"qa"}}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        _ = try await client.sendAgentMessage(
+            "在哪里",
+            sessionID: "s1",
+            history: [],
+            memory: AppAgentMemory(
+                lastPipeline: "search",
+                lastSearchQuery: "工具模块",
+                lastResolvedTargets: [
+                    AppAgentMemoryTarget(type: "app_module", title: "工具模块", uri: nil, path: "internal/api/tools.go", sourceTitle: nil, summary: nil)
+                ]
+            )
+        )
+
+        let body = try #require(recorder.requests["/api/agent/chat"])
+        #expect(body["session_id"] as? String == "s1")
+        let memory = try #require(body["memory"] as? [String: Any])
+        #expect(memory["last_pipeline"] as? String == "search")
+        #expect(memory["last_search_query"] as? String == "工具模块")
+    }
+
+    @MainActor
+    @Test("sendAgentMessage encodes memory choices with ISO dates")
+    func sendAgentMessageEncodesMemoryChoicesWithISODates() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {"message":"ok","actions":[],"knowledge":[],"search_performed":false,"memory":{"last_pipeline":"qa"}}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        _ = try await client.sendAgentMessage(
+            "在哪里",
+            sessionID: "s1",
+            history: [],
+            memory: AppAgentMemory(
+                lastSearchChoices: [
+                    SearchChoice(
+                        id: "choice-1",
+                        kind: "file",
+                        sourceID: "folder-docs",
+                        sourceTitle: "课程资料",
+                        documentID: "doc-1",
+                        pathPrefix: nil,
+                        title: "实验一.md",
+                        relativePath: "课程A/实验一.md",
+                        parentPath: "课程A",
+                        snippet: "实验一 报告",
+                        updatedAt: Date(timeIntervalSince1970: 1_801_288_800),
+                        score: 0.1
+                    )
+                ]
+            )
+        )
+
+        let body = try #require(recorder.requests["/api/agent/chat"])
+        let memory = try #require(body["memory"] as? [String: Any])
+        let choices = try #require(memory["last_search_choices"] as? [[String: Any]])
+        let updatedAt = try #require(choices.first?["updated_at"])
+        #expect(updatedAt is String)
     }
 
     @MainActor
@@ -500,6 +852,7 @@ struct AppAgentViewModelTests {
                 score: 0
             )
         ]
+        vm.searchResultSessionID = "s1"
 
         await vm.selectSearchChoice(vm.searchChoices[0])
 
@@ -508,6 +861,180 @@ struct AppAgentViewModelTests {
         #expect(vm.searchChoices.isEmpty)
         #expect(vm.citationSources.first?.title == "课程B/实验一.md")
         #expect(vm.messages.last?.role == .assistant)
+    }
+
+    @MainActor
+    @Test("selectSearchChoice stores selected target in memory")
+    func selectSearchChoiceStoresSelectedTargetInMemory() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/search/query"] = """
+        {
+          "hits":[{
+            "citation_id":"c1",
+            "source_id":"folder-docs",
+            "source_type":"folder",
+            "source_title":"课程资料",
+            "document_id":"doc-b",
+            "chunk_id":"chunk-b",
+            "title":"课程B/实验一.md",
+            "uri":"file:///tmp/课程B/实验一.md",
+            "relative_path":"课程B/实验一.md",
+            "parent_path":"课程B",
+            "file_name":"实验一.md",
+            "extension":"md",
+            "snippet":"实验一 Beta",
+            "score":0.0,
+            "updated_at":"2026-06-01T06:00:00Z"
+          }],
+          "needs_selection":false,
+          "media":[],
+          "latency_ms":1
+        }
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", memory: AppAgentMemory(lastSearchQuery: "实验一在哪"))]
+        vm.selectedSessionID = "s1"
+        vm.lastSearchQuery = "实验一在哪"
+        let choice = SearchChoice(
+            id: "choice-b",
+            kind: "file",
+            sourceID: "folder-docs",
+            sourceTitle: "课程资料",
+            documentID: "doc-b",
+            pathPrefix: nil,
+            title: "实验一.md",
+            relativePath: "课程B/实验一.md",
+            parentPath: "课程B",
+            snippet: "实验一 Beta",
+            updatedAt: Date(timeIntervalSince1970: 0),
+            score: 0
+        )
+        vm.searchChoices = [choice]
+        vm.searchResultSessionID = "s1"
+
+        await vm.selectSearchChoice(choice)
+
+        #expect(vm.sessions.first?.memory.lastSelectedTarget?.path == "课程B/实验一.md")
+        #expect(vm.sessions.first?.memory.lastResolvedTargets.first?.path == "课程B/实验一.md")
+        #expect(vm.sessions.first?.memory.lastSearchChoices.isEmpty == true)
+    }
+
+    @MainActor
+    @Test("selectSearchChoice ignores stale result state for another session")
+    func selectSearchChoiceIgnoresStaleResultStateForAnotherSession() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/search/query"] = """
+        {
+          "hits":[],
+          "needs_selection":false,
+          "media":[],
+          "latency_ms":1
+        }
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        let choice = SearchChoice(
+            id: "choice-b",
+            kind: "file",
+            sourceID: "folder-docs",
+            sourceTitle: "课程资料",
+            documentID: "doc-b",
+            pathPrefix: nil,
+            title: "实验一.md",
+            relativePath: "课程B/实验一.md",
+            parentPath: "课程B",
+            snippet: "实验一 Beta",
+            updatedAt: Date(timeIntervalSince1970: 0),
+            score: 0
+        )
+        vm.sessions = [
+            AppAgentSession(id: "s1"),
+            AppAgentSession(id: "s2")
+        ]
+        vm.selectedSessionID = "s2"
+        vm.lastSearchQuery = "实验一在哪"
+        vm.searchChoices = [choice]
+        vm.searchResultSessionID = "s1"
+
+        await vm.selectSearchChoice(choice)
+
+        #expect(recorder.requests["/api/search/query"] == nil)
+        #expect(vm.sessions.first(where: { $0.id == "s2" })?.memory.lastSelectedTarget == nil)
+        #expect(vm.sessions.first(where: { $0.id == "s2" })?.messages.isEmpty == true)
+    }
+
+    @MainActor
+    @Test("selectSearchChoice appends response to original session after session list changes")
+    func selectSearchChoiceAppendsResponseToOriginalSessionAfterSessionListChanges() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responseDelay = 0.15
+        recorder.responses["/api/search/query"] = """
+        {
+          "hits":[{
+            "citation_id":"c1",
+            "source_id":"folder-docs",
+            "source_type":"folder",
+            "source_title":"课程资料",
+            "document_id":"doc-b",
+            "chunk_id":"chunk-b",
+            "title":"课程B/实验一.md",
+            "uri":"file:///tmp/课程B/实验一.md",
+            "relative_path":"课程B/实验一.md",
+            "parent_path":"课程B",
+            "file_name":"实验一.md",
+            "extension":"md",
+            "snippet":"实验一 Beta",
+            "score":0.0,
+            "updated_at":"2026-06-01T06:00:00Z"
+          }],
+          "needs_selection":false,
+          "media":[],
+          "latency_ms":1
+        }
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(id: "s1"),
+            AppAgentSession(id: "s2")
+        ]
+        vm.selectedSessionID = "s1"
+        vm.lastSearchQuery = "实验一在哪"
+        vm.searchChoices = [
+            SearchChoice(
+                id: "choice-b",
+                kind: "file",
+                sourceID: "folder-docs",
+                sourceTitle: "课程资料",
+                documentID: "doc-b",
+                pathPrefix: nil,
+                title: "实验一.md",
+                relativePath: "课程B/实验一.md",
+                parentPath: "课程B",
+                snippet: "实验一 Beta",
+                updatedAt: Date(timeIntervalSince1970: 0),
+                score: 0
+            )
+        ]
+        vm.searchResultSessionID = "s1"
+
+        let choice = vm.searchChoices[0]
+        let choiceTask = Task {
+            await vm.selectSearchChoice(choice)
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+        vm.sessions.insert(AppAgentSession(id: "inserted"), at: 0)
+
+        await choiceTask.value
+
+        let originalMessages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        let insertedMessages = try #require(vm.sessions.first(where: { $0.id == "inserted" })?.messages)
+        #expect(originalMessages.map(\.role) == [.assistant])
+        #expect(insertedMessages.isEmpty)
     }
 }
 
@@ -621,6 +1148,7 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         let id = UUID().uuidString
         var responses: [String: Data] = [:]
         var requests: [String: [String: Any]] = [:]
+        var responseDelay: TimeInterval = 0
     }
 
     private static var recorders: [String: Recorder] = [:]
@@ -644,6 +1172,9 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         if let body = request.httpBody,
            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             recorder.requests[url.path] = json
+        }
+        if recorder.responseDelay > 0 {
+            Thread.sleep(forTimeInterval: recorder.responseDelay)
         }
         let data = recorder.responses[url.path] ?? Data()
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!

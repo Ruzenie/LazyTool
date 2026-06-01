@@ -2,7 +2,6 @@ import SwiftUI
 
 public struct AgentHomeView: View {
     @Bindable public var appState: AppState
-    @State private var draft = ""
     @State private var selectedTab: AgentHomeResultTab = .answer
     @State private var requestedScrollID: UUID?
     @FocusState private var isInputFocused: Bool
@@ -267,7 +266,7 @@ public struct AgentHomeView: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 12) {
-            TextField("让 LazyTool 做什么", text: $draft, axis: .vertical)
+            TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .foregroundStyle(Theme.textPrimary)
@@ -304,7 +303,15 @@ public struct AgentHomeView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !appState.agentVM.isSending
+        !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !appState.agentVM.isSending
+    }
+
+    private var draftBinding: Binding<String> {
+        Binding(
+            get: { appState.agentVM.selectedDraftText },
+            set: { appState.agentVM.updateSelectedDraft($0) }
+        )
     }
 
     private var isAwaitingAssistantResponse: Bool {
@@ -351,9 +358,8 @@ public struct AgentHomeView: View {
     }
 
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
-        draft = ""
         Task {
             if let response = await appState.agentVM.send(text) {
                 appState.applyAgentActions(

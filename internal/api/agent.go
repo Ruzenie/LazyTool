@@ -17,8 +17,10 @@ type AgentChatMessage struct {
 }
 
 type AgentChatRequest struct {
-	Message string             `json:"message"`
-	History []AgentChatMessage `json:"history"`
+	SessionID string             `json:"session_id,omitempty"`
+	Message   string             `json:"message"`
+	History   []AgentChatMessage `json:"history"`
+	Memory    AgentSessionMemory `json:"memory,omitempty"`
 }
 
 type AgentConfigRequest struct {
@@ -57,6 +59,7 @@ type AgentChatResponse struct {
 	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
 	Pipeline        string                `json:"pipeline,omitempty"`
 	Plan            []AgentPipelineStep   `json:"plan,omitempty"`
+	Memory          AgentSessionMemory    `json:"memory,omitempty"`
 }
 
 func (s *Server) GetAgentConfig(w http.ResponseWriter, r *http.Request) {
@@ -129,6 +132,8 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		if response, ok := s.localProcessControlResponse(req.Message); ok {
 			response.Knowledge = knowledge
 			response.SearchPerformed = false
+			response.Pipeline = string(AgentIntentAction)
+			response.Memory = memoryForAgentResponse(req, response)
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
@@ -136,11 +141,14 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
 		response.Knowledge = knowledge
 		response.SearchPerformed = false
+		response.Pipeline = string(AgentIntentAction)
+		response.Memory = memoryForAgentResponse(req, response)
 		writeJSON(w, http.StatusOK, response)
 		return
 	case AgentIntentSearch:
 		if response, ok := s.agentSearchResponseForRoute(route); ok {
 			response.Pipeline = string(AgentIntentSearch)
+			response.Memory = memoryForAgentResponse(req, response)
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
@@ -150,10 +158,12 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		response.Knowledge = knowledge
 		response.SearchPerformed = false
 		response.Pipeline = string(AgentIntentWorkflow)
+		response.Memory = memoryForAgentResponse(req, response)
 		writeJSON(w, http.StatusOK, response)
 		return
 	case AgentIntentMixed:
 		if response, ok := s.agentMixedResponse(req, route, knowledge); ok {
+			response.Memory = memoryForAgentResponse(req, response)
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
@@ -167,13 +177,17 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 	response.Knowledge = knowledge
 	response.SearchPerformed = false
 	response.Pipeline = string(AgentIntentQA)
+	response.Memory = memoryForAgentResponse(req, response)
 	writeJSON(w, http.StatusOK, response)
 }
 
 func resolveAgentFollowupMessage(req AgentChatRequest) (string, bool) {
 	message := strings.TrimSpace(req.Message)
-	if message == "" || !isShortAgentFollowup(message) || len(req.History) == 0 {
+	if message == "" || !isShortAgentFollowup(message) {
 		return message, false
+	}
+	if context := agentMemorySearchContext(req.Memory); context != "" {
+		return strings.TrimSpace(context + " " + message), true
 	}
 	if context := latestSearchContext(req.History); context != "" {
 		return strings.TrimSpace(context + " " + message), true

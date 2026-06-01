@@ -163,6 +163,136 @@ func TestSearchConfigAPIRequiresEmbeddingModelWhenProviderSet(t *testing.T) {
 	}
 }
 
+func TestNormalizeAgentSessionMemoryCapsTargetsAndChoices(t *testing.T) {
+	longQuery := strings.Repeat("query", 100)
+	longTitle := strings.Repeat("标题", 80)
+	longPath := strings.Repeat("路径/", 100)
+	longSummary := strings.Repeat("摘要", 160)
+	longChoiceID := strings.Repeat("choice/", 80)
+	longKind := strings.Repeat("kind", 20)
+	longSnippet := strings.Repeat("片段", 160)
+	targets := []AgentMemoryTarget{}
+	for i := 0; i < 7; i++ {
+		targets = append(targets, AgentMemoryTarget{
+			Type:        "folder",
+			Title:       longTitle,
+			URI:         "file:///tmp/item",
+			Path:        longPath,
+			SourceTitle: "课程资料",
+			Summary:     longSummary,
+		})
+	}
+	choices := []search.SearchChoice{}
+	for i := 0; i < 12; i++ {
+		choices = append(choices, search.SearchChoice{
+			ID:           longChoiceID,
+			Kind:         longKind,
+			SourceID:     longPath,
+			SourceTitle:  longTitle,
+			DocumentID:   longPath,
+			PathPrefix:   longPath,
+			Title:        longTitle,
+			RelativePath: longPath,
+			ParentPath:   longPath,
+			Snippet:      longSnippet,
+			UpdatedAt:    time.Now(),
+		})
+	}
+	activeTask := &AgentMemoryTask{Topic: longTitle, Status: " active "}
+
+	got := normalizeAgentSessionMemory(AgentSessionMemory{
+		LastIntent:          " search ",
+		LastPipeline:        " search ",
+		LastSearchQuery:     longQuery,
+		LastResolvedTargets: targets,
+		LastSearchChoices:   choices,
+		LastSelectedTarget: &AgentMemoryTarget{
+			Type:        " file ",
+			Title:       longTitle,
+			URI:         " file:///tmp/selected ",
+			Path:        longPath,
+			SourceTitle: longTitle,
+			Summary:     longSummary,
+		},
+		ActiveTask: activeTask,
+	})
+
+	if len(got.LastResolvedTargets) != 5 {
+		t.Fatalf("targets=%d, want 5", len(got.LastResolvedTargets))
+	}
+	if len(got.LastSearchChoices) != 10 {
+		t.Fatalf("choices=%d, want 10", len(got.LastSearchChoices))
+	}
+	if len([]rune(got.LastSearchQuery)) > agentMemoryMaxQuery {
+		t.Fatalf("query not capped: %d", len([]rune(got.LastSearchQuery)))
+	}
+	target := got.LastResolvedTargets[0]
+	if len([]rune(target.Title)) > agentMemoryMaxTitle {
+		t.Fatalf("target title not capped: %d", len([]rune(target.Title)))
+	}
+	if len([]rune(target.Path)) > agentMemoryMaxPath {
+		t.Fatalf("target path not capped: %d", len([]rune(target.Path)))
+	}
+	if len([]rune(target.Summary)) > agentMemoryMaxSummary {
+		t.Fatalf("target summary not capped: %d", len([]rune(target.Summary)))
+	}
+	choice := got.LastSearchChoices[0]
+	if len([]rune(choice.ID)) > agentMemoryMaxPath {
+		t.Fatalf("choice id not capped: %d", len([]rune(choice.ID)))
+	}
+	if len([]rune(choice.Kind)) > agentMemoryMaxKind {
+		t.Fatalf("choice kind not capped: %d", len([]rune(choice.Kind)))
+	}
+	if len([]rune(choice.SourceID)) > agentMemoryMaxPath {
+		t.Fatalf("choice source id not capped: %d", len([]rune(choice.SourceID)))
+	}
+	if len([]rune(choice.DocumentID)) > agentMemoryMaxPath {
+		t.Fatalf("choice document id not capped: %d", len([]rune(choice.DocumentID)))
+	}
+	if len([]rune(choice.PathPrefix)) > agentMemoryMaxPath {
+		t.Fatalf("choice path prefix not capped: %d", len([]rune(choice.PathPrefix)))
+	}
+	if len([]rune(choice.Title)) > agentMemoryMaxTitle {
+		t.Fatalf("choice title not capped: %d", len([]rune(choice.Title)))
+	}
+	if len([]rune(choice.RelativePath)) > agentMemoryMaxPath {
+		t.Fatalf("choice relative path not capped: %d", len([]rune(choice.RelativePath)))
+	}
+	if len([]rune(choice.ParentPath)) > agentMemoryMaxPath {
+		t.Fatalf("choice parent path not capped: %d", len([]rune(choice.ParentPath)))
+	}
+	if len([]rune(choice.Snippet)) > agentMemoryMaxSummary {
+		t.Fatalf("choice snippet not capped: %d", len([]rune(choice.Snippet)))
+	}
+	if got.LastSelectedTarget == nil {
+		t.Fatal("selected target should be preserved")
+	}
+	if got.LastSelectedTarget.Type != "file" {
+		t.Fatalf("selected target type not trimmed: %#v", got.LastSelectedTarget)
+	}
+	if len([]rune(got.LastSelectedTarget.Path)) > agentMemoryMaxPath {
+		t.Fatalf("selected target path not capped: %d", len([]rune(got.LastSelectedTarget.Path)))
+	}
+	if got.ActiveTask == nil {
+		t.Fatal("active task should be preserved")
+	}
+	if len([]rune(got.ActiveTask.Topic)) > agentMemoryMaxTitle {
+		t.Fatalf("active task topic not capped: %d", len([]rune(got.ActiveTask.Topic)))
+	}
+	if got.ActiveTask.Status != "active" {
+		t.Fatalf("active task status not trimmed: %#v", got.ActiveTask)
+	}
+	if choices[0].Title != longTitle || choices[0].Snippet != longSnippet {
+		t.Fatalf("input choice mutated: %#v", choices[0])
+	}
+	if activeTask.Topic != longTitle || activeTask.Status != " active " {
+		t.Fatalf("input active task mutated: %#v", activeTask)
+	}
+	if strings.TrimSpace(got.UpdatedAt) == "" {
+		t.Fatalf("updated_at should be set: %#v", got)
+	}
+}
+
 func TestSearchQueryUsesAIExpansionOnlyWhenEnabled(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
@@ -701,6 +831,111 @@ func TestAgentChatFollowupLocationUsesPreviousSearchContext(t *testing.T) {
 	}
 	if !response.SearchPerformed || len(response.Knowledge) == 0 || response.Knowledge[0].Title != "工具模块" {
 		t.Fatalf("expected follow-up to reuse tools module context, got %#v", response)
+	}
+	if response.Memory.LastSearchQuery == "在哪里" || !strings.Contains(response.Memory.LastSearchQuery, "工具模块") {
+		t.Fatalf("expected returned memory to keep history search context, got %#v", response.Memory)
+	}
+}
+
+func TestAgentChatFollowupLocationUsesRequestMemoryWithoutHistory(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	server := &Server{searchStore: searchStore, discussionSessions: discussion.NewSessionStore()}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(AgentChatRequest{
+		SessionID: "s1",
+		Message:   "在哪里",
+		Memory: AgentSessionMemory{
+			LastPipeline:    "search",
+			LastSearchQuery: "lazytool 的工具模块",
+			LastResolvedTargets: []AgentMemoryTarget{{
+				Type:  "app_module",
+				Title: "工具模块",
+				Path:  "internal/api/tools.go",
+			}},
+		},
+	})
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !response.SearchPerformed || response.Pipeline != "search" {
+		t.Fatalf("expected search response, got %#v", response)
+	}
+	if len(response.Knowledge) == 0 || response.Knowledge[0].Title != "工具模块" {
+		t.Fatalf("expected tools module knowledge, got %#v", response.Knowledge)
+	}
+	if response.Memory.LastSearchQuery != "lazytool 的工具模块" || len(response.Memory.LastResolvedTargets) == 0 {
+		t.Fatalf("expected returned memory to keep search context, got %#v", response.Memory)
+	}
+}
+
+func TestAgentChatExplicitNewSearchOverridesOldMemory(t *testing.T) {
+	routeMessage, forceSearch := resolveAgentFollowupMessage(AgentChatRequest{
+		Message: "帮我找下搜索模块",
+		Memory: AgentSessionMemory{
+			LastPipeline:    "search",
+			LastSearchQuery: "工具模块",
+			LastResolvedTargets: []AgentMemoryTarget{{
+				Type:  "app_module",
+				Title: "工具模块",
+				Path:  "internal/api/tools.go",
+			}},
+		},
+	})
+
+	if forceSearch {
+		t.Fatalf("explicit new search should not be treated as short follow-up")
+	}
+	if routeMessage != "帮我找下搜索模块" {
+		t.Fatalf("routeMessage=%q", routeMessage)
+	}
+}
+
+func TestAgentChatActionDoesNotOverwriteSearchMemory(t *testing.T) {
+	req := AgentChatRequest{
+		Message: "停止其他应用",
+		Memory: AgentSessionMemory{
+			LastPipeline:    "search",
+			LastSearchQuery: "工具模块",
+			LastResolvedTargets: []AgentMemoryTarget{{
+				Type:  "app_module",
+				Title: "工具模块",
+				Path:  "internal/api/tools.go",
+			}},
+		},
+	}
+	response := heuristicAgentResponse(req.Message)
+	response.Pipeline = string(AgentIntentAction)
+	got := memoryForAgentResponse(req, response)
+
+	if got.LastSearchQuery != "工具模块" || len(got.LastResolvedTargets) != 1 {
+		t.Fatalf("action should preserve search memory, got %#v", got)
+	}
+	if got.LastPipeline != "action" {
+		t.Fatalf("last pipeline should record action, got %#v", got)
 	}
 }
 

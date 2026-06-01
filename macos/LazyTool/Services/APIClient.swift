@@ -736,6 +736,104 @@ public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     }
 }
 
+public struct AppAgentMemory: Codable, Equatable {
+    public var lastIntent: String?
+    public var lastPipeline: String?
+    public var lastSearchQuery: String?
+    public var lastResolvedTargets: [AppAgentMemoryTarget]
+    public var lastSearchChoices: [SearchChoice]
+    public var lastSelectedTarget: AppAgentMemoryTarget?
+    public var activeTask: AppAgentMemoryTask?
+    public var updatedAt: String?
+
+    public init(
+        lastIntent: String? = nil,
+        lastPipeline: String? = nil,
+        lastSearchQuery: String? = nil,
+        lastResolvedTargets: [AppAgentMemoryTarget] = [],
+        lastSearchChoices: [SearchChoice] = [],
+        lastSelectedTarget: AppAgentMemoryTarget? = nil,
+        activeTask: AppAgentMemoryTask? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.lastIntent = lastIntent
+        self.lastPipeline = lastPipeline
+        self.lastSearchQuery = lastSearchQuery
+        self.lastResolvedTargets = lastResolvedTargets
+        self.lastSearchChoices = lastSearchChoices
+        self.lastSelectedTarget = lastSelectedTarget
+        self.activeTask = activeTask
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case lastIntent = "last_intent"
+        case lastPipeline = "last_pipeline"
+        case lastSearchQuery = "last_search_query"
+        case lastResolvedTargets = "last_resolved_targets"
+        case lastSearchChoices = "last_search_choices"
+        case lastSelectedTarget = "last_selected_target"
+        case activeTask = "active_task"
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lastIntent = try container.decodeIfPresent(String.self, forKey: .lastIntent)
+        lastPipeline = try container.decodeIfPresent(String.self, forKey: .lastPipeline)
+        lastSearchQuery = try container.decodeIfPresent(String.self, forKey: .lastSearchQuery)
+        lastResolvedTargets = try container.decodeIfPresent([AppAgentMemoryTarget].self, forKey: .lastResolvedTargets) ?? []
+        lastSearchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .lastSearchChoices) ?? []
+        lastSelectedTarget = try container.decodeIfPresent(AppAgentMemoryTarget.self, forKey: .lastSelectedTarget)
+        activeTask = try container.decodeIfPresent(AppAgentMemoryTask.self, forKey: .activeTask)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct AppAgentMemoryTarget: Codable, Equatable {
+    public var type: String
+    public var title: String
+    public var uri: String?
+    public var path: String?
+    public var sourceTitle: String?
+    public var summary: String?
+
+    public init(
+        type: String = "",
+        title: String = "",
+        uri: String? = nil,
+        path: String? = nil,
+        sourceTitle: String? = nil,
+        summary: String? = nil
+    ) {
+        self.type = type
+        self.title = title
+        self.uri = uri
+        self.path = path
+        self.sourceTitle = sourceTitle
+        self.summary = summary
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case title
+        case uri
+        case path
+        case sourceTitle = "source_title"
+        case summary
+    }
+}
+
+public struct AppAgentMemoryTask: Codable, Equatable {
+    public var topic: String?
+    public var status: String?
+
+    public init(topic: String? = nil, status: String? = nil) {
+        self.topic = topic
+        self.status = status
+    }
+}
+
 public struct AppAgentConfig: Decodable, Equatable {
     public let provider: String
     public let model: String
@@ -769,6 +867,7 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let searchChoices: [SearchChoice]
     public let pipeline: String?
     public let plan: [AppAgentPipelineStep]
+    public let memory: AppAgentMemory
 
     private enum CodingKeys: String, CodingKey {
         case message
@@ -780,6 +879,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         case searchChoices = "search_choices"
         case pipeline
         case plan
+        case memory
     }
 
     public init(
@@ -791,7 +891,8 @@ public struct AppAgentResponse: Decodable, Equatable {
         needsSelection: Bool = false,
         searchChoices: [SearchChoice] = [],
         pipeline: String? = nil,
-        plan: [AppAgentPipelineStep] = []
+        plan: [AppAgentPipelineStep] = [],
+        memory: AppAgentMemory = AppAgentMemory()
     ) {
         self.message = message
         self.actions = actions
@@ -802,6 +903,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.searchChoices = searchChoices
         self.pipeline = pipeline
         self.plan = plan
+        self.memory = memory
     }
 
     public init(from decoder: Decoder) throws {
@@ -815,6 +917,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
         plan = try container.decodeIfPresent([AppAgentPipelineStep].self, forKey: .plan) ?? []
+        memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
     }
 }
 
@@ -904,7 +1007,7 @@ public struct SearchHit: Decodable, Equatable, Identifiable {
     }
 }
 
-public struct SearchChoice: Decodable, Equatable, Identifiable {
+public struct SearchChoice: Codable, Equatable, Identifiable {
     public let id: String
     public let kind: String
     public let sourceID: String
@@ -1511,12 +1614,23 @@ public final class APIClient {
         }
     }
 
-    public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
+    public func sendAgentMessage(
+        _ message: String,
+        sessionID: String,
+        history: [AppAgentHistoryItem],
+        memory: AppAgentMemory
+    ) async throws -> AppAgentResponse {
         let body: [String: Any] = [
+            "session_id": sessionID,
             "message": message,
-            "history": history.map(\.body)
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
         ]
         return try await post("/api/agent/chat", body: body)
+    }
+
+    public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
+        try await sendAgentMessage(message, sessionID: "", history: history, memory: AppAgentMemory())
     }
 
     public func querySearch(
@@ -1670,6 +1784,13 @@ public final class APIClient {
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
         try await send(path, method: "POST", body: body)
+    }
+
+    private func jsonObject<T: Encodable>(from value: T) throws -> Any {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(value)
+        return try JSONSerialization.jsonObject(with: data)
     }
 
     static func decodeAutomationReceiptError(from data: Data, statusCode _: Int) -> APIClientError? {

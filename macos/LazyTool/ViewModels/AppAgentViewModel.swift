@@ -33,19 +33,57 @@ public struct AppAgentSession: Identifiable, Equatable, Codable {
     public var createdAt: Date
     public var updatedAt: Date
     public var messages: [AppAgentMessage]
+    public var draftText: String
+    public var memory: AppAgentMemory
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case createdAt
+        case updatedAt
+        case messages
+        case draftText
+        case memory
+    }
 
     public init(
         id: String = UUID().uuidString,
         title: String = "新会话",
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
-        messages: [AppAgentMessage] = []
+        messages: [AppAgentMessage] = [],
+        draftText: String = "",
+        memory: AppAgentMemory = AppAgentMemory()
     ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.messages = messages
+        self.draftText = draftText
+        self.memory = memory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        messages = try container.decode([AppAgentMessage].self, forKey: .messages)
+        draftText = try container.decodeIfPresent(String.self, forKey: .draftText) ?? ""
+        memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(title, forKey: .title)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encode(messages, forKey: .messages)
+        try container.encode(draftText, forKey: .draftText)
+        try container.encode(memory, forKey: .memory)
     }
 }
 
@@ -147,6 +185,7 @@ public final class AppAgentViewModel {
     public var activeSearchProgress: AppAgentSearchProgress?
     public var config: AppAgentConfig?
     public var lastSearchQuery = ""
+    public var searchResultSessionID: String?
 
     private let apiClient: APIClient
     private let persistence: AppAgentSessionPersistence
@@ -168,25 +207,23 @@ public final class AppAgentViewModel {
         selectedSession?.messages ?? []
     }
 
+    public var selectedDraftText: String {
+        selectedSession?.draftText ?? ""
+    }
+
     public func startNewSession() {
         selectedSessionID = nil
         errorMessage = nil
-        lastSearchPerformed = false
-        citationSources = []
-        searchMedia = []
-        searchChoices = []
-        lastSearchQuery = ""
+        resetSearchResultState()
     }
 
     public func selectSession(_ id: String) {
         guard sessions.contains(where: { $0.id == id }) else { return }
         selectedSessionID = id
         errorMessage = nil
-        lastSearchPerformed = false
-        citationSources = []
-        searchMedia = []
-        searchChoices = []
-        lastSearchQuery = ""
+        if searchResultSessionID != id {
+            resetSearchResultState()
+        }
     }
 
     public func deleteSession(_ id: String) {
@@ -199,11 +236,9 @@ public final class AppAgentViewModel {
         }
         if selectedSessionID == id {
             selectedSessionID = nil
-            lastSearchPerformed = false
-            citationSources = []
-            searchMedia = []
-            searchChoices = []
-            lastSearchQuery = ""
+            resetSearchResultState()
+        } else if searchResultSessionID == id {
+            resetSearchResultState()
         }
         persistSessions()
         persistActionDecisions()
@@ -214,6 +249,13 @@ public final class AppAgentViewModel {
         guard !trimmed.isEmpty,
               let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[index].title = trimmed
+        sessions[index].updatedAt = Date()
+        persistSessions()
+    }
+
+    public func updateSelectedDraft(_ text: String) {
+        guard let index = ensureSelectedSessionIndex() else { return }
+        sessions[index].draftText = text
         sessions[index].updatedAt = Date()
         persistSessions()
     }
@@ -290,6 +332,7 @@ public final class AppAgentViewModel {
 
         guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
         let sessionID = sessions[sessionIndex].id
+        let requestMemory = sessions[sessionIndex].memory
 
         let history = sessions[sessionIndex].messages.suffix(30).map {
             AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
@@ -300,11 +343,7 @@ public final class AppAgentViewModel {
         }
         isSending = true
         activeSearchProgress = nil
-        lastSearchPerformed = false
-        citationSources = []
-        searchMedia = []
-        searchChoices = []
-        lastSearchQuery = ""
+        resetSearchResultState()
         errorMessage = nil
         defer {
             isSending = false
@@ -312,21 +351,45 @@ public final class AppAgentViewModel {
         }
 
         do {
-            let response = try await apiClient.sendAgentMessage(trimmed, history: history)
+            let response = try await apiClient.sendAgentMessage(
+                trimmed,
+                sessionID: sessionID,
+                history: history,
+                memory: requestMemory
+            )
             lastProvider = response.provider
             lastKnowledge = response.knowledge
-            lastSearchPerformed = response.searchPerformed
-            lastSearchQuery = response.searchPerformed ? trimmed : ""
-            searchChoices = response.searchChoices
-            citationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
-            if response.searchPerformed {
-                searchMedia = response.needsSelection ? [] : ((try? await apiClient.querySearch(trimmed, limit: 10).media) ?? [])
+            if selectedSessionID == sessionID {
+                let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
+                let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
+                var responseSearchMedia: [SearchMediaResult] = []
+                if response.searchPerformed, !response.needsSelection {
+                    responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
+                }
+
+                if selectedSessionID == sessionID {
+                    lastSearchPerformed = response.searchPerformed
+                    lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
+                    searchChoices = response.searchChoices
+                    citationSources = responseCitationSources
+                    searchResultSessionID = response.searchPerformed ? sessionID : nil
+                    searchMedia = responseSearchMedia
+                    if response.searchPerformed {
+                        activeSearchProgress = .started(
+                            query: effectiveSearchQuery,
+                            sources: responseCitationSources.isEmpty ? [] : responseCitationSources
+                        )
+                    }
+                }
             }
-            if response.searchPerformed {
-                activeSearchProgress = .started(
-                    query: trimmed,
-                    sources: citationSources.isEmpty ? [] : citationSources
-                )
+            if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[currentIndex].memory = response.memory
+                if sessions[currentIndex].draftText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                    sessions[currentIndex].draftText = ""
+                }
+                sessions[currentIndex].updatedAt = Date()
+                persistSessions()
             }
             config = try? await apiClient.fetchAgentConfig()
             let assistantMessage = AppAgentMessage(
@@ -334,32 +397,28 @@ public final class AppAgentViewModel {
                 content: "",
                 actions: response.actions
             )
-            appendMessage(
-                assistantMessage,
-                to: sessionIndex
-            )
-            Task {
-                await revealAssistantMessage(
-                    sessionID: sessionID,
-                    messageID: assistantMessage.id,
-                    text: response.message
-                )
+            if appendMessage(assistantMessage, toSessionID: sessionID) {
+                Task {
+                    await revealAssistantMessage(
+                        sessionID: sessionID,
+                        messageID: assistantMessage.id,
+                        text: response.message
+                    )
+                }
             }
             return response
         } catch {
             errorMessage = error.localizedDescription
             let text = "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
             let assistantMessage = AppAgentMessage(role: .assistant, content: "")
-            appendMessage(
-                assistantMessage,
-                to: sessionIndex
-            )
-            Task {
-                await revealAssistantMessage(
-                    sessionID: sessionID,
-                    messageID: assistantMessage.id,
-                    text: text
-                )
+            if appendMessage(assistantMessage, toSessionID: sessionID) {
+                Task {
+                    await revealAssistantMessage(
+                        sessionID: sessionID,
+                        messageID: assistantMessage.id,
+                        text: text
+                    )
+                }
             }
             return nil
         }
@@ -370,8 +429,10 @@ public final class AppAgentViewModel {
         guard !isSending else { return }
         let query = lastSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty,
-              let sessionIndex = ensureSelectedSessionIndex() else { return }
+              let sessionIndex = selectedSessionIndex() else { return }
         let sessionID = sessions[sessionIndex].id
+        guard searchResultSessionID == sessionID,
+              searchChoices.contains(choice) else { return }
         isSending = true
         activeSearchProgress = .pending(query: query)
         errorMessage = nil
@@ -388,28 +449,60 @@ public final class AppAgentViewModel {
                 pathPrefix: choice.pathPrefix,
                 documentID: choice.documentID
             )
-            lastSearchPerformed = true
-            searchChoices = []
-            citationSources = AppAgentCitationSource.sources(from: result.hits)
-            searchMedia = result.media
+            if selectedSessionID == sessionID {
+                lastSearchPerformed = true
+                searchChoices = []
+                citationSources = AppAgentCitationSource.sources(from: result.hits)
+                searchMedia = result.media
+                searchResultSessionID = sessionID
+            }
+            if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
+                let target = AppAgentMemoryTarget(
+                    type: choice.kind,
+                    title: choice.relativePath ?? choice.title,
+                    uri: nil,
+                    path: choice.relativePath ?? choice.pathPrefix,
+                    sourceTitle: choice.sourceTitle,
+                    summary: choice.snippet
+                )
+                sessions[currentIndex].memory.lastPipeline = "search"
+                sessions[currentIndex].memory.lastIntent = "search"
+                sessions[currentIndex].memory.lastSelectedTarget = target
+                sessions[currentIndex].memory.lastResolvedTargets = [target]
+                sessions[currentIndex].memory.lastSearchChoices = []
+                sessions[currentIndex].memory.updatedAt = ISO8601DateFormatter().string(from: Date())
+                sessions[currentIndex].updatedAt = Date()
+                persistSessions()
+            }
             let text = selectedChoiceAnswer(query: query, choice: choice, hits: result.hits)
             let assistantMessage = AppAgentMessage(role: .assistant, content: "")
-            appendMessage(assistantMessage, to: sessionIndex)
-            Task {
-                await revealAssistantMessage(sessionID: sessionID, messageID: assistantMessage.id, text: text)
+            if appendMessage(assistantMessage, toSessionID: sessionID) {
+                Task {
+                    await revealAssistantMessage(sessionID: sessionID, messageID: assistantMessage.id, text: text)
+                }
             }
         } catch {
             errorMessage = error.localizedDescription
             let assistantMessage = AppAgentMessage(role: .assistant, content: "")
-            appendMessage(assistantMessage, to: sessionIndex)
-            Task {
-                await revealAssistantMessage(
-                    sessionID: sessionID,
-                    messageID: assistantMessage.id,
-                    text: "限定到 \(choice.relativePath ?? choice.title) 后搜索失败：\(error.localizedDescription)"
-                )
+            if appendMessage(assistantMessage, toSessionID: sessionID) {
+                Task {
+                    await revealAssistantMessage(
+                        sessionID: sessionID,
+                        messageID: assistantMessage.id,
+                        text: "限定到 \(choice.relativePath ?? choice.title) 后搜索失败：\(error.localizedDescription)"
+                    )
+                }
             }
         }
+    }
+
+    private func resetSearchResultState() {
+        lastSearchPerformed = false
+        citationSources = []
+        searchMedia = []
+        searchChoices = []
+        lastSearchQuery = ""
+        searchResultSessionID = nil
     }
 
     private func selectedSessionIndex() -> Int? {
@@ -433,6 +526,13 @@ public final class AppAgentViewModel {
         sessions[index].messages.append(message)
         sessions[index].updatedAt = Date()
         persistSessions()
+    }
+
+    @discardableResult
+    private func appendMessage(_ message: AppAgentMessage, toSessionID sessionID: String) -> Bool {
+        guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return false }
+        appendMessage(message, to: index)
+        return true
     }
 
     private func updateSessionTitleIfNeeded(at index: Int, prompt: String) {
@@ -473,9 +573,7 @@ public final class AppAgentViewModel {
 
     private static func loadPersistedSessions(from url: URL) -> [AppAgentSession] {
         guard let data = try? Data(contentsOf: url) else { return [] }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([AppAgentSession].self, from: data)) ?? []
+        return (try? JSONDecoder.lazyTool.decode([AppAgentSession].self, from: data)) ?? []
     }
 
     private func persistSessions() {
