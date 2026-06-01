@@ -43,17 +43,6 @@ public struct SettingsView: View {
     @State private var automationError: String?
     @State private var isLoadingAutomation = false
     @State private var automationLoadToken = 0
-    @State private var searchConfig = SearchConfig(deepSearchEnabled: false)
-    @State private var searchSources: [SearchSource] = []
-    @State private var searchSourceTitle = ""
-    @State private var searchSourcePath = ""
-    @State private var searchNotice: String?
-    @State private var searchError: String?
-    @State private var isLoadingSearchConfig = false
-    @State private var isSavingSearchConfig = false
-    @State private var isLoadingSearchSources = false
-    @State private var isSavingSearchSource = false
-    @State private var indexingSourceIDs: Set<String> = []
 
     public init(section: SettingsCategory, apiClient: APIClient) {
         self.section = section
@@ -75,9 +64,6 @@ public struct SettingsView: View {
             }
             if section == .general || section == .notifications {
                 await loadAutomationData()
-            }
-            if section == .knowledge {
-                await loadSearchSettings()
             }
         }
     }
@@ -116,8 +102,6 @@ public struct SettingsView: View {
             apiSection
         case .agentLibrary:
             AgentLibrarySettingsView(apiClient: apiClient)
-        case .knowledge:
-            knowledgeSection
         case .backend:
             backendSection
         case .notifications:
@@ -162,125 +146,6 @@ public struct SettingsView: View {
                     createProviderWizard
                 } else {
                     providerDashboard
-                }
-            }
-        }
-    }
-
-    private var knowledgeSection: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            settingsPanel("检索模式") {
-                settingsRow(
-                    "深度检索",
-                    detail: searchConfig.deepSearchEnabled
-                        ? "允许后续使用 embedding、AI 重排和查询扩展，会消耗模型 token。"
-                        : "当前只使用本地路径/文件名和 FTS，不会调用 embedding 或 AI 重排。"
-                ) {
-                    HStack(spacing: 10) {
-                        StatusPill(
-                            searchConfig.deepSearchEnabled ? "深度" : "标准",
-                            color: searchConfig.deepSearchEnabled ? Theme.warning : Theme.textTertiary,
-                            icon: searchConfig.deepSearchEnabled ? "bolt.fill" : "magnifyingglass"
-                        )
-                        Toggle("", isOn: Binding(
-                            get: { searchConfig.deepSearchEnabled },
-                            set: { value in
-                                Task { await updateDeepSearchEnabled(value) }
-                            }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .disabled(isLoadingSearchConfig || isSavingSearchConfig)
-                    }
-                }
-
-                if searchConfig.deepSearchEnabled {
-                    settingsRow("Embedding 模型", detail: "后续向量检索使用；留空则只开启 AI 高成本能力边界，不实际调用 embedding。") {
-                        Text(embeddingConfigSummary)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(width: 260, alignment: .trailing)
-                    }
-
-                    settingsRow("AI 重排", detail: "只在深度检索开启时允许使用。") {
-                        Toggle("", isOn: Binding(
-                            get: { searchConfig.rerankEnabled },
-                            set: { value in
-                                Task { await updateSearchConfig(rerankEnabled: value) }
-                            }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .disabled(isSavingSearchConfig)
-                    }
-                }
-
-                if isLoadingSearchConfig {
-                    compactLoadingState("正在加载检索配置")
-                }
-            }
-
-            settingsPanel("搜索源") {
-                HStack(spacing: 8) {
-                    Spacer()
-                    IconActionButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoadingSearchSources) {
-                        Task { await loadSearchSettings() }
-                    }
-                }
-
-                if let searchError {
-                    statusMessage(searchError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
-                }
-                if let searchNotice {
-                    statusMessage(searchNotice, color: Theme.success, icon: "checkmark.circle.fill")
-                }
-
-                if isLoadingSearchSources && searchSources.isEmpty {
-                    compactLoadingState("正在加载搜索源")
-                } else if searchSources.isEmpty {
-                    statusMessage("暂无搜索源。LazyTool 内部数据会在后端可用时自动创建。", color: Theme.textTertiary, icon: "doc.text.magnifyingglass")
-                } else {
-                    VStack(spacing: 10) {
-                        ForEach(searchSources) { source in
-                            SearchSourceRow(
-                                source: source,
-                                isIndexing: indexingSourceIDs.contains(source.id),
-                                onToggle: {
-                                    Task { await updateSearchSource(source, enabled: !source.enabled) }
-                                },
-                                onIndex: {
-                                    Task { await indexSearchSource(source) }
-                                },
-                                onDelete: source.type == .folder ? {
-                                    Task { await deleteSearchSource(source) }
-                                } : nil
-                            )
-                        }
-                    }
-                }
-            }
-
-            settingsPanel("添加本机目录") {
-                StyledTextInput(
-                    title: "名称",
-                    placeholder: "项目文档",
-                    text: $searchSourceTitle,
-                    width: 420
-                )
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("目录")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                    DirectoryPickerField("选择要索引的目录", path: $searchSourcePath)
-                }
-                HStack {
-                    Spacer()
-                    PrimaryActionButton(title: isSavingSearchSource ? "添加中" : "添加目录", icon: "folder.badge.plus") {
-                        Task { await createFolderSearchSource() }
-                    }
-                    .disabled(isSavingSearchSource || searchSourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -940,15 +805,6 @@ public struct SettingsView: View {
         return version ?? "1.0.0"
     }
 
-    private var embeddingConfigSummary: String {
-        let provider = searchConfig.embeddingProvider.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = searchConfig.embeddingModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        if provider.isEmpty || model.isEmpty {
-            return "未配置"
-        }
-        return "\(provider) / \(model)"
-    }
-
     private func settingsPanel<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
@@ -1435,140 +1291,6 @@ public struct SettingsView: View {
         }
     }
 
-    @MainActor
-    private func loadSearchSettings() async {
-        await loadSearchConfig()
-        await loadSearchSources()
-    }
-
-    @MainActor
-    private func loadSearchConfig() async {
-        guard !isLoadingSearchConfig else { return }
-        isLoadingSearchConfig = true
-        searchError = nil
-        defer { isLoadingSearchConfig = false }
-        do {
-            searchConfig = try await apiClient.fetchSearchConfig()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func updateDeepSearchEnabled(_ enabled: Bool) async {
-        await updateSearchConfig(
-            deepSearchEnabled: enabled,
-            rerankEnabled: enabled ? searchConfig.rerankEnabled : false,
-            queryExpansionEnabled: enabled ? searchConfig.queryExpansionEnabled : false
-        )
-    }
-
-    @MainActor
-    private func updateSearchConfig(
-        deepSearchEnabled: Bool? = nil,
-        rerankEnabled: Bool? = nil,
-        queryExpansionEnabled: Bool? = nil
-    ) async {
-        guard !isSavingSearchConfig else { return }
-        let next = SearchConfig(
-            deepSearchEnabled: deepSearchEnabled ?? searchConfig.deepSearchEnabled,
-            embeddingProvider: searchConfig.embeddingProvider,
-            embeddingModel: searchConfig.embeddingModel,
-            rerankEnabled: rerankEnabled ?? searchConfig.rerankEnabled,
-            queryExpansionEnabled: queryExpansionEnabled ?? searchConfig.queryExpansionEnabled
-        )
-        isSavingSearchConfig = true
-        searchError = nil
-        searchNotice = nil
-        defer { isSavingSearchConfig = false }
-        do {
-            searchConfig = try await apiClient.updateSearchConfig(next)
-            searchNotice = searchConfig.deepSearchEnabled ? "已开启深度检索" : "已关闭深度检索"
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func loadSearchSources() async {
-        guard !isLoadingSearchSources else { return }
-        isLoadingSearchSources = true
-        searchError = nil
-        defer { isLoadingSearchSources = false }
-        do {
-            searchSources = try await apiClient.fetchSearchSources()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func createFolderSearchSource() async {
-        guard !isSavingSearchSource else { return }
-        let path = searchSourcePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else { return }
-        let title = searchSourceTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        isSavingSearchSource = true
-        searchError = nil
-        searchNotice = nil
-        defer { isSavingSearchSource = false }
-        do {
-            _ = try await apiClient.createSearchSource(
-                type: .folder,
-                title: title.isEmpty ? URL(fileURLWithPath: path).lastPathComponent : title,
-                path: path
-            )
-            searchSourceTitle = ""
-            searchSourcePath = ""
-            searchNotice = "已添加搜索目录"
-            await loadSearchSources()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func updateSearchSource(_ source: SearchSource, enabled: Bool) async {
-        searchError = nil
-        searchNotice = nil
-        do {
-            _ = try await apiClient.updateSearchSource(source, enabled: enabled)
-            searchNotice = enabled ? "已启用 \(source.title)" : "已停用 \(source.title)"
-            await loadSearchSources()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func deleteSearchSource(_ source: SearchSource) async {
-        searchError = nil
-        searchNotice = nil
-        do {
-            try await apiClient.deleteSearchSource(id: source.id)
-            searchNotice = "已删除 \(source.title)"
-            await loadSearchSources()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func indexSearchSource(_ source: SearchSource) async {
-        guard !indexingSourceIDs.contains(source.id) else { return }
-        indexingSourceIDs.insert(source.id)
-        searchError = nil
-        searchNotice = nil
-        defer { indexingSourceIDs.remove(source.id) }
-        do {
-            let result = try await apiClient.indexSearchSource(id: source.id)
-            searchNotice = "已索引 \(result.indexedDocuments) 个文档，\(result.indexedChunks) 个片段"
-            await loadSearchSources()
-        } catch {
-            searchError = error.localizedDescription
-        }
-    }
-
     private static let defaultProtocols: [ProviderProtocolInfo] = [
         ProviderProtocolInfo(
             id: "anthropic_messages",
@@ -1830,80 +1552,6 @@ private struct AgentProviderOptionButton: View {
             }
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct SearchSourceRow: View {
-    let source: SearchSource
-    let isIndexing: Bool
-    let onToggle: () -> Void
-    let onIndex: () -> Void
-    let onDelete: (() -> Void)?
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(source.enabled ? Theme.primary : Theme.textTertiary)
-                .frame(width: 30, height: 30)
-                .background(source.enabled ? Theme.primarySoft : Theme.hoverBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(source.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                    StatusPill(source.enabled ? "启用" : "停用", color: source.enabled ? Theme.success : Theme.textTertiary)
-                }
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Spacer(minLength: 12)
-
-            Toggle("", isOn: Binding(
-                get: { source.enabled },
-                set: { _ in onToggle() }
-            ))
-            .labelsHidden()
-            .toggleStyle(.switch)
-
-            IconActionButton(icon: "arrow.triangle.2.circlepath", help: "重建索引", isLoading: isIndexing, action: onIndex)
-
-            if let onDelete {
-                IconActionButton(icon: "trash", help: "删除", action: onDelete)
-            }
-        }
-        .padding(12)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
-    }
-
-    private var icon: String {
-        switch source.type {
-        case .app: return "sparkles"
-        case .folder: return "folder"
-        case .network: return "globe"
-        }
-    }
-
-    private var detail: String {
-        if source.type == .folder, let path = source.path, !path.isEmpty {
-            return path
-        }
-        if let lastIndexedAt = source.lastIndexedAt {
-            return "上次索引 \(lastIndexedAt.formatted(date: .abbreviated, time: .shortened))"
-        }
-        return source.type == .app ? "任务、讨论、Agent 会话和应用状态" : source.status
     }
 }
 

@@ -226,7 +226,7 @@ public final class AppAgentViewModel {
     public var searchChoices: [SearchChoice] = []
     public var activeSearchProgress: AppAgentSearchProgress?
     public var config: AppAgentConfig?
-    public var searchConfig = SearchConfig(deepSearchEnabled: false)
+    public var searchConfig = SearchConfig(deepSearchEnabled: false, queryExpansionEnabled: true)
     public var isLoadingSearchConfig = false
     public var isSavingSearchConfig = false
     public var lastSearchQuery = ""
@@ -353,7 +353,7 @@ public final class AppAgentViewModel {
             embeddingProvider: searchConfig.embeddingProvider,
             embeddingModel: searchConfig.embeddingModel,
             rerankEnabled: enabled ? searchConfig.rerankEnabled : false,
-            queryExpansionEnabled: enabled ? searchConfig.queryExpansionEnabled : false
+            queryExpansionEnabled: searchConfig.queryExpansionEnabled
         )
         isSavingSearchConfig = true
         defer { isSavingSearchConfig = false }
@@ -414,6 +414,8 @@ public final class AppAgentViewModel {
         if appendUserMessage {
             appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
             updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
+            // Clear the input box immediately on send so it never keeps stale text.
+            sessions[sessionIndex].draftText = ""
         }
         isSending = true
         activeSearchProgress = nil
@@ -425,65 +427,24 @@ public final class AppAgentViewModel {
         }
 
         do {
-            let response = try await apiClient.sendAgentMessage(
-                trimmed,
-                sessionID: sessionID,
-                history: history,
-                memory: requestMemory
+            let response: AppAgentResponse
+            if AppAgentSearchIntent.shouldSearch(trimmed) {
+                // Search-intent: stream live agentic progress, then apply the
+                // authoritative response carried in the terminal event.
+                response = try await streamSearch(trimmed, sessionID: sessionID)
+            } else {
+                response = try await apiClient.sendAgentMessage(
+                    trimmed,
+                    sessionID: sessionID,
+                    history: history,
+                    memory: requestMemory
+                )
+            }
+            return await applyAgentResponse(
+                response,
+                trimmed: trimmed,
+                sessionID: sessionID
             )
-            lastProvider = response.provider
-            lastKnowledge = response.knowledge
-            let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
-            let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
-            var responseSearchMedia: [SearchMediaResult] = []
-            if response.searchPerformed, !response.needsSelection {
-                responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
-            }
-
-            if selectedSessionID == sessionID {
-                lastSearchPerformed = response.searchPerformed
-                lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
-                searchChoices = response.searchChoices
-                citationSources = responseCitationSources
-                searchResultSessionID = response.searchPerformed ? sessionID : nil
-                searchMedia = responseSearchMedia
-                if response.searchPerformed {
-                    activeSearchProgress = .started(
-                        query: effectiveSearchQuery,
-                        sources: responseCitationSources.isEmpty ? [] : responseCitationSources
-                    )
-                }
-            }
-            if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
-                sessions[currentIndex].memory = response.memory
-                if sessions[currentIndex].draftText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
-                    sessions[currentIndex].draftText = ""
-                }
-                sessions[currentIndex].updatedAt = Date()
-                persistSessions()
-            }
-            config = try? await apiClient.fetchAgentConfig()
-            let assistantMessage = AppAgentMessage(
-                role: .assistant,
-                content: "",
-                actions: response.actions,
-                citationSources: responseCitationSources,
-                searchChoices: response.searchChoices,
-                searchMedia: responseSearchMedia,
-                searchPerformed: response.searchPerformed,
-                searchQuery: response.searchPerformed ? effectiveSearchQuery : nil
-            )
-            if appendMessage(assistantMessage, toSessionID: sessionID) {
-                Task {
-                    await revealAssistantMessage(
-                        sessionID: sessionID,
-                        messageID: assistantMessage.id,
-                        text: response.message
-                    )
-                }
-            }
-            return response
         } catch {
             errorMessage = error.localizedDescription
             let text = "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
@@ -499,6 +460,104 @@ public final class AppAgentViewModel {
             }
             return nil
         }
+    }
+
+    /// Streams agentic search steps into activeSearchProgress as they arrive,
+    /// then returns the authoritative response from the terminal event.
+    @MainActor
+    private func streamSearch(_ query: String, sessionID: String) async throws -> AppAgentResponse {
+        var steps: [AppAgentBackendSearchStep] = []
+        var finalResponse: AppAgentResponse?
+        try await apiClient.streamAgentSearch(query) { [weak self] event in
+            guard let self else { return }
+            switch event.type {
+            case "started":
+                if self.selectedSessionID == sessionID {
+                    self.activeSearchProgress = .pending(query: query)
+                }
+            case "step":
+                if let step = event.step {
+                    steps.append(step)
+                    if self.selectedSessionID == sessionID,
+                       let progress = AppAgentSearchProgress.fromBackendSteps(steps, sources: []) {
+                        self.activeSearchProgress = progress
+                    }
+                }
+            case "done":
+                finalResponse = event.response
+            default:
+                break
+            }
+        }
+        guard let response = finalResponse else {
+            throw APIClientError.invalidResponse
+        }
+        return response
+    }
+
+    @MainActor
+    private func applyAgentResponse(
+        _ response: AppAgentResponse,
+        trimmed: String,
+        sessionID: String
+    ) async -> AppAgentResponse {
+        lastProvider = response.provider
+        lastKnowledge = response.knowledge
+        let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
+        let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
+        var responseSearchMedia: [SearchMediaResult] = []
+        if response.searchPerformed, !response.needsSelection {
+            responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
+        }
+
+        if selectedSessionID == sessionID {
+            lastSearchPerformed = response.searchPerformed
+            lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
+            searchChoices = response.searchChoices
+            citationSources = responseCitationSources
+            searchResultSessionID = response.searchPerformed ? sessionID : nil
+            searchMedia = responseSearchMedia
+            if response.searchPerformed {
+                if let agentic = AppAgentSearchProgress.fromBackendSteps(
+                    response.searchSteps,
+                    sources: responseCitationSources
+                ) {
+                    activeSearchProgress = agentic
+                } else {
+                    activeSearchProgress = .started(
+                        query: effectiveSearchQuery,
+                        sources: responseCitationSources.isEmpty ? [] : responseCitationSources
+                    )
+                }
+            }
+        }
+        if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
+            sessions[currentIndex].memory = response.memory
+            sessions[currentIndex].updatedAt = Date()
+            persistSessions()
+        }
+        config = try? await apiClient.fetchAgentConfig()
+        let assistantMessage = AppAgentMessage(
+            role: .assistant,
+            content: "",
+            actions: response.actions,
+            citationSources: responseCitationSources,
+            searchChoices: response.searchChoices,
+            searchMedia: responseSearchMedia,
+            searchPerformed: response.searchPerformed,
+            searchQuery: response.searchPerformed ? effectiveSearchQuery : nil
+        )
+        if appendMessage(assistantMessage, toSessionID: sessionID) {
+            Task {
+                await revealAssistantMessage(
+                    sessionID: sessionID,
+                    messageID: assistantMessage.id,
+                    text: response.message
+                )
+            }
+        }
+        return response
     }
 
     @MainActor

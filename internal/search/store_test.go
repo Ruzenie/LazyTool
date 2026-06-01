@@ -53,7 +53,7 @@ func TestStoreIndexesAndQueriesFTSChunks(t *testing.T) {
 	}
 }
 
-func TestStoreDoesNotInjectHardCodedModuleAliases(t *testing.T) {
+func TestStoreKeepsDomainTermWithoutHardCodedModuleAliases(t *testing.T) {
 	store, err := NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestStoreDoesNotInjectHardCodedModuleAliases(t *testing.T) {
 	}
 	chunks := []Chunk{
 		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nstore.go\ninternal/search/store.go\ninternal/search"},
-		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "func (s *Store) Query(ctx context.Context, req QueryRequest)"},
+		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "搜索检索模块入口：func (s *Store) Query(ctx context.Context, req QueryRequest)"},
 	}
 	if err := store.ReplaceDocument(document, chunks); err != nil {
 		t.Fatal(err)
@@ -92,9 +92,8 @@ func TestStoreDoesNotInjectHardCodedModuleAliases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if len(result.Hits) != 0 {
-		t.Fatalf("standard search should not guess Chinese module names with hard-coded aliases, got %#v", result.Hits)
+	if len(result.Hits) == 0 || result.Hits[0].RelativePath != "internal/search/store.go" {
+		t.Fatalf("standard search should preserve search as a domain term without aliases, got %#v", result.Hits)
 	}
 
 	result, err = store.Query(context.Background(), QueryRequest{Query: "internal/search", Limit: 5})
@@ -115,6 +114,9 @@ func TestFallbackTermsRemoveLongStopWordsBeforeShortWords(t *testing.T) {
 	}
 	if containsString(terms, "internal/search") {
 		t.Fatalf("fallback terms should not inject hard-coded semantic aliases: %#v", terms)
+	}
+	if !containsString(terms, "搜索") {
+		t.Fatalf("fallback terms should preserve search as domain term: %#v", terms)
 	}
 	if !containsString(terms, "lazytool") {
 		t.Fatalf("fallback terms should keep user-provided product tokens: %#v", terms)

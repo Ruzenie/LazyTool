@@ -86,7 +86,7 @@ func TestSearchConfigAPIDefaultsOff(t *testing.T) {
 	}
 }
 
-func TestSearchConfigAPIForcesAIFeaturesOffWhenDeepSearchOff(t *testing.T) {
+func TestSearchConfigAPIKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	cfg := &config.Config{
@@ -123,8 +123,11 @@ func TestSearchConfigAPIForcesAIFeaturesOffWhenDeepSearchOff(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.DeepSearchEnabled || response.RerankEnabled || response.QueryExpansionEnabled {
-		t.Fatalf("disabled deep search should clear AI features: %#v", response)
+	if response.DeepSearchEnabled || response.RerankEnabled {
+		t.Fatalf("disabled deep search should clear high cost features: %#v", response)
+	}
+	if !response.QueryExpansionEnabled {
+		t.Fatalf("AI query understanding should remain available for standard search: %#v", response)
 	}
 	if response.EmbeddingProvider != "openai" || response.EmbeddingModel != "text-embedding-3-large" {
 		t.Fatalf("embedding config should be trimmed and preserved: %#v", response)
@@ -293,7 +296,7 @@ func TestNormalizeAgentSessionMemoryCapsTargetsAndChoices(t *testing.T) {
 	}
 }
 
-func TestSearchQueryUsesAIExpansionOnlyWhenEnabled(t *testing.T) {
+func TestSearchQueryUsesAIUnderstandingWhenEnabled(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -340,7 +343,7 @@ func TestSearchQueryUsesAIExpansionOnlyWhenEnabled(t *testing.T) {
 			},
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 			Search: config.SearchConfig{
-				DeepSearchEnabled:     true,
+				DeepSearchEnabled:     false,
 				QueryExpansionEnabled: true,
 			},
 		},
@@ -352,10 +355,10 @@ func TestSearchQueryUsesAIExpansionOnlyWhenEnabled(t *testing.T) {
 	}
 
 	if len(response.Hits) == 0 || response.Hits[0].RelativePath != "internal/search/store.go" {
-		t.Fatalf("expected AI-expanded search to hit internal/search, got %#v", response.Hits)
+		t.Fatalf("expected AI-understood standard search to hit internal/search, got %#v", response.Hits)
 	}
 	if calls := llm.lastCalls(); len(calls) != 1 || !strings.Contains(calls[0].system, "查询理解器") {
-		t.Fatalf("expected one query expansion call, got %#v", calls)
+		t.Fatalf("expected one query understanding call, got %#v", calls)
 	}
 }
 
@@ -1009,7 +1012,7 @@ func TestAgentChatFollowupLocationUsesRequestMemoryWithoutHistory(t *testing.T) 
 	}
 }
 
-func TestAgentSearchResponseUsesDeepSearchExpansionForProjectConcepts(t *testing.T) {
+func TestAgentSearchResponseUsesAIUnderstandingForProjectConcepts(t *testing.T) {
 	searchStore, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -1026,7 +1029,7 @@ func TestAgentSearchResponseUsesDeepSearchExpansionForProjectConcepts(t *testing
 			},
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 			Search: config.SearchConfig{
-				DeepSearchEnabled:     true,
+				DeepSearchEnabled:     false,
 				QueryExpansionEnabled: true,
 			},
 		},
@@ -1048,13 +1051,91 @@ func TestAgentSearchResponseUsesDeepSearchExpansionForProjectConcepts(t *testing
 	response, ok := server.agentSearchResponse("帮我找一下 LazyTool 的搜索模块在哪里")
 
 	if !ok || !response.SearchPerformed || len(response.Knowledge) == 0 {
-		t.Fatalf("expected deep-search project evidence, got ok=%v response=%#v", ok, response)
+		t.Fatalf("expected AI-understood standard search evidence, got ok=%v response=%#v", ok, response)
 	}
 	if response.Knowledge[0].Title == "搜索模块" {
 		t.Fatalf("expected project-structure evidence instead of hard-coded module catalog: %#v", response.Knowledge)
 	}
 	if response.Knowledge[0].RelativePath == "" || response.Knowledge[0].RelativePath == "LazyTool" {
 		t.Fatalf("expected specific project directory evidence, got %#v", response.Knowledge)
+	}
+}
+
+func TestAgentSearchResponseRanksSearchModuleAboveBroadDirectories(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	llm := &discussionMockLLM{
+		responses: []string{`{"queries":["internal/search","search module","search query index"]}`},
+	}
+	server := &Server{
+		searchStore: searchStore,
+		llmClient:   llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{
+				DeepSearchEnabled:     false,
+				QueryExpansionEnabled: true,
+			},
+		},
+	}
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	docs := []appSearchDocument{
+		{
+			URI:        "lazytool://project-structure/macos/LazyTool",
+			Title:      "项目目录 macos/LazyTool",
+			Content:    "项目目录 macos/LazyTool\nmacos/LazyTool\nmacos/LazyTool/Models/AppAgentSearchUI.swift",
+			ModifiedAt: now,
+			Metadata:   projectDirectoryMetadata("macos/LazyTool", 2),
+		},
+		{
+			URI:        "lazytool://project-structure/internal/search",
+			Title:      "项目目录 internal/search",
+			Content:    "项目目录 internal/search\ninternal/search/store.go\nSearch query index store module",
+			ModifiedAt: now,
+			Metadata:   projectDirectoryMetadata("internal/search", 2),
+		},
+	}
+	for _, doc := range docs {
+		documentID := search.NewSourceID(search.SourceApp, doc.URI, doc.Title)
+		if err := searchStore.ReplaceDocument(search.Document{
+			ID:          documentID,
+			SourceID:    source.ID,
+			URI:         doc.URI,
+			Title:       doc.Title,
+			ContentHash: appContentHash(doc.Content),
+			ModifiedAt:  doc.ModifiedAt,
+			Metadata:    doc.Metadata,
+		}, search.ChunkText(documentID, doc.Content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	response, ok := server.agentSearchResponse("找一下 lazytool 的搜索模块")
+
+	if !ok || !response.SearchPerformed || len(response.Knowledge) == 0 {
+		t.Fatalf("expected search response, got ok=%v response=%#v", ok, response)
+	}
+	if response.Knowledge[0].RelativePath != "internal/search" {
+		t.Fatalf("search module should rank before broad LazyTool directory, got %#v", response.Knowledge)
+	}
+	if calls := llm.lastCalls(); len(calls) != 1 || !strings.Contains(calls[0].system, "查询理解器") {
+		t.Fatalf("expected standard search to use AI query understanding, got %#v", calls)
 	}
 }
 

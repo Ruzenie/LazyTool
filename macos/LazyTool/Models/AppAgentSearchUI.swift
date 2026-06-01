@@ -118,6 +118,28 @@ public struct AppAgentSearchProgress: Codable, Equatable {
             ]
         )
     }
+
+    /// Builds progress from the backend's agentic search trace so the UI shows
+    /// the real step-by-step reasoning ("列出 search/ → 检索 func Query → 找到了").
+    public static func fromBackendSteps(
+        _ steps: [AppAgentBackendSearchStep],
+        sources: [AppAgentCitationSource]
+    ) -> AppAgentSearchProgress? {
+        guard !steps.isEmpty else { return nil }
+        let mapped: [AppAgentSearchStep] = steps.map { step in
+            let phase: AppAgentSearchPhase
+            switch step.kind {
+            case "thought": phase = .thinking
+            case "tool": phase = .searching
+            case "result": phase = .filtering
+            case "answer": phase = .filtering
+            default: phase = .querying
+            }
+            let prefix = step.ok ? "" : "⚠️ "
+            return AppAgentSearchStep(phase: phase, title: prefix + step.summary)
+        }
+        return AppAgentSearchProgress(steps: mapped, sources: sources)
+    }
 }
 
 public enum AppAgentSearchIntent {

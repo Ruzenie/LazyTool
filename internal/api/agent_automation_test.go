@@ -162,7 +162,7 @@ func TestAgentSearchResponseUsesSearchStoreHits(t *testing.T) {
 	}
 }
 
-func TestAgentChatUsesDeterministicSearchRoutingWithoutKeywordMatch(t *testing.T) {
+func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	store, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestAgentChatUsesDeterministicSearchRoutingWithoutKeywordMatch(t *testing.T
 	}
 	defer coreStore.Close()
 	llm := &discussionMockLLM{
-		responses: []string{`{"intent":"search","query":"实验一"}`},
+		responses: []string{`{"queries":["实验一","实验一 文件"]}`},
 	}
 	server := &Server{
 		store:       coreStore,
@@ -215,7 +215,7 @@ func TestAgentChatUsesDeterministicSearchRoutingWithoutKeywordMatch(t *testing.T
 		t.Fatal(err)
 	}
 	if !response.SearchPerformed {
-		t.Fatalf("expected deterministic routed search, got %#v", response)
+		t.Fatalf("expected routed search, got %#v", response)
 	}
 	if len(response.Actions) != 0 {
 		t.Fatalf("search response should not return app actions: %#v", response.Actions)
@@ -225,12 +225,12 @@ func TestAgentChatUsesDeterministicSearchRoutingWithoutKeywordMatch(t *testing.T
 	}
 	for _, call := range llm.lastCalls() {
 		if strings.Contains(call.system, "意图路由") {
-			t.Fatalf("deterministic search route should not call LLM intent routing, got %#v", call)
+			t.Fatalf("search route should not call legacy LLM intent routing, got %#v", call)
 		}
 	}
 }
 
-func TestAgentChatUsesDeterministicSearchRoutingWhenDeepSearchOff(t *testing.T) {
+func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	store, err := search.NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestAgentChatUsesDeterministicSearchRoutingWhenDeepSearchOff(t *testing.T) 
 	}
 	defer coreStore.Close()
 	llm := &discussionMockLLM{
-		responses: []string{`{"intent":"search","query":"实验一"}`},
+		responses: []string{`{"queries":["实验一","实验一 文件"]}`},
 	}
 	server := &Server{
 		store:       coreStore,
@@ -272,12 +272,19 @@ func TestAgentChatUsesDeterministicSearchRoutingWhenDeepSearchOff(t *testing.T) 
 		t.Fatal(err)
 	}
 	if !response.SearchPerformed {
-		t.Fatalf("deterministic search routing should work with deep search off, got %#v", response)
+		t.Fatalf("standard search should work with deep search off, got %#v", response)
 	}
+	hasQueryUnderstanding := false
 	for _, call := range llm.lastCalls() {
 		if strings.Contains(call.system, "意图路由") {
-			t.Fatalf("deep search off should not call LLM intent routing, got %#v", call)
+			t.Fatalf("standard search route should not need LLM intent routing, got %#v", call)
 		}
+		if strings.Contains(call.system, "查询理解器") {
+			hasQueryUnderstanding = true
+		}
+	}
+	if !hasQueryUnderstanding {
+		t.Fatalf("standard search should allow AI query understanding, got %#v", llm.lastCalls())
 	}
 }
 

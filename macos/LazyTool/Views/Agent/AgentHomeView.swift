@@ -315,20 +315,25 @@ public struct AgentHomeView: View {
                 await appState.agentVM.setDeepSearchEnabled(!appState.agentVM.searchConfig.deepSearchEnabled)
             }
         } label: {
-            Image(systemName: "sparkle.magnifyingglass")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(appState.agentVM.searchConfig.deepSearchEnabled ? .white : Theme.textTertiary)
-                .frame(width: 30, height: 30)
-                .background(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary : Theme.panelBackground)
-                .clipShape(Circle())
-                .overlay {
-                    Circle()
-                        .stroke(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary.opacity(0.35) : Theme.separator, lineWidth: Theme.hairline)
-                }
+            HStack(spacing: 6) {
+                Image(systemName: "sparkle.magnifyingglass")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("深度检索")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(appState.agentVM.searchConfig.deepSearchEnabled ? .white : Theme.textTertiary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary : Theme.panelBackground)
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary.opacity(0.35) : Theme.separator, lineWidth: Theme.hairline)
+            }
         }
         .buttonStyle(.plain)
         .disabled(appState.agentVM.isLoadingSearchConfig || appState.agentVM.isSavingSearchConfig)
-        .help(appState.agentVM.searchConfig.deepSearchEnabled ? "深度检索已开启" : "深度检索已关闭")
+        .help(appState.agentVM.searchConfig.deepSearchEnabled ? "深度检索已开启：深入文件正文内容" : "深度检索已关闭：仅匹配文件路径与名称")
     }
 
     private var canSend: Bool {
@@ -509,20 +514,30 @@ private struct AgentInlineCitations: View {
     let sources: [AppAgentCitationSource]
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(Array(sources.prefix(4).enumerated()), id: \.element.id) { index, source in
-                HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                HStack(alignment: .top, spacing: 7) {
                     Text("\(index + 1)")
                         .font(.system(size: 10, weight: .bold))
-                    Text(source.title)
-                        .font(.system(size: 10, weight: .semibold))
-                        .lineLimit(1)
+                        .foregroundStyle(Theme.primary)
+                        .frame(width: 20, height: 20)
+                        .background(Theme.primarySoft)
+                        .clipShape(Capsule())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(source.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Text(source.snippet)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                    }
                 }
-                .foregroundStyle(Theme.primary)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(Theme.primarySoft.opacity(0.75))
-                .clipShape(Capsule())
+                .padding(.vertical, 5)
+                .padding(.horizontal, 7)
+                .background(Theme.primarySoft.opacity(0.42))
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .help(source.snippet)
             }
         }

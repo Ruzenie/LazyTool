@@ -205,7 +205,6 @@ func normalizeSearchConfig(search *SearchConfig) {
 	search.EmbeddingModel = strings.TrimSpace(search.EmbeddingModel)
 	if !search.DeepSearchEnabled {
 		search.RerankEnabled = false
-		search.QueryExpansionEnabled = false
 	}
 }
 

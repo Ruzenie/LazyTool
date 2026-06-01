@@ -70,7 +70,7 @@ discussion:
 	}
 }
 
-func TestSaveConfigDisablesAIFeaturesWhenDeepSearchOff(t *testing.T) {
+func TestSaveConfigKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	cfg := &Config{
@@ -92,8 +92,11 @@ func TestSaveConfigDisablesAIFeaturesWhenDeepSearchOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Search.RerankEnabled || loaded.Search.QueryExpansionEnabled {
-		t.Fatalf("disabled deep search should clear AI features: %#v", loaded.Search)
+	if loaded.Search.RerankEnabled {
+		t.Fatalf("disabled deep search should clear rerank: %#v", loaded.Search)
+	}
+	if !loaded.Search.QueryExpansionEnabled {
+		t.Fatalf("AI query understanding should remain available for standard search: %#v", loaded.Search)
 	}
 	if loaded.Search.EmbeddingProvider != "openai" || loaded.Search.EmbeddingModel != "text-embedding-3-large" {
 		t.Fatalf("embedding config should be trimmed and preserved: %#v", loaded.Search)

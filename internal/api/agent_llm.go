@@ -9,25 +9,8 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/config"
 )
 
-type agentIntentRoute struct {
-	Intent string `json:"intent"`
-	Query  string `json:"query"`
-}
-
 type searchQueryExpansion struct {
 	Queries []string `json:"queries"`
-}
-
-func (s *Server) routeAgentSearchIntent(ctx context.Context, message string) (string, bool) {
-	if s.aiQueryExpansionEnabled() {
-		if query, ok := s.llmAgentSearchIntent(ctx, message); ok {
-			return query, true
-		}
-	}
-	if shouldPerformAgentSearch(message) {
-		return message, true
-	}
-	return "", false
 }
 
 func (s *Server) deepSearchEnabled() bool {
@@ -39,13 +22,23 @@ func (s *Server) deepSearchEnabled() bool {
 	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
 }
 
+// aiQueryExpansionEnabled reports whether the AI query-understanding step
+// should run. It is no longer gated behind deep search: as long as an agent
+// provider is configured, query understanding is on by default so that
+// cross-language/semantic queries (e.g. "搜索模块" -> "search") can resolve.
+// When no provider is available the search pipeline falls back to literal +
+// n-gram matching automatically.
 func (s *Server) aiQueryExpansionEnabled() bool {
 	if s == nil || s.cfg == nil {
 		return false
 	}
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.QueryExpansionEnabled
+	if s.cfg == nil || s.llmClient == nil {
+		return false
+	}
+	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	return providerName != "" && model != ""
 }
 
 func (s *Server) aiRerankEnabled() bool {
@@ -55,42 +48,6 @@ func (s *Server) aiRerankEnabled() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.RerankEnabled
-}
-
-func (s *Server) llmAgentSearchIntent(ctx context.Context, message string) (string, bool) {
-	s.cfgMu.RLock()
-	llmClient := s.llmClient
-	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
-	s.cfgMu.RUnlock()
-	if llmClient == nil || providerName == "" {
-		return "", false
-	}
-
-	system := `你是 LazyTool 首页 AI 的意图路由器。只返回 JSON，不要 Markdown，不要解释。
-格式：{"intent":"search|app_action|chat|discussion|automation","query":"用于搜索的短查询"}
-判定规则：
-- 用户在问 LazyTool 内部已有信息、任务/讨论/设备/文件/记录/位置/来源/最近内容时，intent=search。
-- 用户让你“定位/找/看下/帮我看/在哪/有没有”某个对象、材料、实验、记录、文件或内容时，即使没有出现“搜索/查找”二字，也先 intent=search，不要先反问。
-- 用户要求打开页面、设置、启动/关闭应用、杀进程、运行执行器或创建规则时，intent=app_action 或 automation。
-- 用户明确要发起多 Agent 讨论时，intent=discussion。
-- 普通闲聊或无法判断时，intent=chat。
-- 只有 intent=search 时填写 query；query 用用户问题中最适合检索的实体和目的，尽量短。`
-	text, err := llmClient.Chat(ctx, providerName, model, system, "用户输入："+message, 120)
-	if err != nil {
-		return "", false
-	}
-	var route agentIntentRoute
-	if err := json.Unmarshal([]byte(extractJSONObject(text)), &route); err != nil {
-		return "", false
-	}
-	if strings.ToLower(strings.TrimSpace(route.Intent)) != "search" {
-		return "", false
-	}
-	query := strings.TrimSpace(route.Query)
-	if query == "" {
-		query = message
-	}
-	return query, true
 }
 
 func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []string {

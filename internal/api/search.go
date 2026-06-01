@@ -87,7 +87,6 @@ func (s *Server) UpdateSearchConfig(w http.ResponseWriter, r *http.Request) {
 	req.EmbeddingModel = strings.TrimSpace(req.EmbeddingModel)
 	if !req.DeepSearchEnabled {
 		req.RerankEnabled = false
-		req.QueryExpansionEnabled = false
 	}
 	if s.cfg == nil || s.cfgPath == "" {
 		http.Error(w, "config is not writable", http.StatusInternalServerError)
@@ -139,7 +138,6 @@ func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Sourc
 func searchConfigResponse(cfg config.SearchConfig) SearchConfigResponse {
 	if !cfg.DeepSearchEnabled {
 		cfg.RerankEnabled = false
-		cfg.QueryExpansionEnabled = false
 	}
 	return SearchConfigResponse{
 		DeepSearchEnabled:     cfg.DeepSearchEnabled,
@@ -379,6 +377,7 @@ func queryExpandedSearch(ctx context.Context, store *search.Store, req search.Qu
 	if len(hits) == 0 && firstErr != nil {
 		return search.QueryResponse{}, firstErr
 	}
+	rankExpandedHits(queries, hits)
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
@@ -390,6 +389,75 @@ func queryExpandedSearch(ctx context.Context, store *search.Store, req search.Qu
 		Media:          media,
 		LatencyMS:      time.Since(start).Milliseconds(),
 	}, nil
+}
+
+func rankExpandedHits(queries []string, hits []search.Hit) {
+	if len(hits) < 2 {
+		return
+	}
+	terms := expandedRankTerms(queries)
+	sort.SliceStable(hits, func(i, j int) bool {
+		left := expandedHitRank(hits[i], terms)
+		right := expandedHitRank(hits[j], terms)
+		if left != right {
+			return left > right
+		}
+		return hits[i].Score < hits[j].Score
+	})
+}
+
+func expandedRankTerms(queries []string) []string {
+	terms := []string{}
+	for _, query := range queries {
+		terms = append(terms, query)
+		terms = append(terms, searchTermHints(query)...)
+	}
+	return compactSearchQueries(terms)
+}
+
+func expandedHitRank(hit search.Hit, terms []string) int {
+	rank := 0
+	if hit.SourceType == string(search.SourceApp) && strings.HasPrefix(hit.URI, "lazytool://project-structure/") {
+		rank += 20
+		if strings.Contains(hit.URI, "/") {
+			rank += 10
+		}
+		if strings.TrimSpace(hit.RelativePath) != "" {
+			rank += 15
+		}
+	}
+	title := strings.ToLower(hit.Title)
+	path := strings.ToLower(hit.RelativePath)
+	snippet := strings.ToLower(hit.Snippet)
+	matchedTerms := 0
+	for _, term := range terms {
+		term = strings.ToLower(strings.TrimSpace(term))
+		if term == "" {
+			continue
+		}
+		matched := true
+		switch {
+		case title == term || path == term:
+			rank += 120
+		case strings.Contains(path, term):
+			rank += 80
+		case strings.Contains(title, term):
+			rank += 65
+		case strings.Contains(snippet, term):
+			rank += 35
+		default:
+			matched = false
+		}
+		if matched {
+			matchedTerms++
+		}
+	}
+	rank += matchedTerms * 500
+	return rank
+}
+
+func searchTermHints(query string) []string {
+	return search.CompoundObjectTerms(query)
 }
 
 func prioritizedExpandedQueries(queries []string) []string {
@@ -689,8 +757,8 @@ func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument
 func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
 	if s == nil || s.store == nil || s.cfg == nil {
 		return []AgentKnowledgeItem{
-			{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
-			{Title: "应用控制动作", Content: "可跳转页面、打开设置分类、刷新设备/任务/Agent 会话、进入规则创建、进入新建讨论、按 PID 终止进程、启动托管会话。"},
+			{Title: "导航页面", Content: "首页、设备、规则、讨论室、任务、设置。"},
+			{Title: "应用控制", Content: "支持页面跳转、设置分类、刷新、讨论创建、托管会话启动、进程确认终止。"},
 		}
 	}
 	return s.agentKnowledge()

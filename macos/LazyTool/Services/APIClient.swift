@@ -867,6 +867,7 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let searchChoices: [SearchChoice]
     public let pipeline: String?
     public let plan: [AppAgentPipelineStep]
+    public let searchSteps: [AppAgentBackendSearchStep]
     public let memory: AppAgentMemory
 
     private enum CodingKeys: String, CodingKey {
@@ -879,6 +880,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         case searchChoices = "search_choices"
         case pipeline
         case plan
+        case searchSteps = "search_steps"
         case memory
     }
 
@@ -892,6 +894,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         searchChoices: [SearchChoice] = [],
         pipeline: String? = nil,
         plan: [AppAgentPipelineStep] = [],
+        searchSteps: [AppAgentBackendSearchStep] = [],
         memory: AppAgentMemory = AppAgentMemory()
     ) {
         self.message = message
@@ -903,6 +906,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.searchChoices = searchChoices
         self.pipeline = pipeline
         self.plan = plan
+        self.searchSteps = searchSteps
         self.memory = memory
     }
 
@@ -917,8 +921,45 @@ public struct AppAgentResponse: Decodable, Equatable {
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
         plan = try container.decodeIfPresent([AppAgentPipelineStep].self, forKey: .plan) ?? []
+        searchSteps = try container.decodeIfPresent([AppAgentBackendSearchStep].self, forKey: .searchSteps) ?? []
         memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
     }
+}
+
+public struct AppAgentBackendSearchStep: Decodable, Equatable {
+    public let kind: String
+    public let tool: String?
+    public let input: String?
+    public let summary: String
+    public let ok: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, tool, input, summary, ok
+    }
+
+    public init(kind: String, tool: String? = nil, input: String? = nil, summary: String, ok: Bool = true) {
+        self.kind = kind
+        self.tool = tool
+        self.input = input
+        self.summary = summary
+        self.ok = ok
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "thought"
+        tool = try container.decodeIfPresent(String.self, forKey: .tool)
+        input = try container.decodeIfPresent(String.self, forKey: .input)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+    }
+}
+
+public struct AgentSearchStreamEvent: Decodable, Equatable {
+    public let type: String
+    public let query: String?
+    public let step: AppAgentBackendSearchStep?
+    public let response: AppAgentResponse?
 }
 
 public struct AppAgentPipelineStep: Decodable, Equatable, Identifiable {
@@ -1114,7 +1155,7 @@ public struct SearchConfig: Codable, Equatable {
         embeddingProvider: String = "",
         embeddingModel: String = "",
         rerankEnabled: Bool = false,
-        queryExpansionEnabled: Bool = false
+        queryExpansionEnabled: Bool = true
     ) {
         self.deepSearchEnabled = deepSearchEnabled
         self.embeddingProvider = embeddingProvider
@@ -1631,6 +1672,35 @@ public final class APIClient {
 
     public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
         try await sendAgentMessage(message, sessionID: "", history: history, memory: AppAgentMemory())
+    }
+
+    /// Streams agentic search progress as the backend reasons step-by-step.
+    /// onEvent is called on the main actor for each NDJSON event.
+    public func streamAgentSearch(
+        _ message: String,
+        onEvent: @escaping @MainActor (AgentSearchStreamEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + "/api/agent/search-stream")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["message": message])
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw APIClientError.httpStatus(httpResponse.statusCode, "")
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let event = try? decoder.decode(AgentSearchStreamEvent.self, from: Data(trimmed.utf8)) {
+                await onEvent(event)
+            }
+        }
     }
 
     public func querySearch(

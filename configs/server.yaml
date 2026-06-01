@@ -47,7 +47,7 @@ search:
   embedding_provider: ""
   embedding_model: ""
   rerank_enabled: false
-  query_expansion_enabled: false
+  query_expansion_enabled: true
 
 notify:
   telegram:

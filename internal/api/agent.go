@@ -58,6 +58,7 @@ type AgentChatResponse struct {
 	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
 	Pipeline        string                `json:"pipeline,omitempty"`
 	Plan            []AgentPipelineStep   `json:"plan,omitempty"`
+	SearchSteps     []agentSearchStep     `json:"search_steps,omitempty"`
 	Memory          AgentSessionMemory    `json:"memory,omitempty"`
 }
 
@@ -266,11 +267,18 @@ func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatRespons
 }
 
 func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (AgentChatResponse, bool) {
+	return s.agentSearchResponseImpl(message, sourceID, nil)
+}
+
+func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
 	if s.searchStore == nil {
 		return AgentChatResponse{}, false
 	}
 	if source, err := s.ensureDefaultAppSearchSource(s.searchStore); err == nil {
 		_, _ = s.indexAppSearchSource(context.Background(), s.searchStore, source)
+	}
+	if onStep != nil {
+		onStep(agentSearchStep{Kind: "thought", Summary: "正在检索「" + message + "」", OK: true})
 	}
 	req := search.QueryRequest{Query: message, Limit: 8, SourceID: sourceID}
 	if sourceID == "" && isLocalFileSearchIntent(message) {
@@ -279,9 +287,15 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string) 
 	}
 	result, err := s.querySearch(context.Background(), s.searchStore, req)
 	if err != nil || len(result.Hits) == 0 {
+		// Literal/indexed search found nothing. Fall back to the agentic loop,
+		// which reasons step-by-step over the live filesystem (sandboxed).
+		deep := s.deepSearchEnabled()
+		if agentic, ok := s.agenticSearchFallbackWithSteps(context.Background(), message, deep, onStep); ok {
+			return agentic, true
+		}
 		if sourceID == "" && !s.hasEnabledFolderSearchSource() {
 			return AgentChatResponse{
-				Message:         "我只搜索了 LazyTool 内部数据；本机目录检索还没有添加可用目录。请先在设置里的搜索源/知识库添加要搜索的本机目录，例如 /Users/ruzenie/code 或具体项目文件夹，然后重建索引。",
+				Message:         "我只搜索了 LazyTool 内部数据，没有可检索的本机目录。请先添加要搜索的本机目录（例如某个项目文件夹）再试。",
 				Actions:         []AgentAction{},
 				Knowledge:       []AgentKnowledgeItem{},
 				SearchPerformed: true,
@@ -318,7 +332,7 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string) 
 	hits := pruneAgentSearchHits(message, result.Hits)
 	if len(hits) == 0 {
 		return AgentChatResponse{
-			Message:         "没有找到足够具体的证据，无法可靠回答这个问题。可以开启深度检索后再试，或补充更具体的路径/文件名。",
+			Message:         "没有找到足够具体的证据，无法可靠回答这个问题。",
 			Actions:         []AgentAction{},
 			Knowledge:       []AgentKnowledgeItem{},
 			SearchPerformed: true,
@@ -472,6 +486,9 @@ func pruneOverbroadProjectStructureHits(query string, hits []search.Hit) []searc
 			continue
 		}
 		specific = append(specific, hit)
+	}
+	if len(specific) == 0 {
+		return hits
 	}
 	return specific
 }

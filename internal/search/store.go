@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jmoiron/sqlx"
 	_ "modernc.org/sqlite"
@@ -23,6 +24,8 @@ type Store struct {
 }
 
 var searchableTokenPattern = regexp.MustCompile(`[\p{Han}]+|[A-Za-z0-9]+`)
+var latinCompoundObjectPattern = regexp.MustCompile(`([a-z0-9_-]{2,32})\s+(module|feature|service|page|engine|component|system|api|config|setting|settings)`)
+var cjkObjectSuffixes = []string{"模块", "功能", "服务", "页面", "引擎", "组件", "系统", "接口", "配置", "设置"}
 
 func NewStore(dsn string) (*Store, error) {
 	db, err := sqlx.Open("sqlite", sqliteDSN(dsn))
@@ -276,8 +279,9 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 	}
 	match := ftsQuery(query)
 	filterSQL, filterArgs := queryFilters(req, "d")
+	candidateLimit := pathCandidateLimit(limit)
 	args := append([]any{match}, filterArgs...)
-	args = append(args, limit)
+	args = append(args, candidateLimit)
 	rows, err := s.db.QueryxContext(ctx, `
 		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id,
 		       s.type AS source_type, s.title AS source_title,
@@ -332,7 +336,7 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 		}, nil
 	}
 	hits = mergeHits(pathHits, hits)
-	rankPathHits(query, hits)
+	rankSearchHits(query, hits)
 	if len(hits) == 0 {
 		fallbackHits, fallbackMedia, err := s.queryLikeFallback(ctx, req, query, limit)
 		if err != nil {
@@ -551,6 +555,22 @@ func (s *Store) queryLikeFallback(ctx context.Context, req QueryRequest, query s
 	return hits, media, nil
 }
 
+func rankSearchHits(query string, hits []Hit) {
+	if len(hits) < 2 {
+		return
+	}
+	terms := fallbackTerms(query)
+	focusTerms := preservedDomainTerms(query)
+	sort.SliceStable(hits, func(i, j int) bool {
+		left := searchHitRank(hits[i], terms, focusTerms)
+		right := searchHitRank(hits[j], terms, focusTerms)
+		if left != right {
+			return left > right
+		}
+		return hits[i].Score < hits[j].Score
+	})
+}
+
 func rankPathHits(query string, hits []Hit) {
 	if len(hits) < 2 {
 		return
@@ -595,6 +615,69 @@ func pathChunkMatchesTerms(hit Hit, terms []string) bool {
 		}
 	}
 	return false
+}
+
+func searchHitRank(hit Hit, terms, focusTerms []string) int {
+	rank := pathHitRank(hit, terms)
+	if hit.SourceType == string(SourceFolder) {
+		return rank
+	}
+	title := normalizePathTerm(hit.Title)
+	relative := normalizePathTerm(hit.RelativePath)
+	parent := normalizePathTerm(hit.ParentPath)
+	snippet := normalizePathTerm(hit.Snippet)
+	rank += textMatchRank(title, relative, parent, snippet, terms, 40)
+	rank += textMatchRank(title, relative, parent, snippet, focusTerms, 160)
+	rank += matchedTermCount(title, relative, parent, snippet, terms) * 500
+	if hit.SourceType == string(SourceApp) && strings.HasPrefix(hit.URI, "lazytool://project-structure/") {
+		if relative != "" {
+			rank += 20
+		}
+		if strings.Count(relative, "/") > 0 {
+			rank += 10
+		}
+	}
+	return rank
+}
+
+func matchedTermCount(title, relative, parent, snippet string, terms []string) int {
+	count := 0
+	for _, term := range terms {
+		term = normalizePathTerm(term)
+		if term == "" {
+			continue
+		}
+		if strings.Contains(title, term) ||
+			strings.Contains(relative, term) ||
+			strings.Contains(parent, term) ||
+			strings.Contains(snippet, term) {
+			count++
+		}
+	}
+	return count
+}
+
+func textMatchRank(title, relative, parent, snippet string, terms []string, weight int) int {
+	rank := 0
+	for _, term := range terms {
+		term = normalizePathTerm(term)
+		if term == "" {
+			continue
+		}
+		switch {
+		case title == term || relative == term:
+			rank += weight * 3
+		case strings.Contains(relative, term):
+			rank += weight * 2
+		case strings.Contains(title, term):
+			rank += weight + weight/2
+		case strings.Contains(parent, term):
+			rank += weight
+		case strings.Contains(snippet, term):
+			rank += weight / 2
+		}
+	}
+	return rank
 }
 
 func pathHitRank(hit Hit, terms []string) int {
@@ -694,9 +777,9 @@ func fallbackTerms(query string) []string {
 	}
 	seen := map[string]bool{}
 	terms := []string{}
-	addTerm := func(term string) {
+	addTerm := func(term string, allowStopWord bool) {
 		term = strings.TrimSpace(term)
-		if term == "" || stopWords[strings.ToLower(term)] || seen[term] {
+		if term == "" || (!allowStopWord && stopWords[strings.ToLower(term)]) || seen[term] {
 			return
 		}
 		seen[term] = true
@@ -704,7 +787,10 @@ func fallbackTerms(query string) []string {
 	}
 	cleaned := cleanFallbackQuery(query, stopWords)
 	for _, field := range queryTokens(cleaned) {
-		addTerm(field)
+		addTerm(field, false)
+	}
+	for _, term := range preservedDomainTerms(query) {
+		addTerm(term, true)
 	}
 	if len(terms) == 0 {
 		trimmed := strings.TrimSpace(cleaned)
@@ -732,6 +818,76 @@ func cleanFallbackQuery(query string, stopWords map[string]bool) string {
 	}
 	replacer := strings.NewReplacer("？", " ", "?", " ", "，", " ", ",", " ", "。", " ", ".", " ", "「", " ", "」", " ", "\"", " ")
 	return strings.Join(strings.Fields(replacer.Replace(cleaned)), " ")
+}
+
+func preservedDomainTerms(query string) []string {
+	terms := []string{}
+	for _, term := range CompoundObjectTerms(query) {
+		terms = append(terms, term)
+	}
+	return uniqueNonEmpty(terms)
+}
+
+func CompoundObjectTerms(query string) []string {
+	terms := []string{}
+	terms = append(terms, cjkCompoundObjectTerms(query)...)
+	for _, match := range latinCompoundObjectPattern.FindAllStringSubmatch(strings.ToLower(query), -1) {
+		if len(match) > 1 {
+			terms = append(terms, strings.TrimSpace(match[1]))
+		}
+	}
+	return uniqueNonEmpty(terms)
+}
+
+func cjkCompoundObjectTerms(query string) []string {
+	runes := []rune(strings.TrimSpace(query))
+	if len(runes) == 0 {
+		return nil
+	}
+	terms := []string{}
+	for i := 0; i < len(runes); i++ {
+		for _, suffix := range cjkObjectSuffixes {
+			suffixRunes := []rune(suffix)
+			if i+len(suffixRunes) > len(runes) || string(runes[i:i+len(suffixRunes)]) != suffix {
+				continue
+			}
+			if term := precedingCJKTerm(runes[:i]); term != "" {
+				terms = append(terms, term)
+			}
+		}
+	}
+	return uniqueNonEmpty(terms)
+}
+
+func precedingCJKTerm(prefix []rune) string {
+	end := len(prefix)
+	for end > 0 && !isObjectTermRune(prefix[end-1]) {
+		end--
+	}
+	start := end
+	for start > 0 && isObjectTermRune(prefix[start-1]) {
+		start--
+	}
+	for start < end && isCJKBoundaryRune(prefix[start]) {
+		start++
+	}
+	if start >= end {
+		return ""
+	}
+	return string(prefix[start:end])
+}
+
+func isObjectTermRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+func isCJKBoundaryRune(r rune) bool {
+	switch r {
+	case '的', '地', '得', '和', '与', '及':
+		return true
+	default:
+		return false
+	}
 }
 
 func queryTokens(value string) []string {
