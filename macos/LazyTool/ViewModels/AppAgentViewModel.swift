@@ -184,6 +184,9 @@ public final class AppAgentViewModel {
     public var searchChoices: [SearchChoice] = []
     public var activeSearchProgress: AppAgentSearchProgress?
     public var config: AppAgentConfig?
+    public var searchConfig = SearchConfig(deepSearchEnabled: false)
+    public var isLoadingSearchConfig = false
+    public var isSavingSearchConfig = false
     public var lastSearchQuery = ""
     public var searchResultSessionID: String?
 
@@ -287,6 +290,37 @@ public final class AppAgentViewModel {
             config = try await apiClient.fetchAgentConfig()
         } catch {
             config = nil
+        }
+    }
+
+    @MainActor
+    public func loadSearchConfig() async {
+        guard !isLoadingSearchConfig else { return }
+        isLoadingSearchConfig = true
+        defer { isLoadingSearchConfig = false }
+        do {
+            searchConfig = try await apiClient.fetchSearchConfig()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func setDeepSearchEnabled(_ enabled: Bool) async {
+        guard !isSavingSearchConfig else { return }
+        let next = SearchConfig(
+            deepSearchEnabled: enabled,
+            embeddingProvider: searchConfig.embeddingProvider,
+            embeddingModel: searchConfig.embeddingModel,
+            rerankEnabled: enabled ? searchConfig.rerankEnabled : false,
+            queryExpansionEnabled: enabled ? searchConfig.queryExpansionEnabled : false
+        )
+        isSavingSearchConfig = true
+        defer { isSavingSearchConfig = false }
+        do {
+            searchConfig = try await apiClient.updateSearchConfig(next)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 

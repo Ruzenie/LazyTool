@@ -53,7 +53,7 @@ func TestStoreIndexesAndQueriesFTSChunks(t *testing.T) {
 	}
 }
 
-func TestStoreUnderstandsSearchModuleAsSearchCode(t *testing.T) {
+func TestStoreDoesNotInjectHardCodedModuleAliases(t *testing.T) {
 	store, err := NewStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +93,16 @@ func TestStoreUnderstandsSearchModuleAsSearchCode(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if len(result.Hits) != 0 {
+		t.Fatalf("standard search should not guess Chinese module names with hard-coded aliases, got %#v", result.Hits)
+	}
+
+	result, err = store.Query(context.Background(), QueryRequest{Query: "internal/search", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(result.Hits) == 0 || result.Hits[0].RelativePath != "internal/search/store.go" {
-		t.Fatalf("expected Chinese module query to hit internal/search, got %#v", result.Hits)
+		t.Fatalf("explicit path query should still hit internal/search, got %#v", result.Hits)
 	}
 }
 
@@ -105,8 +113,8 @@ func TestFallbackTermsRemoveLongStopWordsBeforeShortWords(t *testing.T) {
 			t.Fatalf("stopword fragment leaked into terms: %#v", terms)
 		}
 	}
-	if !containsString(terms, "search") && !containsString(terms, "internal/search") {
-		t.Fatalf("semantic alias missing from terms: %#v", terms)
+	if containsString(terms, "search") || containsString(terms, "internal/search") {
+		t.Fatalf("fallback terms should not inject hard-coded semantic aliases: %#v", terms)
 	}
 }
 

@@ -49,12 +49,6 @@ func (s *Server) agentKnowledge() []AgentKnowledgeItem {
 		{Title: "文档知识系统", Content: "当前版本使用应用状态和内置功能说明作为检索上下文；后续可接入文件索引、向量库和权限系统。"},
 		{Title: "搜索源设置", Content: "搜索源、知识库、本机目录、检索模式和深度检索开关位于设置页面的知识库区域。标准检索不消耗 token；深度检索开启后才允许 AI 查询理解、embedding、AI rerank 等高成本能力。"},
 	}
-	for _, module := range AppModules() {
-		items = append(items, AgentKnowledgeItem{
-			Title:   module.Title,
-			Content: module.SearchText(),
-		})
-	}
 
 	if summary := s.cachedDeviceSummary(); summary != "" {
 		items = append(items, AgentKnowledgeItem{

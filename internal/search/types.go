@@ -62,11 +62,13 @@ type Chunk struct {
 }
 
 type QueryRequest struct {
-	Query      string `json:"query"`
-	Limit      int    `json:"limit"`
-	SourceID   string `json:"source_id,omitempty"`
-	PathPrefix string `json:"path_prefix,omitempty"`
-	DocumentID string `json:"document_id,omitempty"`
+	Query      string     `json:"query"`
+	Limit      int        `json:"limit"`
+	SourceID   string     `json:"source_id,omitempty"`
+	SourceType SourceType `json:"source_type,omitempty"`
+	PathPrefix string     `json:"path_prefix,omitempty"`
+	DocumentID string     `json:"document_id,omitempty"`
+	PathOnly   bool       `json:"path_only,omitempty"`
 }
 
 type QueryResponse struct {

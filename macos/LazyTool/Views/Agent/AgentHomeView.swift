@@ -19,7 +19,10 @@ public struct AgentHomeView: View {
         .padding(.bottom, 18)
         .onAppear {
             isInputFocused = true
-            Task { await appState.agentVM.loadConfig() }
+            Task {
+                await appState.agentVM.loadConfig()
+                await appState.agentVM.loadSearchConfig()
+            }
         }
     }
 
@@ -265,41 +268,67 @@ public struct AgentHomeView: View {
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(2...6)
-                .padding(.leading, 2)
-                .padding(.vertical, 8)
-                .focused($isInputFocused)
-                .onSubmit(send)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 12) {
+                TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2...6)
+                    .padding(.leading, 2)
+                    .padding(.vertical, 8)
+                    .focused($isInputFocused)
+                    .onSubmit(send)
 
-            Button(action: send) {
-                Image(systemName: "paperplane.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(canSend ? Theme.primary : Theme.textTertiary.opacity(0.4))
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                Button(action: send) {
+                    Image(systemName: "paperplane.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(canSend ? Theme.primary : Theme.textTertiary.opacity(0.4))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help("发送")
             }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .help("发送")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 820)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(isInputFocused ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+            }
+            .shadow(color: Color.black.opacity(0.08), radius: 22, x: 0, y: 12)
+
+            searchModeToggle
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 820)
-        .background(Theme.panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(isInputFocused ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
-        }
-        .shadow(color: Color.black.opacity(0.08), radius: 22, x: 0, y: 12)
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
+    }
+
+    private var searchModeToggle: some View {
+        Button {
+            Task {
+                await appState.agentVM.setDeepSearchEnabled(!appState.agentVM.searchConfig.deepSearchEnabled)
+            }
+        } label: {
+            Image(systemName: "sparkle.magnifyingglass")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(appState.agentVM.searchConfig.deepSearchEnabled ? .white : Theme.textTertiary)
+                .frame(width: 30, height: 30)
+                .background(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary : Theme.panelBackground)
+                .clipShape(Circle())
+                .overlay {
+                    Circle()
+                        .stroke(appState.agentVM.searchConfig.deepSearchEnabled ? Theme.primary.opacity(0.35) : Theme.separator, lineWidth: Theme.hairline)
+                }
+        }
+        .buttonStyle(.plain)
+        .disabled(appState.agentVM.isLoadingSearchConfig || appState.agentVM.isSavingSearchConfig)
+        .help(appState.agentVM.searchConfig.deepSearchEnabled ? "深度检索已开启" : "深度检索已关闭")
     }
 
     private var canSend: Bool {

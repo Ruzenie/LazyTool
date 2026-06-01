@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,8 @@ import (
 type Store struct {
 	db *sqlx.DB
 }
+
+var searchableTokenPattern = regexp.MustCompile(`[\p{Han}]+|[A-Za-z0-9]+`)
 
 func NewStore(dsn string) (*Store, error) {
 	db, err := sqlx.Open("sqlite", sqliteDSN(dsn))
@@ -318,6 +321,16 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 	if err != nil {
 		return QueryResponse{}, err
 	}
+	if req.PathOnly {
+		hits = filterHighConfidencePathHits(query, pathHits)
+		choices := BuildChoices(hits)
+		return QueryResponse{
+			Hits:           hits,
+			Choices:        choices,
+			NeedsSelection: shouldAskForSelection(req, hits, choices),
+			LatencyMS:      time.Since(start).Milliseconds(),
+		}, nil
+	}
 	hits = mergeHits(pathHits, hits)
 	rankPathHits(query, hits)
 	if len(hits) == 0 {
@@ -354,9 +367,10 @@ func (s *Store) queryPathMatches(ctx context.Context, req QueryRequest, query st
 	fileNameExpr := "json_extract(d.metadata, '$.file_name')"
 	parentPathExpr := "json_extract(d.metadata, '$.parent_path')"
 	for _, term := range terms {
-		clauses = append(clauses, "("+relativePathExpr+" LIKE ? OR "+fileNameExpr+" LIKE ? OR c.text LIKE ?)")
 		like := "%" + term + "%"
-		args = append(args, like, like, like)
+		parts := []string{relativePathExpr + " LIKE ?", fileNameExpr + " LIKE ?", parentPathExpr + " LIKE ?", "c.text LIKE ?"}
+		args = append(args, like, like, like, like)
+		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	rankSQL, rankArgs := pathSQLRankExpression(terms, relativePathExpr, fileNameExpr, parentPathExpr)
 	filterSQL, filterArgs := queryFilters(req, "d")
@@ -552,6 +566,37 @@ func rankPathHits(query string, hits []Hit) {
 	})
 }
 
+func filterHighConfidencePathHits(query string, hits []Hit) []Hit {
+	if len(hits) == 0 {
+		return hits
+	}
+	terms := fallbackTerms(query)
+	out := make([]Hit, 0, len(hits))
+	for _, hit := range hits {
+		if hit.SourceType != string(SourceFolder) {
+			continue
+		}
+		if pathHitRank(hit, terms) > 0 || pathChunkMatchesTerms(hit, terms) {
+			out = append(out, hit)
+		}
+	}
+	return out
+}
+
+func pathChunkMatchesTerms(hit Hit, terms []string) bool {
+	text := strings.ToLower(hit.Snippet)
+	if text == "" {
+		return false
+	}
+	for _, term := range terms {
+		term = strings.ToLower(strings.TrimSpace(term))
+		if term != "" && strings.Contains(text, term) {
+			return true
+		}
+	}
+	return false
+}
+
 func pathHitRank(hit Hit, terms []string) int {
 	if hit.SourceType != string(SourceFolder) {
 		return 0
@@ -644,7 +689,7 @@ func fallbackTerms(query string) []string {
 		"文件": true, "文件夹": true, "目录": true, "路径": true, "名称": true,
 		"名字": true, "命名": true, "叫": true, "带": true, "含": true,
 		"包含": true, "包括": true, "可能": true, "只是": true, "或者": true,
-		"以及": true, "帮我": true, "的": true, "了": true, "一下": true, "在": true, "里": true,
+		"以及": true, "帮我": true, "里面的": true, "里面": true, "的": true, "了": true, "一下": true, "在": true, "里": true,
 		"模块": true, "功能": true, "代码": true, "源码": true,
 		"search": true, "find": true, "lookup": true, "module": true,
 	}
@@ -658,11 +703,8 @@ func fallbackTerms(query string) []string {
 		seen[term] = true
 		terms = append(terms, term)
 	}
-	for _, term := range semanticQueryAliases(query) {
-		addTerm(term)
-	}
 	cleaned := cleanFallbackQuery(query, stopWords)
-	for _, field := range strings.Fields(cleaned) {
+	for _, field := range queryTokens(cleaned) {
 		addTerm(field)
 	}
 	if len(terms) == 0 {
@@ -672,74 +714,6 @@ func fallbackTerms(query string) []string {
 		}
 	}
 	return terms
-}
-
-func semanticQueryAliases(query string) []string {
-	normalized := normalizeSemanticQuery(query)
-	if normalized == "" {
-		return nil
-	}
-	rules := []struct {
-		phrases []string
-		aliases []string
-	}{
-		{
-			phrases: []string{"搜索模块", "检索模块", "搜索引擎", "检索引擎", "搜索服务", "检索服务", "搜索代码", "检索代码", "searchmodule", "searchengine"},
-			aliases: []string{"search", "internal/search"},
-		},
-		{
-			phrases: []string{"讨论室模块", "讨论模块", "多agent讨论", "多智能体讨论", "discussionmodule"},
-			aliases: []string{"discussion", "internal/discussion"},
-		},
-		{
-			phrases: []string{"agent库", "agent市场", "智能体库", "智能体市场", "agentlibrary"},
-			aliases: []string{"agent", "agents", "agent_catalog"},
-		},
-		{
-			phrases: []string{"设备模块", "设备监控", "设备列表", "devicemodule"},
-			aliases: []string{"device", "devices"},
-		},
-		{
-			phrases: []string{"规则模块", "规则管理", "rulemodule"},
-			aliases: []string{"rules"},
-		},
-		{
-			phrases: []string{"任务模块", "任务历史", "taskmodule"},
-			aliases: []string{"task", "tasks"},
-		},
-		{
-			phrases: []string{"模型配置", "api配置", "供应商配置", "provider配置"},
-			aliases: []string{"provider", "providers", "api"},
-		},
-	}
-	seen := map[string]bool{}
-	aliases := []string{}
-	for _, rule := range rules {
-		matched := false
-		for _, phrase := range rule.phrases {
-			if strings.Contains(normalized, normalizeSemanticQuery(phrase)) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		for _, alias := range rule.aliases {
-			if alias == "" || seen[alias] {
-				continue
-			}
-			seen[alias] = true
-			aliases = append(aliases, alias)
-		}
-	}
-	return aliases
-}
-
-func normalizeSemanticQuery(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	replacer := strings.NewReplacer(" ", "", "\t", "", "\n", "", "　", "", "-", "", "_", "")
-	return replacer.Replace(value)
 }
 
 func cleanFallbackQuery(query string, stopWords map[string]bool) string {
@@ -761,11 +735,52 @@ func cleanFallbackQuery(query string, stopWords map[string]bool) string {
 	return strings.Join(strings.Fields(replacer.Replace(cleaned)), " ")
 }
 
+func queryTokens(value string) []string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return nil
+	}
+	raw := searchableTokenPattern.FindAllString(value, -1)
+	out := []string{}
+	for _, token := range raw {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			continue
+		}
+		out = append(out, token)
+		out = append(out, cjkNgrams(token)...)
+	}
+	return uniqueNonEmpty(out)
+}
+
+func cjkNgrams(token string) []string {
+	runes := []rune(token)
+	if len(runes) < 3 {
+		return nil
+	}
+	for _, r := range runes {
+		if r < 0x4e00 || r > 0x9fff {
+			return nil
+		}
+	}
+	grams := []string{}
+	for size := 2; size <= 3 && size < len(runes); size++ {
+		for i := 0; i+size <= len(runes); i++ {
+			grams = append(grams, string(runes[i:i+size]))
+		}
+	}
+	return grams
+}
+
 func queryFilters(req QueryRequest, documentAlias string) (string, []any) {
 	clauses := []string{}
 	args := []any{}
 	if value := strings.TrimSpace(req.SourceID); value != "" {
 		clauses = append(clauses, documentAlias+".source_id = ?")
+		args = append(args, value)
+	}
+	if value := strings.TrimSpace(string(req.SourceType)); value != "" {
+		clauses = append(clauses, "s.type = ?")
 		args = append(args, value)
 	}
 	if value := strings.TrimSpace(req.DocumentID); value != "" {

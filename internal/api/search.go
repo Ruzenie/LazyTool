@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -336,7 +339,7 @@ func queryExpandedSearch(ctx context.Context, store *search.Store, req search.Qu
 	hits := []search.Hit{}
 	media := []search.MediaResult{}
 	var firstErr error
-	for _, query := range queries {
+	for _, query := range prioritizedExpandedQueries(queries) {
 		expandedReq := req
 		expandedReq.Query = query
 		expandedReq.Limit = limit
@@ -387,6 +390,17 @@ func queryExpandedSearch(ctx context.Context, store *search.Store, req search.Qu
 		Media:          media,
 		LatencyMS:      time.Since(start).Milliseconds(),
 	}, nil
+}
+
+func prioritizedExpandedQueries(queries []string) []string {
+	queries = compactSearchQueries(queries)
+	if len(queries) <= 1 {
+		return queries
+	}
+	prioritized := make([]string, 0, len(queries))
+	prioritized = append(prioritized, queries[1:]...)
+	prioritized = append(prioritized, queries[0])
+	return prioritized
 }
 
 func queryNeedsSelection(req search.QueryRequest, hits []search.Hit, choices []search.SearchChoice) bool {
@@ -577,6 +591,7 @@ func (s *Server) appSearchDocuments(now time.Time) []appSearchDocument {
 			Metadata:   `{"type":"knowledge"}`,
 		})
 	}
+	documents = append(documents, s.projectStructureDocuments(now)...)
 	if s.store != nil {
 		if devices, err := s.store.ListDevices(); err == nil {
 			for _, device := range devices {
@@ -673,19 +688,133 @@ func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument
 
 func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
 	if s == nil || s.store == nil || s.cfg == nil {
-		items := []AgentKnowledgeItem{
+		return []AgentKnowledgeItem{
 			{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
 			{Title: "应用控制动作", Content: "可跳转页面、打开设置分类、刷新设备/任务/Agent 会话、进入规则创建、进入新建讨论、按 PID 终止进程、启动托管会话。"},
 		}
-		for _, module := range AppModules() {
-			items = append(items, AgentKnowledgeItem{
-				Title:   module.Title,
-				Content: module.SearchText(),
-			})
-		}
-		return items
 	}
 	return s.agentKnowledge()
+}
+
+func (s *Server) projectStructureDocuments(now time.Time) []appSearchDocument {
+	root := s.projectRoot()
+	if root == "" {
+		return nil
+	}
+	groups := map[string][]string{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() {
+			if path != root && search.ShouldSkipDirName(entry.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !search.IsTextLikePath(path) {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		relative = filepath.ToSlash(relative)
+		top := strings.Split(relative, "/")[0]
+		if top == "" {
+			return nil
+		}
+		groups[top] = append(groups[top], relative)
+		return nil
+	})
+	if err != nil || len(groups) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(groups))
+	for key := range groups {
+		keys = append(keys, key)
+	}
+	sortStrings(keys)
+	documents := make([]appSearchDocument, 0, len(keys))
+	for _, key := range keys {
+		paths := groups[key]
+		sortStrings(paths)
+		if len(paths) > 300 {
+			paths = paths[:300]
+		}
+		title := "项目结构 " + key
+		documents = append(documents, appSearchDocument{
+			URI:        "lazytool://project-structure/" + key,
+			Title:      title,
+			Content:    strings.Join(append([]string{title}, paths...), "\n"),
+			ModifiedAt: now,
+			Metadata:   `{"type":"project_structure"}`,
+		})
+	}
+	return documents
+}
+
+func (s *Server) projectRoot() string {
+	candidates := []string{}
+	if s != nil {
+		if cfgPath := strings.TrimSpace(s.cfgPath); cfgPath != "" {
+			candidates = append(candidates, filepath.Dir(cfgPath))
+		}
+		if s.cfg != nil && strings.TrimSpace(s.cfg.Server.DataDir) != "" {
+			candidates = append(candidates, s.cfg.Server.DataDir)
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, cwd)
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Dir(exe))
+	}
+	for _, candidate := range candidates {
+		if root := findProjectRoot(candidate); root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+func findProjectRoot(start string) string {
+	start = strings.TrimSpace(start)
+	if start == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(start)
+	if err != nil {
+		return ""
+	}
+	if info, err := os.Stat(abs); err == nil && !info.IsDir() {
+		abs = filepath.Dir(abs)
+	}
+	for {
+		if hasProjectRootMarker(abs) {
+			return abs
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return ""
+		}
+		abs = parent
+	}
+}
+
+func hasProjectRootMarker(dir string) bool {
+	for _, name := range []string{"go.mod", "Package.swift", ".git"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func sortStrings(values []string) {
+	sort.SliceStable(values, func(i, j int) bool {
+		return values[i] < values[j]
+	})
 }
 
 func appDiscussionDocuments(session discussion.DiscussionSession, fallback time.Time) []appSearchDocument {
@@ -737,15 +866,17 @@ func groundedAnswer(query string, citations []SearchCitation) string {
 		return "没有找到足够证据，无法可靠回答这个问题。"
 	}
 	var b strings.Builder
-	b.WriteString("根据已检索到的证据：")
-	for i, citation := range citations {
+	b.WriteString("找到了 ")
+	b.WriteString(fmt.Sprintf("%d", len(citations)))
+	b.WriteString(" 条相关证据，具体来源见下方引用")
+	for i := range citations {
 		if i > 0 {
-			b.WriteString("；")
+			b.WriteString(" ")
 		}
-		b.WriteString(citation.Snippet)
 		b.WriteString(" [")
-		b.WriteString(citation.CitationID)
+		b.WriteString(fmt.Sprintf("%d", i+1))
 		b.WriteString("]")
 	}
+	b.WriteString("。")
 	return b.String()
 }

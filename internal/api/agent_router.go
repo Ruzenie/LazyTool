@@ -18,57 +18,42 @@ type AgentPipelineStep struct {
 }
 
 type AgentRoute struct {
-	Intent  AgentPipelineIntent `json:"intent"`
-	Query   string              `json:"query,omitempty"`
-	Modules []AppModule         `json:"-"`
-	Steps   []AgentPipelineStep `json:"steps,omitempty"`
+	Intent AgentPipelineIntent `json:"intent"`
+	Query  string              `json:"query,omitempty"`
+	Steps  []AgentPipelineStep `json:"steps,omitempty"`
 }
 
 func RouteAgentRequest(message string) AgentRoute {
 	trimmed := strings.TrimSpace(message)
 	lower := strings.ToLower(trimmed)
-	modules := ResolveAppModules(trimmed)
-	hasSearch := isSearchRequest(lower, modules)
+	hasSearch := isSearchRequest(lower)
 	hasAction := isActionRequest(lower)
 	hasWorkflow := isWorkflowRequest(lower)
 
 	if isMixedRequest(lower, hasSearch, hasAction, hasWorkflow) {
 		return AgentRoute{
-			Intent:  AgentIntentMixed,
-			Query:   trimmed,
-			Modules: modules,
-			Steps:   buildMixedSteps(trimmed, hasSearch, hasAction, hasWorkflow),
+			Intent: AgentIntentMixed,
+			Query:  trimmed,
+			Steps:  buildMixedSteps(trimmed, hasSearch, hasAction, hasWorkflow),
 		}
 	}
 	switch {
 	case hasAction:
-		return AgentRoute{Intent: AgentIntentAction, Query: trimmed, Modules: modules}
+		return AgentRoute{Intent: AgentIntentAction, Query: trimmed}
 	case hasWorkflow:
-		return AgentRoute{Intent: AgentIntentWorkflow, Query: trimmed, Modules: modules}
+		return AgentRoute{Intent: AgentIntentWorkflow, Query: trimmed}
 	case hasSearch:
-		return AgentRoute{Intent: AgentIntentSearch, Query: trimmed, Modules: modules}
+		return AgentRoute{Intent: AgentIntentSearch, Query: trimmed}
 	default:
-		return AgentRoute{Intent: AgentIntentQA, Query: trimmed, Modules: modules}
+		return AgentRoute{Intent: AgentIntentQA, Query: trimmed}
 	}
 }
 
 func (r AgentRoute) SearchQuery() string {
-	parts := []string{r.Query}
-	for _, module := range r.Modules {
-		parts = append(parts, module.Title)
-		parts = append(parts, module.Aliases...)
-		parts = append(parts, module.BackendFiles...)
-		parts = append(parts, module.FrontendFiles...)
-		parts = append(parts, module.APIRoutes...)
-		parts = append(parts, module.SearchTerms...)
-	}
-	return strings.Join(uniqueStrings(parts), "\n")
+	return strings.TrimSpace(r.Query)
 }
 
-func isSearchRequest(lower string, modules []AppModule) bool {
-	if len(modules) > 0 && containsAny(lower, "看", "找", "查", "在哪", "哪里", "模块", "说明", "位置") {
-		return true
-	}
+func isSearchRequest(lower string) bool {
 	return containsAny(lower,
 		"搜索", "查找", "查询", "查一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置",
 		"哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "记录", "文件", "目录", "模块",

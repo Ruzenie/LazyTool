@@ -273,6 +273,10 @@ func fileURI(path string) string {
 }
 
 func shouldSkipDir(name string) bool {
+	return ShouldSkipDirName(name)
+}
+
+func ShouldSkipDirName(name string) bool {
 	switch name {
 	case ".git", "node_modules", ".build", "build", "dist", ".DS_Store", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", "target", "vendor", "logs", "log", "data", "tmp", "temp", "cache":
 		return true
@@ -282,6 +286,10 @@ func shouldSkipDir(name string) bool {
 }
 
 func isTextLikePath(path string) bool {
+	return IsTextLikePath(path)
+}
+
+func IsTextLikePath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".toml", ".go", ".swift", ".js", ".ts", ".tsx", ".jsx", ".py", ".rs", ".java", ".kt", ".sh", ".zsh", ".css", ".html", ".xml", ".sql":
 		return true

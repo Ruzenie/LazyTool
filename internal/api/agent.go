@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
@@ -226,7 +225,7 @@ func latestSearchContext(history []AgentChatMessage) string {
 
 func likelySearchContext(content string) bool {
 	lower := strings.ToLower(content)
-	return shouldPerformAgentSearch(content) || len(ResolveAppModules(content)) > 0 || containsAny(lower, "internal/", "/api/", "lazytool")
+	return shouldPerformAgentSearch(content) || containsAny(lower, "internal/", "/api/", "lazytool")
 }
 
 func searchContextFromAssistant(content string) string {
@@ -235,12 +234,6 @@ func searchContextFromAssistant(content string) string {
 		return ""
 	}
 	parts := []string{}
-	for _, module := range ResolveAppModules(content) {
-		parts = append(parts, module.Title)
-		parts = append(parts, module.BackendFiles...)
-		parts = append(parts, module.APIRoutes...)
-		parts = append(parts, module.SearchTerms...)
-	}
 	for _, token := range strings.Fields(content) {
 		token = strings.Trim(token, "，。；;：:,.!?！？[]()（）“”\"'")
 		if strings.HasPrefix(token, "internal/") || strings.HasPrefix(token, "/api/") || strings.Contains(token, ".go") || strings.Contains(token, ".swift") {
@@ -265,18 +258,14 @@ func shouldPerformAgentSearch(message string) bool {
 }
 
 func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
-	return s.agentSearchResponseWithSource(message, "", nil)
+	return s.agentSearchResponseWithSource(message, "")
 }
 
 func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatResponse, bool) {
-	sourceID := ""
-	if len(route.Modules) > 0 {
-		sourceID = search.NewSourceID(search.SourceApp, "LazyTool 内部数据", "")
-	}
-	return s.agentSearchResponseWithSource(route.SearchQuery(), sourceID, route.Modules)
+	return s.agentSearchResponseWithSource(route.SearchQuery(), "")
 }
 
-func (s *Server) agentSearchResponseWithSource(message string, sourceID string, modules []AppModule) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (AgentChatResponse, bool) {
 	if s.searchStore == nil {
 		return AgentChatResponse{}, false
 	}
@@ -284,7 +273,11 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string, 
 		_, _ = s.indexAppSearchSource(context.Background(), s.searchStore, source)
 	}
 	req := search.QueryRequest{Query: message, Limit: 8, SourceID: sourceID}
-	result, err := s.searchStore.Query(context.Background(), req)
+	if sourceID == "" && isLocalFileSearchIntent(message) {
+		req.SourceType = search.SourceFolder
+		req.PathOnly = true
+	}
+	result, err := s.querySearch(context.Background(), s.searchStore, req)
 	if err != nil || len(result.Hits) == 0 {
 		if sourceID == "" && !s.hasEnabledFolderSearchSource() {
 			return AgentChatResponse{
@@ -322,7 +315,6 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string, 
 			SearchChoices:   result.Choices,
 		}, true
 	}
-	prioritizeModuleHits(result.Hits, modules)
 	hits := pruneAgentSearchHits(message, result.Hits)
 	citations := make([]SearchCitation, 0, len(hits))
 	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
@@ -350,27 +342,17 @@ func (s *Server) agentSearchResponseWithSource(message string, sourceID string, 
 	}, true
 }
 
-func prioritizeModuleHits(hits []search.Hit, modules []AppModule) {
-	if len(hits) < 2 || len(modules) == 0 {
-		return
-	}
-	moduleTitles := map[string]int{}
-	for index, module := range modules {
-		if _, exists := moduleTitles[module.Title]; !exists {
-			moduleTitles[module.Title] = index
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool {
-		left, leftOK := moduleTitles[hits[i].Title]
-		right, rightOK := moduleTitles[hits[j].Title]
-		if leftOK != rightOK {
-			return leftOK
-		}
-		if leftOK && rightOK && left != right {
-			return left < right
-		}
+func isLocalFileSearchIntent(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
 		return false
-	})
+	}
+	if containsAny(lower, "lazytool", "模块", "设置", "讨论", "agent", "api", "任务", "设备", "规则") {
+		return false
+	}
+	return containsAny(lower,
+		"文件夹", "文件", "目录", "路径", "素材", "图片", "视频", "地图", "渲染", "prefab", "scene", "texture", "asset", ".png", ".jpg", ".jpeg", ".mp4", ".mov", ".unity",
+	)
 }
 
 func (s *Server) agentMixedResponse(req AgentChatRequest, route AgentRoute, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
@@ -425,6 +407,10 @@ func pruneAgentSearchHits(query string, hits []search.Hit) []search.Hit {
 	if len(hits) <= 1 {
 		return hits
 	}
+	hits = pruneOperationalSearchNoise(query, hits)
+	if len(hits) <= 1 {
+		return hits
+	}
 	first := hits[0]
 	if first.SourceType != string(search.SourceApp) || !strings.HasPrefix(first.URI, "lazytool://knowledge/") {
 		return hits
@@ -433,6 +419,59 @@ func pruneAgentSearchHits(query string, hits []search.Hit) []search.Hit {
 		return hits[:1]
 	}
 	return hits
+}
+
+func pruneOperationalSearchNoise(query string, hits []search.Hit) []search.Hit {
+	if len(hits) <= 1 {
+		return hits
+	}
+	keepDevices := isDeviceSearchIntent(query)
+	keepTasks := isTaskSearchIntent(query)
+	filtered := make([]search.Hit, 0, len(hits))
+	for _, hit := range hits {
+		if !keepDevices && isDeviceSearchHit(hit) {
+			continue
+		}
+		if !keepTasks && isTaskSearchHit(hit) {
+			continue
+		}
+		filtered = append(filtered, hit)
+	}
+	if len(filtered) == 0 {
+		return hits
+	}
+	return filtered
+}
+
+func isDeviceSearchHit(hit search.Hit) bool {
+	return strings.HasPrefix(hit.URI, "lazytool://devices/") ||
+		strings.HasPrefix(hit.URI, "lazytool://knowledge/") && compactSemanticText(hit.Title) == "设备状态"
+}
+
+func isTaskSearchHit(hit search.Hit) bool {
+	titleKey := compactSemanticText(hit.Title)
+	return strings.HasPrefix(hit.URI, "lazytool://tasks/") ||
+		strings.HasPrefix(hit.URI, "lazytool://knowledge/") && (titleKey == "最近任务" || titleKey == "任务历史")
+}
+
+func isDeviceSearchIntent(query string) bool {
+	lower := strings.ToLower(strings.TrimSpace(query))
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower,
+		"设备", "电脑", "状态", "监控", "进程", "运行应用", "前台", "后台", "在线", "离线", "关闭", "停止", "杀死", "终止", "哪台", "pid", "ppid", "device", "process",
+	)
+}
+
+func isTaskSearchIntent(query string) bool {
+	lower := strings.ToLower(strings.TrimSpace(query))
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower,
+		"任务", "历史", "执行记录", "执行结果", "输出", "失败", "成功", "冒烟", "日志", "task", "history", "result", "output", "log",
+	)
 }
 
 func strongKnowledgeHit(query string, first, second search.Hit) bool {

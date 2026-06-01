@@ -21,13 +21,6 @@ func TestRouteAgentRequestClassifiesCorePipelines(t *testing.T) {
 	}
 }
 
-func TestRouteAgentRequestIncludesResolvedModules(t *testing.T) {
-	route := RouteAgentRequest("帮我看下 LazyTool 的工具模块")
-	if len(route.Modules) == 0 || route.Modules[0].ID != "tools" {
-		t.Fatalf("expected tools module, got %#v", route.Modules)
-	}
-}
-
 func TestRouteAgentRequestActionBeatsSearchForStopRequests(t *testing.T) {
 	route := RouteAgentRequest("帮我查一下哪些应用可以停止，然后停止其他应用")
 	if route.Intent != AgentIntentMixed {
@@ -35,15 +28,5 @@ func TestRouteAgentRequestActionBeatsSearchForStopRequests(t *testing.T) {
 	}
 	if len(route.Steps) < 2 || route.Steps[0].Intent != AgentIntentSearch || route.Steps[1].Intent != AgentIntentAction {
 		t.Fatalf("bad mixed steps: %#v", route.Steps)
-	}
-}
-
-func TestAgentRouteSearchQueryIncludesModuleEvidenceTerms(t *testing.T) {
-	route := RouteAgentRequest("帮我看下 LazyTool 的工具模块")
-	query := route.SearchQuery()
-	for _, want := range []string{"工具模块", "internal/tools/registry.go", "/api/tools/preview", "tool registry"} {
-		if !containsAny(query, want) {
-			t.Fatalf("search query missing %q: %s", want, query)
-		}
 	}
 }
