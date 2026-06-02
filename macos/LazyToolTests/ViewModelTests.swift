@@ -106,6 +106,7 @@ struct AppAgentSearchUITests {
             AppAgentKnowledgeItem(
                 title: "实验一.md",
                 content: "实验一 报告",
+                uri: "file:///Users/me/课程A/实验一.md",
                 sourceTitle: "课程资料",
                 sourceType: "folder",
                 relativePath: "课程A/实验一.md",
@@ -116,6 +117,8 @@ struct AppAgentSearchUITests {
         #expect(sources.map(\.title) == ["系统状态", "课程A/实验一.md"])
         #expect(sources.map(\.detail) == ["LazyTool 内部数据", "课程资料 / 课程A"])
         #expect(sources.map(\.snippet) == ["设备在线，最近任务成功", "实验一 报告"])
+        // URI carries through so the source card can open the underlying file.
+        #expect(sources.map(\.uri) == [nil, "file:///Users/me/课程A/实验一.md"])
     }
 
     @Test("result navigation requires a completed search with citations")
@@ -548,6 +551,27 @@ struct AppAgentViewModelTests {
 
         #expect(reloaded.sessions.first(where: { $0.id == "s1" })?.draftText == "查工具模块")
         #expect(reloaded.sessions.first(where: { $0.id == "s2" })?.draftText == "查搜索模块")
+    }
+
+    @Test("empty draft does not create a session, real input does")
+    func emptyDraftDoesNotCreateSession() {
+        let vm = makeIsolatedAppAgentViewModel()
+        #expect(vm.sessions.isEmpty)
+        #expect(vm.selectedSessionID == nil)
+
+        // Input field reporting an empty draft (e.g. on focus/appear) must not
+        // spawn a session.
+        vm.updateSelectedDraft("")
+        #expect(vm.sessions.isEmpty)
+        #expect(vm.selectedSessionID == nil)
+
+        vm.updateSelectedDraft("   ")
+        #expect(vm.sessions.isEmpty)
+
+        // Actual typing materializes exactly one session.
+        vm.updateSelectedDraft("搜索模块在哪")
+        #expect(vm.sessions.count == 1)
+        #expect(vm.selectedSession?.draftText == "搜索模块在哪")
     }
 
     @MainActor
@@ -1256,5 +1280,53 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         lock.lock()
         defer { lock.unlock() }
         return recorders[id]
+    }
+}
+
+@Suite("MarkdownBlock parsing")
+struct MarkdownBlockTests {
+    @Test("headings, bullets, numbered lists and paragraphs are classified")
+    func parsesBlocks() {
+        let source = """
+        # 标题
+        这是第一段
+        换行继续同一段
+
+        - 第一点
+        * 第二点
+        1. 步骤一
+        2. 步骤二
+        """
+        let blocks = MarkdownBlock.parse(source)
+
+        guard case let .heading(level, text) = blocks[0] else {
+            Issue.record("expected heading, got \(blocks[0])"); return
+        }
+        #expect(level == 1)
+        #expect(text == "标题")
+
+        // Wrapped prose lines merge into one paragraph.
+        guard case let .paragraph(p) = blocks[1] else {
+            Issue.record("expected paragraph, got \(blocks[1])"); return
+        }
+        #expect(p == "这是第一段 换行继续同一段")
+
+        guard case .bullet = blocks[2], case .bullet = blocks[3] else {
+            Issue.record("expected two bullets"); return
+        }
+        guard case let .numbered(n, _) = blocks[4] else {
+            Issue.record("expected numbered, got \(blocks[4])"); return
+        }
+        #expect(n == 1)
+    }
+
+    @Test("blank lines split paragraphs")
+    func splitsParagraphs() {
+        let blocks = MarkdownBlock.parse("第一段\n\n第二段")
+        let paragraphs = blocks.compactMap { block -> String? in
+            if case let .paragraph(text) = block { return text }
+            return nil
+        }
+        #expect(paragraphs == ["第一段", "第二段"])
     }
 }

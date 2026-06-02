@@ -13,17 +13,20 @@ public struct AppAgentCitationSource: Identifiable, Codable, Equatable {
     public let title: String
     public let detail: String
     public let snippet: String
+    public let uri: String?
 
     public init(
         id: String = UUID().uuidString,
         title: String,
         detail: String,
-        snippet: String
+        snippet: String,
+        uri: String? = nil
     ) {
         self.id = id
         self.title = title
         self.detail = detail
         self.snippet = snippet
+        self.uri = uri
     }
 
     public static func sources(from knowledge: [AppAgentKnowledgeItem]) -> [AppAgentCitationSource] {
@@ -32,7 +35,8 @@ public struct AppAgentCitationSource: Identifiable, Codable, Equatable {
                 id: $0.id,
                 title: $0.relativePath ?? $0.title,
                 detail: sourceDetail(for: $0),
-                snippet: $0.content
+                snippet: $0.content,
+                uri: $0.uri
             )
         }
     }
@@ -46,7 +50,8 @@ public struct AppAgentCitationSource: Identifiable, Codable, Equatable {
                     guard let value, !value.isEmpty else { return nil }
                     return value
                 }.joined(separator: " / "),
-                snippet: $0.snippet
+                snippet: $0.snippet,
+                uri: $0.uri
             )
         }
     }

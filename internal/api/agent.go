@@ -42,6 +42,7 @@ type AgentAction struct {
 type AgentKnowledgeItem struct {
 	Title        string `json:"title"`
 	Content      string `json:"content"`
+	URI          string `json:"uri,omitempty"`
 	SourceTitle  string `json:"source_title,omitempty"`
 	SourceType   string `json:"source_type,omitempty"`
 	RelativePath string `json:"relative_path,omitempty"`
@@ -350,6 +351,7 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 		knowledge = append(knowledge, AgentKnowledgeItem{
 			Title:        hit.Title,
 			Content:      hit.Snippet,
+			URI:          hit.URI,
 			SourceTitle:  hit.SourceTitle,
 			SourceType:   hit.SourceType,
 			RelativePath: hit.RelativePath,
@@ -360,7 +362,7 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 		onStep(agentSearchStep{Kind: "thought", Summary: "正在综合答案", OK: true})
 	}
 	return AgentChatResponse{
-		Message:         s.synthesizeSearchAnswer(context.Background(), message, citations),
+		Message:         s.synthesizeSearchAnswer(context.Background(), message, citations, s.deepSearchEnabled(), onStep),
 		Actions:         []AgentAction{},
 		Knowledge:       knowledge,
 		SearchPerformed: true,

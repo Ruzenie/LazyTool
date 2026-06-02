@@ -703,6 +703,7 @@ public struct AppAgentAction: Codable, Equatable, Identifiable {
 public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     public let title: String
     public let content: String
+    public let uri: String?
     public let sourceTitle: String?
     public let sourceType: String?
     public let relativePath: String?
@@ -713,6 +714,7 @@ public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     public init(
         title: String,
         content: String,
+        uri: String? = nil,
         sourceTitle: String? = nil,
         sourceType: String? = nil,
         relativePath: String? = nil,
@@ -720,6 +722,7 @@ public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     ) {
         self.title = title
         self.content = content
+        self.uri = uri
         self.sourceTitle = sourceTitle
         self.sourceType = sourceType
         self.relativePath = relativePath
@@ -729,6 +732,7 @@ public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case title
         case content
+        case uri
         case sourceTitle = "source_title"
         case sourceType = "source_type"
         case relativePath = "relative_path"

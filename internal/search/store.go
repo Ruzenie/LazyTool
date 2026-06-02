@@ -292,7 +292,7 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 		SELECT c.id AS chunk_id, d.id AS document_id, d.source_id,
 		       s.type AS source_type, s.title AS source_title,
 		       d.title, d.uri, d.metadata,
-		       c.heading, snippet(search_chunks_fts, 3, '', '', '...', 24) AS snippet,
+		       c.heading, c.ordinal AS ordinal, snippet(search_chunks_fts, 3, '', '', '...', 24) AS snippet,
 		       bm25(search_chunks_fts) AS score, d.modified_at AS updated_at, c.text AS text
 		FROM search_chunks_fts
 		JOIN search_chunks c ON c.id = search_chunks_fts.chunk_id

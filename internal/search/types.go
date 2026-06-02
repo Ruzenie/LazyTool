@@ -100,7 +100,11 @@ type Hit struct {
 	Heading      string    `json:"heading,omitempty" db:"heading"`
 	Snippet      string    `json:"snippet" db:"snippet"`
 	Score        float64   `json:"score" db:"score"`
-	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+	// Ordinal is the chunk position within its document: 0 is the path/name
+	// chunk, >0 are body-content chunks. Used by ranking to ensure path/name
+	// matches outrank body-only matches. Not part of the public payload.
+	Ordinal   int       `json:"-" db:"ordinal"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
 
 type SearchChoice struct {

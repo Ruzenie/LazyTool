@@ -223,6 +223,9 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	if len(response.Knowledge) == 0 || !strings.Contains(response.Knowledge[0].Content, "实验一") {
 		t.Fatalf("expected search evidence for experiment, got %#v", response.Knowledge)
 	}
+	if response.Knowledge[0].URI != "file:///tmp/experiment.md" {
+		t.Fatalf("expected knowledge item to carry the document URI for opening, got %q", response.Knowledge[0].URI)
+	}
 	for _, call := range llm.lastCalls() {
 		if strings.Contains(call.system, "意图路由") {
 			t.Fatalf("search route should not call legacy LLM intent routing, got %#v", call)

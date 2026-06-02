@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// Renders a subset of Markdown (headings, bold/italic, inline code, bullet and
+/// numbered lists, paragraphs) as native SwiftUI text. The system's
+/// `AttributedString(markdown:)` only does inline parsing in its default mode
+/// and renders multi-line / list / heading syntax literally, which is why raw
+/// `**` and `#` were showing up. We split the source into block elements and
+/// render each one ourselves so the common cases look right.
 public struct MarkdownText: View {
     private let content: String
     private let font: Font
@@ -12,16 +18,71 @@ public struct MarkdownText: View {
     }
 
     public var body: some View {
-        Group {
-            if let attributed = try? AttributedString(markdown: content) {
-                Text(attributed)
-            } else {
-                Text(content)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(MarkdownBlock.parse(content).enumerated()), id: \.offset) { _, block in
+                blockView(block)
             }
         }
-        .font(font)
-        .foregroundStyle(color)
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: MarkdownBlock) -> some View {
+        switch block {
+        case let .heading(level, text):
+            inline(text)
+                .font(.system(size: headingSize(level), weight: .semibold))
+                .foregroundStyle(color)
+        case let .paragraph(text):
+            inline(text)
+                .font(font)
+                .foregroundStyle(color)
+        case let .bullet(text):
+            HStack(alignment: .top, spacing: 6) {
+                Text("•").font(font).foregroundStyle(color.opacity(0.7))
+                inline(text).font(font).foregroundStyle(color)
+            }
+        case let .numbered(number, text):
+            HStack(alignment: .top, spacing: 6) {
+                Text("\(number).").font(font.weight(.medium)).foregroundStyle(color.opacity(0.7))
+                inline(text).font(font).foregroundStyle(color)
+            }
+        }
+    }
+
+    private func headingSize(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: return 18
+        case 2: return 16
+        default: return 14
+        }
+    }
+
+    private func inline(_ text: String) -> Text {
+        var options = AttributedString.MarkdownParsingOptions()
+        options.interpretedSyntax = .inlineOnlyPreservingWhitespace
+        guard var attributed = try? AttributedString(markdown: text, options: options) else {
+            return Text(text)
+        }
+        styleCitationMarkers(&attributed)
+        return Text(attributed)
+    }
+
+    /// Tints `[1]`, `[2]`… citation markers so they read as references rather
+    /// than literal brackets, matching the numbered cards in the 来源 panel.
+    private func styleCitationMarkers(_ attributed: inout AttributedString) {
+        let plain = String(attributed.characters)
+        guard let regex = try? NSRegularExpression(pattern: "\\[\\d{1,3}\\]") else { return }
+        let nsRange = NSRange(plain.startIndex..<plain.endIndex, in: plain)
+        for match in regex.matches(in: plain, range: nsRange).reversed() {
+            guard let stringRange = Range(match.range, in: plain),
+                  let lower = AttributedString.Index(stringRange.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(stringRange.upperBound, within: attributed) else {
+                continue
+            }
+            attributed[lower..<upper].foregroundColor = Theme.primary
+            attributed[lower..<upper].font = .system(size: 11, weight: .semibold)
+        }
     }
 }

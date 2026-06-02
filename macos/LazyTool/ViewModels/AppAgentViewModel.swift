@@ -297,6 +297,14 @@ public final class AppAgentViewModel {
     }
 
     public func updateSelectedDraft(_ text: String) {
+        // Don't materialize a session just because the input field reported an
+        // empty draft (e.g. on focus/appear). A session is only created once the
+        // user actually types something. This keeps "open app" from spawning an
+        // empty session — sessions start on real input or send.
+        if selectedSessionIndex() == nil,
+           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
         guard let index = ensureSelectedSessionIndex() else { return }
         sessions[index].draftText = text
         sessions[index].updatedAt = Date()

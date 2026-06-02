@@ -66,11 +66,31 @@ func (s *FSSandbox) resolve(requested string) (string, error) {
 	}
 	abs := requested
 	if !filepath.IsAbs(abs) {
-		// Relative paths are interpreted against the first root.
+		// Relative paths are interpreted against the roots. With multiple roots
+		// (e.g. a user folder source plus LazyTool's own project root), prefer
+		// the root under which the path actually exists, so project-relative
+		// lookups resolve to the right tree instead of always the first root.
 		if len(s.roots) == 0 {
 			return "", ErrOutsideSandbox
 		}
-		abs = filepath.Join(s.roots[0], abs)
+		candidate := ""
+		for _, root := range s.roots {
+			joined := filepath.Clean(filepath.Join(root, requested))
+			if !s.contains(joined) {
+				continue
+			}
+			if candidate == "" {
+				candidate = joined
+			}
+			if _, err := os.Lstat(joined); err == nil {
+				candidate = joined
+				break
+			}
+		}
+		if candidate == "" {
+			candidate = filepath.Join(s.roots[0], requested)
+		}
+		abs = candidate
 	}
 	abs = filepath.Clean(abs)
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {

@@ -4,6 +4,9 @@ public struct AgentHomeView: View {
     @Bindable public var appState: AppState
     @State private var selectedTab: AgentHomeResultTab = .answer
     @State private var requestedScrollID: UUID?
+    /// When set, the 来源/媒体 panel shows this assistant reply's sources instead
+    /// of the latest one. nil = follow the most recent searched reply.
+    @State private var focusedAssistantID: UUID?
     @FocusState private var isInputFocused: Bool
 
     public init(appState: AppState) {
@@ -69,11 +72,14 @@ public struct AgentHomeView: View {
 
             if shouldShowSearchResults {
                 AgentQuestionRail(
-                    questionIDs: questionMessageIDs,
+                    items: questionRailItems,
                     activeID: latestQuestionID,
-                    onSelect: { id in
+                    onSelect: { item in
                         selectedTab = .answer
-                        requestedScrollID = id
+                        requestedScrollID = item.id
+                        if let assistantID = item.assistantID {
+                            focusedAssistantID = assistantID
+                        }
                     }
                 )
                 .frame(width: 52)
@@ -150,6 +156,10 @@ public struct AgentHomeView: View {
                                 Task {
                                     await appState.agentVM.selectSearchChoice(choice)
                                 }
+                            },
+                            onShowSources: { messageID in
+                                focusedAssistantID = messageID
+                                selectedTab = .sources
                             }
                         )
                             .id(message.id)
@@ -167,6 +177,8 @@ public struct AgentHomeView: View {
             }
             .scrollIndicators(.hidden)
             .onChange(of: appState.agentVM.messages.count) { _, _ in
+                // A new turn arrived — let the panel follow the latest reply again.
+                focusedAssistantID = nil
                 scrollToLatest(proxy)
             }
             .onChange(of: appState.agentVM.isSending) { _, _ in
@@ -199,8 +211,8 @@ public struct AgentHomeView: View {
                         .frame(maxWidth: .infinity, minHeight: 260)
                 } else {
                     LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 220), spacing: 12)],
-                        spacing: 12
+                        columns: [GridItem(.adaptive(minimum: 200), spacing: 9)],
+                        spacing: 9
                     ) {
                         ForEach(Array(activeCitationSources.enumerated()), id: \.element.id) { index, source in
                             AgentSourceCard(index: index + 1, source: source)
@@ -373,6 +385,24 @@ public struct AgentHomeView: View {
         appState.agentVM.messages.filter { $0.role == .user }.map(\.id)
     }
 
+    /// One rail dot per user turn, carrying a short preview of the question and
+    /// the id of the assistant reply that followed it (for source focusing).
+    private var questionRailItems: [AgentQuestionRailItem] {
+        let messages = appState.agentVM.messages
+        var items: [AgentQuestionRailItem] = []
+        for (index, message) in messages.enumerated() where message.role == .user {
+            let assistantID = messages[(index + 1)...].first(where: { $0.role == .assistant })?.id
+            items.append(
+                AgentQuestionRailItem(
+                    id: message.id,
+                    preview: AgentQuestionRailItem.preview(from: message.content),
+                    assistantID: assistantID
+                )
+            )
+        }
+        return items
+    }
+
     private var latestQuestionID: UUID? {
         questionMessageIDs.last
     }
@@ -382,7 +412,13 @@ public struct AgentHomeView: View {
     }
 
     private var activeSearchMessage: AppAgentMessage? {
-        appState.agentVM.messages.last { $0.role == .assistant && $0.searchPerformed }
+        if let focusedAssistantID,
+           let focused = appState.agentVM.messages.first(where: {
+               $0.id == focusedAssistantID && $0.role == .assistant && $0.searchPerformed
+           }) {
+            return focused
+        }
+        return appState.agentVM.messages.last { $0.role == .assistant && $0.searchPerformed }
     }
 
     private var activeCitationSources: [AppAgentCitationSource] {
@@ -479,22 +515,40 @@ private struct AgentResultTabs: View {
     }
 }
 
+private struct AgentQuestionRailItem: Identifiable, Equatable {
+    let id: UUID
+    let preview: String
+    let assistantID: UUID?
+
+    /// Trims a question down to a short, single-line hover preview.
+    static func preview(from content: String) -> String {
+        let collapsed = content
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let limit = 40
+        if collapsed.count > limit {
+            return String(collapsed.prefix(limit)) + "…"
+        }
+        return collapsed
+    }
+}
+
 private struct AgentQuestionRail: View {
-    let questionIDs: [UUID]
+    let items: [AgentQuestionRailItem]
     let activeID: UUID?
-    let onSelect: (UUID) -> Void
+    let onSelect: (AgentQuestionRailItem) -> Void
 
     var body: some View {
         VStack(spacing: 42) {
-            ForEach(questionIDs, id: \.self) { id in
+            ForEach(items) { item in
                 Button {
-                    onSelect(id)
+                    onSelect(item)
                 } label: {
                     Capsule()
-                        .fill(id == activeID ? Theme.primary : Theme.textTertiary.opacity(0.42))
-                        .frame(width: id == activeID ? 25 : 20, height: 5)
+                        .fill(item.id == activeID ? Theme.primary : Theme.textTertiary.opacity(0.42))
+                        .frame(width: item.id == activeID ? 25 : 20, height: 5)
                         .background {
-                            if id == activeID {
+                            if item.id == activeID {
                                 Capsule()
                                     .fill(Theme.primarySoft)
                                     .frame(width: 40, height: 22)
@@ -502,7 +556,7 @@ private struct AgentQuestionRail: View {
                         }
                 }
                 .buttonStyle(.plain)
-                .help("跳转到这轮问答")
+                .help(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
             }
         }
         .frame(maxHeight: .infinity)
@@ -510,37 +564,23 @@ private struct AgentQuestionRail: View {
     }
 }
 
-private struct AgentInlineCitations: View {
-    let sources: [AppAgentCitationSource]
+private struct AgentCitationFootnote: View {
+    let count: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
-                HStack(alignment: .top, spacing: 7) {
-                    Text("\(index + 1)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Theme.primary)
-                        .frame(width: 20, height: 20)
-                        .background(Theme.primarySoft)
-                        .clipShape(Capsule())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(source.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                        Text(source.snippet)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(2)
-                    }
-                }
-                .padding(.vertical, 5)
-                .padding(.horizontal, 7)
-                .background(Theme.primarySoft.opacity(0.42))
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .help(source.snippet)
-            }
+        HStack(spacing: 5) {
+            Image(systemName: "doc.text.magnifyingglass")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+            Text("\(count) 条来源")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.primary)
         }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 9)
+        .background(Theme.primarySoft.opacity(0.5))
+        .clipShape(Capsule())
+        .help("详情见右侧「来源」")
     }
 }
 
@@ -548,38 +588,67 @@ private struct AgentSourceCard: View {
     let index: Int
     let source: AppAgentCitationSource
 
+    @State private var isHovering = false
+
+    /// A source is openable when its URI resolves to a file:// or http(s) URL.
+    private var openableURL: URL? {
+        guard let uri = source.uri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uri.isEmpty,
+              let url = URL(string: uri),
+              let scheme = url.scheme?.lowercased(),
+              ["file", "http", "https"].contains(scheme) else {
+            return nil
+        }
+        return url
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 Text("\(index)")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(Theme.primary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .background(Theme.primarySoft)
                     .clipShape(Capsule())
                 Spacer()
+                if openableURL != nil {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovering ? Theme.primary : Theme.textTertiary)
+                }
             }
             Text(source.title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
                 .lineLimit(2)
-            Text(source.detail)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.textTertiary)
-                .lineLimit(1)
+            if !source.detail.isEmpty {
+                Text(source.detail)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+            }
             Text(source.snippet)
-                .font(.system(size: 12))
+                .font(.system(size: 11))
                 .foregroundStyle(Theme.textSecondary)
-                .lineLimit(3)
+                .lineLimit(2)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
-        .background(Theme.panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(11)
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .background(isHovering && openableURL != nil ? Theme.hoverBackground : Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(isHovering && openableURL != nil ? Theme.primary.opacity(0.4) : Theme.separator, lineWidth: Theme.hairline)
         }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { isHovering = $0 }
+        .onTapGesture {
+            if let url = openableURL {
+                NSWorkspace.shared.open(url)
+            }
+        }
+        .help(openableURL != nil ? "点击打开来源" : source.snippet)
     }
 }
 
@@ -868,6 +937,7 @@ private struct AgentMessageBubble: View {
     let onDeleteMessage: (UUID) -> Void
     let onRethinkMessage: (UUID) -> Void
     let onSelectSearchChoice: (SearchChoice) -> Void
+    let onShowSources: (UUID) -> Void
 
     @State private var isHovering = false
     @State private var actionFeedback: AppAgentMessageActionFeedback?
@@ -927,12 +997,14 @@ private struct AgentMessageBubble: View {
         VStack(alignment: .leading, spacing: 8) {
             if message.role == .assistant {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(message.content)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !citationSources.isEmpty {
-                        AgentInlineCitations(sources: citationSources)
+                    MarkdownText(message.content)
+                    if message.searchPerformed && !citationSources.isEmpty {
+                        Button {
+                            onShowSources(message.id)
+                        } label: {
+                            AgentCitationFootnote(count: citationSources.count)
+                        }
+                        .buttonStyle(.plain)
                     }
                     if !searchChoices.isEmpty {
                         AgentSearchChoiceList(
