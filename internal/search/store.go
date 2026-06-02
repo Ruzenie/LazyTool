@@ -279,6 +279,12 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 	}
 	match := ftsQuery(query)
 	filterSQL, filterArgs := queryFilters(req, "d")
+	// Standard search matches only path/file-name chunks (ordinal 0); deep
+	// search (BodyContent) also matches indexed file body text.
+	bodySQL := ""
+	if !req.BodyContent {
+		bodySQL = " AND c.ordinal = 0"
+	}
 	candidateLimit := pathCandidateLimit(limit)
 	args := append([]any{match}, filterArgs...)
 	args = append(args, candidateLimit)
@@ -292,7 +298,7 @@ func (s *Store) Query(ctx context.Context, req QueryRequest) (QueryResponse, err
 		JOIN search_chunks c ON c.id = search_chunks_fts.chunk_id
 		JOIN search_documents d ON d.id = c.document_id
 		JOIN search_sources s ON s.id = d.source_id
-		WHERE search_chunks_fts MATCH ? AND s.enabled = 1`+filterSQL+`
+		WHERE search_chunks_fts MATCH ? AND s.enabled = 1`+filterSQL+bodySQL+`
 		ORDER BY score ASC
 		LIMIT ?`, args...)
 	if err != nil {
@@ -511,6 +517,10 @@ func (s *Store) queryLikeFallback(ctx context.Context, req QueryRequest, query s
 		args = append(args, "%"+term+"%")
 	}
 	filterSQL, filterArgs := queryFilters(req, "d")
+	bodySQL := ""
+	if !req.BodyContent {
+		bodySQL = " AND c.ordinal = 0"
+	}
 	args = append(args, filterArgs...)
 	args = append(args, limit)
 	rows, err := s.db.QueryxContext(ctx, `
@@ -522,7 +532,7 @@ func (s *Store) queryLikeFallback(ctx context.Context, req QueryRequest, query s
 		FROM search_chunks c
 		JOIN search_documents d ON d.id = c.document_id
 		JOIN search_sources s ON s.id = d.source_id
-		WHERE (`+strings.Join(clauses, " OR ")+`) AND s.enabled = 1`+filterSQL+`
+		WHERE (`+strings.Join(clauses, " OR ")+`) AND s.enabled = 1`+filterSQL+bodySQL+`
 		ORDER BY d.modified_at DESC
 		LIMIT ?`, args...)
 	if err != nil {

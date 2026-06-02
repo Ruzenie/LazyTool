@@ -69,6 +69,10 @@ type QueryRequest struct {
 	PathPrefix string     `json:"path_prefix,omitempty"`
 	DocumentID string     `json:"document_id,omitempty"`
 	PathOnly   bool       `json:"path_only,omitempty"`
+	// BodyContent enables matching against file body text (deep search). When
+	// false (standard search), only path/file-name chunks (ordinal 0) match, so
+	// standard search never reaches into file contents.
+	BodyContent bool `json:"body_content,omitempty"`
 }
 
 type QueryResponse struct {

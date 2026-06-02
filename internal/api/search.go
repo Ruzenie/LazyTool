@@ -310,6 +310,12 @@ func (s *Server) SearchQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) querySearch(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
+	// Standard search matches paths/file names only; deep search additionally
+	// reaches into indexed file body text. Honour an explicit body_content
+	// request, otherwise derive it from the deep-search setting.
+	if !req.BodyContent && s.deepSearchEnabled() {
+		req.BodyContent = true
+	}
 	queries := s.searchQueries(ctx, req.Query)
 	if len(queries) <= 1 {
 		return store.Query(ctx, req)

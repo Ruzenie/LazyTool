@@ -356,8 +356,11 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 			ParentPath:   hit.ParentPath,
 		})
 	}
+	if onStep != nil {
+		onStep(agentSearchStep{Kind: "thought", Summary: "正在综合答案", OK: true})
+	}
 	return AgentChatResponse{
-		Message:         groundedAnswer(message, citations),
+		Message:         s.synthesizeSearchAnswer(context.Background(), message, citations),
 		Actions:         []AgentAction{},
 		Knowledge:       knowledge,
 		SearchPerformed: true,

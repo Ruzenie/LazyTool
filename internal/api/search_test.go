@@ -52,7 +52,7 @@ func TestSearchAPICreatesIndexesAndQueriesFolderSource(t *testing.T) {
 	}
 
 	queryRec := httptest.NewRecorder()
-	router.ServeHTTP(queryRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"FTS5 本地搜索","limit":5}`)))
+	router.ServeHTTP(queryRec, httptest.NewRequest(http.MethodPost, "/api/search/query", bytes.NewBufferString(`{"query":"FTS5 本地搜索","limit":5,"body_content":true}`)))
 	if queryRec.Code != http.StatusOK {
 		t.Fatalf("query status = %d body = %s", queryRec.Code, queryRec.Body.String())
 	}
@@ -536,7 +536,7 @@ func TestSearchAPIRestrictsQueryToSelectedDocument(t *testing.T) {
 	}
 
 	selectedRec := httptest.NewRecorder()
-	body := bytes.NewBufferString(`{"query":"实验一","limit":5,"document_id":"` + selectedID + `"}`)
+	body := bytes.NewBufferString(`{"query":"实验一","limit":5,"document_id":"` + selectedID + `","body_content":true}`)
 	router.ServeHTTP(selectedRec, httptest.NewRequest(http.MethodPost, "/api/search/query", body))
 	if selectedRec.Code != http.StatusOK {
 		t.Fatalf("selected query status = %d body = %s", selectedRec.Code, selectedRec.Body.String())
@@ -1134,8 +1134,10 @@ func TestAgentSearchResponseRanksSearchModuleAboveBroadDirectories(t *testing.T)
 	if response.Knowledge[0].RelativePath != "internal/search" {
 		t.Fatalf("search module should rank before broad LazyTool directory, got %#v", response.Knowledge)
 	}
-	if calls := llm.lastCalls(); len(calls) != 1 || !strings.Contains(calls[0].system, "查询理解器") {
-		t.Fatalf("expected standard search to use AI query understanding, got %#v", calls)
+	if calls := llm.lastCalls(); len(calls) != 2 ||
+		!strings.Contains(calls[0].system, "查询理解器") ||
+		!strings.Contains(calls[1].system, "本地检索助手") {
+		t.Fatalf("expected standard search to use AI query understanding then answer synthesis, got %#v", calls)
 	}
 }
 

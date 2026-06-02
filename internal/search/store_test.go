@@ -11,6 +11,61 @@ import (
 	"time"
 )
 
+func TestStandardSearchMatchesPathsNotBody(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source := Source{ID: "folder-code", Type: SourceFolder, Title: "Code", Path: "/tmp/code", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := Document{
+		ID:          "doc-1",
+		SourceID:    source.ID,
+		URI:         "file:///tmp/code/internal/search/indexer.go",
+		Title:       "internal/search/indexer.go",
+		ContentHash: "h1",
+		ModifiedAt:  time.Now(),
+		Metadata: `{"kind":"file","index_version":2,"relative_path":"internal/search/indexer.go",` +
+			`"parent_path":"internal/search","file_name":"indexer.go","extension":"go"}`,
+	}
+	chunks := []Chunk{
+		{ID: "c-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nindexer.go\ninternal/search/indexer.go\ninternal/search"},
+		{ID: "c-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "func reticulateSplines() {}"},
+	}
+	if err := store.ReplaceDocument(document, chunks); err != nil {
+		t.Fatal(err)
+	}
+
+	// Body-only term: standard search must NOT find it, deep search must.
+	standard, err := store.Query(context.Background(), QueryRequest{Query: "reticulateSplines", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(standard.Hits) != 0 {
+		t.Fatalf("standard search must not match body content, got %#v", standard.Hits)
+	}
+	deep, err := store.Query(context.Background(), QueryRequest{Query: "reticulateSplines", Limit: 5, BodyContent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deep.Hits) != 1 {
+		t.Fatalf("deep search must match body content, got %#v", deep.Hits)
+	}
+
+	// Path term: standard search must still find it.
+	pathHit, err := store.Query(context.Background(), QueryRequest{Query: "indexer", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pathHit.Hits) == 0 {
+		t.Fatal("standard search must still match file paths")
+	}
+}
+
 func TestStoreIndexesAndQueriesFTSChunks(t *testing.T) {
 	store, err := NewStore(":memory:")
 	if err != nil {
@@ -88,12 +143,12 @@ func TestStoreKeepsDomainTermWithoutHardCodedModuleAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := store.Query(context.Background(), QueryRequest{Query: "帮我找一下 lazytool 的搜索模块在哪里", Limit: 5})
+	result, err := store.Query(context.Background(), QueryRequest{Query: "帮我找一下 lazytool 的搜索模块在哪里", Limit: 5, BodyContent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Hits) == 0 || result.Hits[0].RelativePath != "internal/search/store.go" {
-		t.Fatalf("standard search should preserve search as a domain term without aliases, got %#v", result.Hits)
+		t.Fatalf("deep search should preserve search as a domain term without aliases, got %#v", result.Hits)
 	}
 
 	result, err = store.Query(context.Background(), QueryRequest{Query: "internal/search", Limit: 5})
@@ -220,7 +275,7 @@ func TestFolderIndexerReindexesUnchangedFileWhenMetadataIsMissing(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	query, err := store.Query(context.Background(), QueryRequest{Query: "实验一", Limit: 5, SourceID: source.ID})
+	query, err := store.Query(context.Background(), QueryRequest{Query: "实验一", Limit: 5, SourceID: source.ID, BodyContent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
