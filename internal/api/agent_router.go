@@ -55,7 +55,7 @@ func (r AgentRoute) SearchQuery() string {
 
 func isSearchRequest(lower string) bool {
 	return containsAny(lower,
-		"搜索", "查找", "查询", "查一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置",
+		"搜索", "查找", "查询", "查一下", "查找一下", "找一下", "找下", "看下", "看看", "在哪", "在哪里", "哪里", "位置",
 		"哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "记录", "文件", "目录", "模块",
 		"定位", "search", "find", "lookup",
 	)

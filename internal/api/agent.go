@@ -256,7 +256,7 @@ func shouldPerformAgentSearch(message string) bool {
 	if containsAny(lower, "打开", "关闭", "关掉", "退出", "杀死", "终止", "设置", "配置", "新建", "创建", "启动", "运行", "执行", "跳转", "刷新", "open ", "close ", "kill ") {
 		return false
 	}
-	return containsAny(lower, "搜索", "查找", "查询", "查一下", "查找一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup")
+	return containsAny(lower, "搜索", "查找", "查询", "查一下", "查找一下", "找一下", "找下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup")
 }
 
 func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
@@ -413,7 +413,7 @@ func (s *Server) agentMixedResponse(req AgentChatRequest, route AgentRoute, know
 	if len(response.Knowledge) == 0 {
 		response.Knowledge = knowledge
 	}
-	response.Actions = normalizeAgentActions(response.Actions)
+	response.Actions = filterAgentActionsForMessage(req.Message, response.Actions)
 	return response, true
 }
 

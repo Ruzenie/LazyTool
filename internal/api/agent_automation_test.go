@@ -45,6 +45,36 @@ func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
 	}
 }
 
+func TestFilterAgentActionsDropsUnmentionedLarkSearch(t *testing.T) {
+	actions := filterAgentActionsForMessage("帮我找下实验一", []AgentAction{
+		{
+			Type: "automation_request",
+			Payload: map[string]string{
+				"capability": "lark.open_search",
+				"query":      "实验一",
+			},
+		},
+	})
+	if len(actions) != 0 {
+		t.Fatalf("unexpected lark action: %#v", actions)
+	}
+}
+
+func TestFilterAgentActionsAllowsExplicitLarkSearch(t *testing.T) {
+	actions := filterAgentActionsForMessage("帮我在飞书里搜索实验一", []AgentAction{
+		{
+			Type: "automation_request",
+			Payload: map[string]string{
+				"capability": "lark.open_search",
+				"query":      "实验一",
+			},
+		},
+	})
+	if len(actions) != 1 || actions[0].Payload["capability"] != "lark.open_search" {
+		t.Fatalf("expected explicit lark action, got %#v", actions)
+	}
+}
+
 func TestHeuristicAgentResponseForOpenURL(t *testing.T) {
 	resp := heuristicAgentResponse("用浏览器打开 https://example.com")
 	found := false
@@ -112,6 +142,9 @@ func TestShouldPerformAgentSearchForLookupRequest(t *testing.T) {
 	}
 	if !shouldPerformAgentSearch("帮我查一下最近失败的任务") {
 		t.Fatal("expected lookup request to enable agent search")
+	}
+	if !shouldPerformAgentSearch("帮我找下实验一") {
+		t.Fatal("expected shortened lookup request to enable agent search")
 	}
 	if !shouldPerformAgentSearch("帮我看下实验一在哪") {
 		t.Fatal("expected location lookup request to enable agent search")

@@ -26,8 +26,41 @@ func normalizeAgentActions(actions []AgentAction) []AgentAction {
 	return cleaned
 }
 
-func ensureAgentIntentActions(message string, actions []AgentAction) []AgentAction {
+func filterAgentActionsForMessage(message string, actions []AgentAction) []AgentAction {
 	actions = normalizeAgentActions(actions)
+	cleaned := make([]AgentAction, 0, len(actions))
+	for _, action := range actions {
+		if action.Type == "automation_request" && !automationRequestAllowedByMessage(message, action) {
+			continue
+		}
+		cleaned = append(cleaned, action)
+	}
+	return cleaned
+}
+
+func automationRequestAllowedByMessage(message string, action AgentAction) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	capability := strings.ToLower(strings.TrimSpace(action.Payload["capability"]))
+	switch capability {
+	case "lark.open_search":
+		return containsAny(lower, "飞书", "lark", "feishu", "多维表", "云文档", "妙记")
+	case "browser.open_url":
+		return firstURL(message) != ""
+	case "macos.open_app":
+		target := strings.ToLower(strings.TrimSpace(action.Payload["target"]))
+		if target == "" {
+			return false
+		}
+		return containsAny(lower, "打开"+target, "启动"+target, "切到"+target, "open "+target)
+	case "dev.run_cli_task", "shortcut.run", "macos.read_frontmost_context":
+		return containsAny(lower, "执行", "运行", "快捷指令", "读取当前", "当前窗口", "前台")
+	default:
+		return true
+	}
+}
+
+func ensureAgentIntentActions(message string, actions []AgentAction) []AgentAction {
+	actions = filterAgentActionsForMessage(message, actions)
 	lower := strings.ToLower(message)
 	wantsDiscussion := containsAny(lower, "讨论", "共识", "评审", "头脑风暴") ||
 		(containsAny(lower, "方案") && containsAny(lower, "创建", "新建", "开始", "发起", "讨论"))
@@ -57,7 +90,7 @@ func ensureAgentIntentActions(message string, actions []AgentAction) []AgentActi
 			actions[index].Payload["max_rounds"] = inferDiscussionMaxRounds(message)
 		}
 	}
-	return normalizeAgentActions(actions)
+	return filterAgentActionsForMessage(message, actions)
 }
 
 func hasAction(actions []AgentAction, actionType string, target string) bool {

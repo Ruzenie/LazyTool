@@ -105,6 +105,8 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 - automation_request 只描述 capability 和参数，不要生成脚本，不要声称已经执行。
 - automation_request 的 target 字段必须使用用户原文中的应用名称，不要自行推断或补充后缀。
 - 外部应用动作必须等待 LazyTool 展示预览并由用户确认。
+- 普通“找一下/找下/搜索/查找 文件或资料”是 LazyTool 本地搜索，不要臆测成飞书、浏览器或其他外部应用动作。
+- 只有用户明确说“飞书/Lark/多维表/云文档/妙记”时，才可以返回 capability=lark.open_search。
 - 用户想配置模型/API 时，用 navigate settings + open_settings api；用户想管理、启停或自定义 Agent 时，用 navigate settings + open_settings agent-library。
 - 用户想自动化或创建规则时，用 navigate rules + start_rule。
 - 用户想看设备或状态时，用 navigate devices + refresh devices。
@@ -124,7 +126,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 		return AgentChatResponse{}, false
 	}
 	response.Provider = providerName
-	response.Actions = normalizeAgentActions(response.Actions)
+	response.Actions = filterAgentActionsForMessage(req.Message, response.Actions)
 	return response, true
 }
 

@@ -580,6 +580,7 @@ public final class AppAgentViewModel {
         isSending = true
         activeSearchProgress = .pending(query: query)
         errorMessage = nil
+        clearSearchChoices(inSessionID: sessionID)
         defer {
             isSending = false
             activeSearchProgress = nil
@@ -618,7 +619,7 @@ public final class AppAgentViewModel {
                 sessions[currentIndex].updatedAt = Date()
                 persistSessions()
             }
-            let text = selectedChoiceAnswer(query: query, choice: choice, hits: result.hits)
+            let text = selectedChoiceAnswer(choice: choice, hits: result.hits)
             let assistantMessage = AppAgentMessage(
                 role: .assistant,
                 content: "",
@@ -707,18 +708,31 @@ public final class AppAgentViewModel {
         persistSessions()
     }
 
-    private func selectedChoiceAnswer(query: String, choice: SearchChoice, hits: [SearchHit]) -> String {
+    private func selectedChoiceAnswer(choice: SearchChoice, hits: [SearchHit]) -> String {
+        let target = choice.relativePath ?? choice.title
         guard !hits.isEmpty else {
-            return "已限定到 \(choice.relativePath ?? choice.title)，但没有找到足够证据。"
+            return "已限定到 \(target)，但没有找到足够证据。"
         }
-        var lines = [
-            "已限定到 \(choice.relativePath ?? choice.title)。"
-        ]
-        for (index, hit) in hits.prefix(4).enumerated() {
-            let label = hit.relativePath ?? hit.title
-            lines.append("[\(index + 1)] \(label)：\(hit.snippet)")
+        let sourceCount = Set(hits.map(\.citationID)).count
+        let targetKind = choice.kind == "folder" ? "目录" : "文件"
+        if sourceCount == 1 {
+            return "已限定到\(targetKind) \(target)，找到 1 条来源。"
         }
-        return lines.joined(separator: "\n")
+        return "已限定到\(targetKind) \(target)，找到 \(sourceCount) 条来源。"
+    }
+
+    private func clearSearchChoices(inSessionID sessionID: String) {
+        guard let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        var changed = false
+        for messageIndex in sessions[sessionIndex].messages.indices {
+            if !sessions[sessionIndex].messages[messageIndex].searchChoices.isEmpty {
+                sessions[sessionIndex].messages[messageIndex].searchChoices = []
+                changed = true
+            }
+        }
+        guard changed else { return }
+        sessions[sessionIndex].updatedAt = Date()
+        persistSessions()
     }
 
     @MainActor

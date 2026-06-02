@@ -8,6 +8,7 @@ func TestRouteAgentRequestClassifiesCorePipelines(t *testing.T) {
 		intent  AgentPipelineIntent
 	}{
 		{"帮我看下 LazyTool 的工具模块", AgentIntentSearch},
+		{"帮我找下实验一", AgentIntentSearch},
 		{"停止其他应用", AgentIntentAction},
 		{"发起一个讨论评审搜索方案", AgentIntentWorkflow},
 		{"解释一下 BM25 是什么", AgentIntentQA},

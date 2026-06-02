@@ -132,6 +132,11 @@ struct AppAgentSearchUITests {
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: []))
     }
 
+    @Test("search intent recognizes shortened find wording")
+    func searchIntentRecognizesShortenedFindWording() {
+        #expect(AppAgentSearchIntent.shouldSearch("帮我找下实验一"))
+    }
+
     @Test("media renderer accepts remote URLs and base64 data URLs")
     func mediaRendererAcceptsRemoteURLAndBase64DataURL() {
         let remote = SearchMediaResult(
@@ -918,7 +923,35 @@ struct AppAgentViewModelTests {
         let vm = makeIsolatedAppAgentViewModel(
             apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
         )
-        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "找到多个可能位置，请先选择一个文件或目录。",
+                        searchChoices: [
+                            SearchChoice(
+                                id: "choice-b",
+                                kind: "file",
+                                sourceID: "folder-docs",
+                                sourceTitle: "课程资料",
+                                documentID: "doc-b",
+                                pathPrefix: nil,
+                                title: "实验一.md",
+                                relativePath: "课程B/实验一.md",
+                                parentPath: "课程B",
+                                snippet: "实验一 Beta",
+                                updatedAt: Date(timeIntervalSince1970: 0),
+                                score: 0
+                            )
+                        ],
+                        searchPerformed: true,
+                        searchQuery: "实验一在哪"
+                    )
+                ]
+            )
+        ]
         vm.selectedSessionID = "s1"
         vm.lastSearchQuery = "实验一在哪"
         vm.searchChoices = [
@@ -946,6 +979,11 @@ struct AppAgentViewModelTests {
         #expect(vm.searchChoices.isEmpty)
         #expect(vm.citationSources.first?.title == "课程B/实验一.md")
         #expect(vm.messages.last?.role == .assistant)
+        #expect(vm.messages.first?.searchChoices.isEmpty == true)
+        try await Task.sleep(nanoseconds: 900_000_000)
+        let reply = vm.messages.last?.content ?? ""
+        #expect(reply == "已限定到文件 课程B/实验一.md，找到 1 条来源。")
+        #expect(reply.contains("实验一 Beta") == false)
     }
 
     @MainActor

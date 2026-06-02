@@ -155,7 +155,7 @@ public enum AppAgentSearchIntent {
         if actionWords.contains(where: { value.contains($0) }) {
             return false
         }
-        let searchWords = ["搜索", "查找", "查询", "查一下", "找一下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup"]
+        let searchWords = ["搜索", "查找", "查询", "查一下", "查找一下", "找一下", "找下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup"]
         return searchWords.contains(where: { value.contains($0) })
     }
 }

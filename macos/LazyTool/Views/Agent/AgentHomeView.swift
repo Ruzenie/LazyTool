@@ -3,7 +3,9 @@ import SwiftUI
 public struct AgentHomeView: View {
     @Bindable public var appState: AppState
     @State private var selectedTab: AgentHomeResultTab = .answer
-    @State private var requestedScrollID: UUID?
+    @State private var requestedScroll: AgentMessageScrollRequest?
+    @State private var activeQuestionID: UUID?
+    @State private var messageViewportHeight: CGFloat = 0
     /// When set, the 来源/媒体 panel shows this assistant reply's sources instead
     /// of the latest one. nil = follow the most recent searched reply.
     @State private var focusedAssistantID: UUID?
@@ -73,22 +75,18 @@ public struct AgentHomeView: View {
             if shouldShowSearchResults {
                 AgentQuestionRail(
                     items: questionRailItems,
-                    activeID: latestQuestionID,
-                    onSelect: { item in
-                        selectedTab = .answer
-                        requestedScrollID = item.id
-                        if let assistantID = item.assistantID {
-                            focusedAssistantID = assistantID
-                        }
-                    }
+                    activeID: currentQuestionRailActiveID,
+                    onSelect: selectQuestionRailItem
                 )
-                .frame(width: 52)
+                .frame(width: 42)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: shouldShowSearchResults) { _, visible in
             if !visible {
                 selectedTab = .answer
+                activeQuestionID = nil
+                focusedAssistantID = nil
             }
         }
     }
@@ -108,7 +106,8 @@ public struct AgentHomeView: View {
     }
 
     private var messageList: some View {
-        ScrollViewReader { proxy in
+        let turnIDs = messageTurnIDs
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 10) {
                     if appState.agentVM.messages.isEmpty {
@@ -163,6 +162,12 @@ public struct AgentHomeView: View {
                             }
                         )
                             .id(message.id)
+                            .background(
+                                AgentMessageTurnPositionReader(
+                                    messageID: message.id,
+                                    turnID: turnIDs[message.id]
+                                )
+                            )
                     }
                     if isAwaitingAssistantResponse {
                         AgentThinkingBubble(progress: appState.agentVM.activeSearchProgress)
@@ -175,20 +180,32 @@ public struct AgentHomeView: View {
                 .padding(.bottom, 18)
                 .frame(maxWidth: .infinity)
             }
+            .coordinateSpace(name: AgentMessageScrollCoordinateSpace.name)
+            .background(AgentMessageViewportReader())
             .scrollIndicators(.hidden)
             .onChange(of: appState.agentVM.messages.count) { _, _ in
                 // A new turn arrived — let the panel follow the latest reply again.
                 focusedAssistantID = nil
+                activeQuestionID = latestQuestionID
                 scrollToLatest(proxy)
             }
             .onChange(of: appState.agentVM.isSending) { _, _ in
                 scrollToLatest(proxy)
             }
-            .onChange(of: requestedScrollID) { _, id in
-                guard let id else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    proxy.scrollTo(id, anchor: .center)
+            .onChange(of: requestedScroll) { _, request in
+                guard let request else { return }
+                scrollToRequest(request, proxy: proxy)
+            }
+            .onAppear {
+                if let requestedScroll {
+                    scrollToRequest(requestedScroll, proxy: proxy)
                 }
+            }
+            .onPreferenceChange(AgentMessageViewportHeightPreferenceKey.self) { height in
+                messageViewportHeight = height
+            }
+            .onPreferenceChange(AgentMessageTurnPositionPreferenceKey.self) { positions in
+                updateActiveQuestion(from: positions)
             }
         }
     }
@@ -361,7 +378,8 @@ public struct AgentHomeView: View {
     }
 
     private var isAwaitingAssistantResponse: Bool {
-        appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user
+        appState.agentVM.activeSearchProgress != nil ||
+            (appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user)
     }
 
     private var shouldShowSearchResults: Bool {
@@ -386,17 +404,15 @@ public struct AgentHomeView: View {
     }
 
     /// One rail dot per user turn, carrying a short preview of the question and
-    /// the id of the assistant reply that followed it (for source focusing).
+    /// enough text to identify the sent prompt on hover.
     private var questionRailItems: [AgentQuestionRailItem] {
         let messages = appState.agentVM.messages
         var items: [AgentQuestionRailItem] = []
-        for (index, message) in messages.enumerated() where message.role == .user {
-            let assistantID = messages[(index + 1)...].first(where: { $0.role == .assistant })?.id
+        for message in messages where message.role == .user {
             items.append(
                 AgentQuestionRailItem(
                     id: message.id,
-                    preview: AgentQuestionRailItem.preview(from: message.content),
-                    assistantID: assistantID
+                    preview: AgentQuestionRailItem.preview(from: message.content)
                 )
             )
         }
@@ -405,6 +421,28 @@ public struct AgentHomeView: View {
 
     private var latestQuestionID: UUID? {
         questionMessageIDs.last
+    }
+
+    private var currentQuestionRailActiveID: UUID? {
+        if let activeQuestionID,
+           questionRailItems.contains(where: { $0.id == activeQuestionID }) {
+            return activeQuestionID
+        }
+        return latestQuestionID
+    }
+
+    private var messageTurnIDs: [UUID: UUID] {
+        var result: [UUID: UUID] = [:]
+        var currentQuestionID: UUID?
+        for message in appState.agentVM.messages {
+            if message.role == .user {
+                currentQuestionID = message.id
+            }
+            if let currentQuestionID {
+                result[message.id] = currentQuestionID
+            }
+        }
+        return result
     }
 
     private var latestAssistantMessageID: UUID? {
@@ -445,6 +483,61 @@ public struct AgentHomeView: View {
         }
     }
 
+    private func scrollToRequest(_ request: AgentMessageScrollRequest, proxy: ScrollViewProxy) {
+        withAnimation(.easeOut(duration: 0.18)) {
+            proxy.scrollTo(request.targetID, anchor: .center)
+        }
+        requestedScroll = nil
+    }
+
+    private func selectQuestionRailItem(_ item: AgentQuestionRailItem) {
+        selectedTab = .answer
+        activeQuestionID = item.id
+        focusedAssistantID = searchedAssistantID(after: item.id)
+        requestedScroll = AgentMessageScrollRequest(targetID: item.id)
+    }
+
+    private func updateActiveQuestion(from positions: [AgentMessageTurnPosition]) {
+        guard selectedTab == .answer,
+              shouldShowSearchResults,
+              !positions.isEmpty else { return }
+
+        let validQuestionIDs = Set(questionMessageIDs)
+        let viewportHeight = max(messageViewportHeight, 1)
+        let positionsInKnownTurns = positions.filter { validQuestionIDs.contains($0.turnID) }
+        let visiblePositions = positionsInKnownTurns.filter {
+            $0.maxY >= 0 && $0.minY <= viewportHeight
+        }
+        let candidates = visiblePositions.isEmpty ? positionsInKnownTurns : visiblePositions
+        guard let best = candidates.min(by: { left, right in
+            abs(left.midY - scrollReferenceY(viewportHeight: viewportHeight)) <
+                abs(right.midY - scrollReferenceY(viewportHeight: viewportHeight))
+        }) else { return }
+
+        guard activeQuestionID != best.turnID else { return }
+        activeQuestionID = best.turnID
+        focusedAssistantID = searchedAssistantID(after: best.turnID)
+    }
+
+    private func scrollReferenceY(viewportHeight: CGFloat) -> CGFloat {
+        min(max(viewportHeight * 0.34, 96), max(viewportHeight - 60, 96))
+    }
+
+    private func searchedAssistantID(after questionID: UUID) -> UUID? {
+        let messages = appState.agentVM.messages
+        guard let index = messages.firstIndex(where: { $0.id == questionID }) else {
+            return nil
+        }
+        let nextIndex = messages.index(after: index)
+        guard nextIndex < messages.endIndex else {
+            return nil
+        }
+        let turnEnd = messages[nextIndex...].firstIndex(where: { $0.role == .user }) ?? messages.endIndex
+        return messages[nextIndex..<turnEnd].first(where: {
+            $0.role == .assistant && $0.searchPerformed
+        })?.id
+    }
+
     private func send() {
         let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
@@ -476,6 +569,11 @@ private enum AgentHomeResultTab: String, CaseIterable, Identifiable {
     case videos = "视频"
 
     var id: String { rawValue }
+}
+
+private struct AgentMessageScrollRequest: Equatable {
+    let id = UUID()
+    let targetID: UUID
 }
 
 private struct AgentResultTabs: View {
@@ -518,7 +616,6 @@ private struct AgentResultTabs: View {
 private struct AgentQuestionRailItem: Identifiable, Equatable {
     let id: UUID
     let preview: String
-    let assistantID: UUID?
 
     /// Trims a question down to a short, single-line hover preview.
     static func preview(from content: String) -> String {
@@ -533,34 +630,213 @@ private struct AgentQuestionRailItem: Identifiable, Equatable {
     }
 }
 
+private enum AgentMessageScrollCoordinateSpace {
+    static let name = "agent-message-scroll-space"
+}
+
+private struct AgentMessageTurnPosition: Equatable {
+    let messageID: UUID
+    let turnID: UUID
+    let minY: CGFloat
+    let maxY: CGFloat
+
+    var midY: CGFloat {
+        (minY + maxY) / 2
+    }
+}
+
+private struct AgentMessageTurnPositionPreferenceKey: PreferenceKey {
+    static var defaultValue: [AgentMessageTurnPosition] = []
+
+    static func reduce(value: inout [AgentMessageTurnPosition], nextValue: () -> [AgentMessageTurnPosition]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct AgentMessageViewportHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+private struct AgentMessageTurnPositionReader: View {
+    let messageID: UUID
+    let turnID: UUID?
+
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: AgentMessageTurnPositionPreferenceKey.self,
+                value: position(from: proxy)
+            )
+        }
+    }
+
+    private func position(from proxy: GeometryProxy) -> [AgentMessageTurnPosition] {
+        guard let turnID else { return [] }
+        let frame = proxy.frame(in: .named(AgentMessageScrollCoordinateSpace.name))
+        return [
+            AgentMessageTurnPosition(
+                messageID: messageID,
+                turnID: turnID,
+                minY: frame.minY,
+                maxY: frame.maxY
+            )
+        ]
+    }
+}
+
+private struct AgentMessageViewportReader: View {
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: AgentMessageViewportHeightPreferenceKey.self,
+                value: proxy.size.height
+            )
+        }
+    }
+}
+
 private struct AgentQuestionRail: View {
     let items: [AgentQuestionRailItem]
     let activeID: UUID?
     let onSelect: (AgentQuestionRailItem) -> Void
 
+    @State private var hoveredID: UUID?
+    @State private var isPanelHovering = false
+    @State private var hideTask: Task<Void, Never>?
+
     var body: some View {
-        VStack(spacing: 42) {
-            ForEach(items) { item in
-                Button {
-                    onSelect(item)
-                } label: {
-                    Capsule()
-                        .fill(item.id == activeID ? Theme.primary : Theme.textTertiary.opacity(0.42))
-                        .frame(width: item.id == activeID ? 25 : 20, height: 5)
-                        .background {
-                            if item.id == activeID {
-                                Capsule()
-                                    .fill(Theme.primarySoft)
-                                    .frame(width: 40, height: 22)
-                            }
-                        }
+        ZStack(alignment: .trailing) {
+            VStack(spacing: 19) {
+                ForEach(items) { item in
+                    let isActive = item.id == activeID
+                    let isHovering = item.id == hoveredID
+                    Button {
+                        onSelect(item)
+                    } label: {
+                        AgentQuestionRailMarker(
+                            isActive: isActive,
+                            isHovering: isHovering
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { hovering in
+                        handleMarkerHover(hovering, item: item)
+                    }
+                    .help(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
                 }
-                .buttonStyle(.plain)
-                .help(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
+            }
+
+            if let hoveredID {
+                AgentQuestionRailHoverPanel(
+                    items: items,
+                    activeID: activeID,
+                    hoveredID: hoveredID
+                )
+                .offset(x: -33)
+                .transition(.opacity)
+                .onHover { hovering in
+                    isPanelHovering = hovering
+                    if hovering {
+                        hideTask?.cancel()
+                    } else {
+                        scheduleHide()
+                    }
+                }
             }
         }
         .frame(maxHeight: .infinity)
         .background(Color.clear)
+        .onChange(of: items) { _, nextItems in
+            guard let hoveredID,
+                  nextItems.contains(where: { $0.id == hoveredID }) else {
+                self.hoveredID = nil
+                return
+            }
+        }
+    }
+
+    private func handleMarkerHover(_ hovering: Bool, item: AgentQuestionRailItem) {
+        if hovering {
+            hideTask?.cancel()
+            withAnimation(.easeOut(duration: 0.08)) {
+                hoveredID = item.id
+            }
+        } else {
+            scheduleHide()
+        }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            await MainActor.run {
+                guard !isPanelHovering else { return }
+                withAnimation(.easeOut(duration: 0.08)) {
+                    hoveredID = nil
+                }
+            }
+        }
+    }
+}
+
+private struct AgentQuestionRailMarker: View {
+    let isActive: Bool
+    let isHovering: Bool
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(isActive ? Theme.primarySoft.opacity(0.88) : Color.clear)
+                .frame(width: 28, height: 16)
+
+            Capsule()
+                .fill(isActive ? Theme.primary : Theme.textTertiary.opacity(isHovering ? 0.68 : 0.34))
+                .frame(width: isActive ? 18 : 12, height: 4)
+        }
+        .frame(width: 30, height: 18)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct AgentQuestionRailHoverPanel: View {
+    let items: [AgentQuestionRailItem]
+    let activeID: UUID?
+    let hoveredID: UUID
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                let isCurrent = item.id == activeID || item.id == hoveredID
+                HStack(spacing: 12) {
+                    Text(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isCurrent ? Theme.primary : Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Capsule()
+                        .fill(isCurrent ? Theme.primary : Theme.textTertiary.opacity(0.5))
+                        .frame(width: isCurrent ? 18 : 11, height: 4)
+                }
+                .frame(height: 34)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(width: 260)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 10)
     }
 }
 
