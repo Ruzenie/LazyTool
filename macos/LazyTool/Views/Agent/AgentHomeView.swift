@@ -118,6 +118,7 @@ public struct AgentHomeView: View {
                             message: message,
                             citationSources: message.citationSources,
                             searchChoices: message.searchChoices,
+                            researchState: message.researchRunID.flatMap { appState.agentVM.researchProcesses[$0] },
                             showsActionsByDefault: message.id == latestAssistantMessageID && message.role == .assistant,
                             decision: { action in
                                 appState.agentVM.actionDecision(messageID: message.id, action: action)
@@ -154,6 +155,14 @@ public struct AgentHomeView: View {
                             onSelectSearchChoice: { choice in
                                 Task {
                                     await appState.agentVM.selectSearchChoice(choice)
+                                }
+                            },
+                            onToggleResearch: { runID in
+                                appState.agentVM.toggleResearchProcess(runID)
+                            },
+                            onCancelResearch: { runID in
+                                Task {
+                                    await appState.agentVM.cancelResearchProcess(runID)
                                 }
                             },
                             onShowSources: { messageID in
@@ -1203,6 +1212,7 @@ private struct AgentMessageBubble: View {
     let message: AppAgentMessage
     let citationSources: [AppAgentCitationSource]
     let searchChoices: [SearchChoice]
+    let researchState: AppAgentResearchProcessState?
     let showsActionsByDefault: Bool
     let decision: (AppAgentAction) -> AppAgentActionDecision
     let automationState: (AppAgentAction) -> AppAgentAutomationState?
@@ -1213,6 +1223,8 @@ private struct AgentMessageBubble: View {
     let onDeleteMessage: (UUID) -> Void
     let onRethinkMessage: (UUID) -> Void
     let onSelectSearchChoice: (SearchChoice) -> Void
+    let onToggleResearch: (String) -> Void
+    let onCancelResearch: (String) -> Void
     let onShowSources: (UUID) -> Void
 
     @State private var isHovering = false
@@ -1262,7 +1274,8 @@ private struct AgentMessageBubble: View {
     }
 
     private var shouldShowMessageActions: Bool {
-        showsActionsByDefault || isHovering
+        guard message.kind != .researchProcess else { return false }
+        return showsActionsByDefault || isHovering
     }
 
     private var deleteConfirmation: AppAgentMessageDeleteConfirmation {
@@ -1273,20 +1286,32 @@ private struct AgentMessageBubble: View {
         VStack(alignment: .leading, spacing: 8) {
             if message.role == .assistant {
                 VStack(alignment: .leading, spacing: 10) {
-                    MarkdownText(message.content)
-                    if message.searchPerformed && !citationSources.isEmpty {
-                        Button {
-                            onShowSources(message.id)
-                        } label: {
-                            AgentCitationFootnote(count: citationSources.count)
+                    if message.kind == .researchProcess {
+                        if let researchState {
+                            ResearchRunCard(
+                                state: researchState,
+                                onToggle: { onToggleResearch(researchState.runID) },
+                                onCancel: { onCancelResearch(researchState.runID) }
+                            )
+                        } else {
+                            ResearchRunPlaceholderCard(runID: message.researchRunID)
                         }
-                        .buttonStyle(.plain)
-                    }
-                    if !searchChoices.isEmpty {
-                        AgentSearchChoiceList(
-                            choices: searchChoices,
-                            onSelect: onSelectSearchChoice
-                        )
+                    } else {
+                        MarkdownText(message.content)
+                        if message.searchPerformed && !citationSources.isEmpty {
+                            Button {
+                                onShowSources(message.id)
+                            } label: {
+                                AgentCitationFootnote(count: citationSources.count)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !searchChoices.isEmpty {
+                            AgentSearchChoiceList(
+                                choices: searchChoices,
+                                onSelect: onSelectSearchChoice
+                            )
+                        }
                     }
                 }
             } else {
@@ -1422,6 +1447,240 @@ private struct AgentMessageIconButton: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+private struct ResearchRunPlaceholderCard: View {
+    let runID: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "network")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+                .frame(width: 24, height: 24)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("联网研究过程")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(runID.map { "运行记录 \($0)" } ?? "运行记录暂不可用")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: 500, alignment: .leading)
+    }
+}
+
+private struct ResearchRunCard: View {
+    let state: AppAgentResearchProcessState
+    let onToggle: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: statusIcon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .frame(width: 24, height: 24)
+                    .background(statusColor.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(statusTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(summaryText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 8)
+                if state.status == .running {
+                    Button(action: onCancel) {
+                        Image(systemName: "xmark.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help("取消联网研究")
+                }
+                Button(action: onToggle) {
+                    Image(systemName: state.isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(state.isExpanded ? "折叠过程" : "展开过程")
+            }
+
+            if state.isExpanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(processRows) { row in
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: row.icon)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(row.color)
+                                .frame(width: 16, height: 16)
+                            Text(row.title)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: 500, alignment: .leading)
+    }
+
+    private var statusTitle: String {
+        switch state.status {
+        case .running: return "联网研究中"
+        case .completed: return "联网研究完成"
+        case .cancelled: return "联网研究已取消"
+        case .failed: return "联网研究失败"
+        }
+    }
+
+    private var summaryText: String {
+        if !state.summary.isEmpty {
+            return state.summary
+        }
+        return "正在规划、搜索、读取来源并整理证据。"
+    }
+
+    private var statusIcon: String {
+        switch state.status {
+        case .running: return "network"
+        case .completed: return "checkmark.circle.fill"
+        case .cancelled: return "minus.circle"
+        case .failed: return "xmark.octagon.fill"
+        }
+    }
+
+    private var statusColor: Color {
+        switch state.status {
+        case .running: return Theme.primary
+        case .completed: return Theme.success
+        case .cancelled: return Theme.textTertiary
+        case .failed: return Theme.danger
+        }
+    }
+
+    private var processRows: [ResearchProcessRow] {
+        if state.events.isEmpty {
+            return [ResearchProcessRow(title: "准备联网研究「\(state.query)」", icon: "sparkle.magnifyingglass", color: Theme.primary)]
+        }
+        return state.events.map { event in
+            ResearchProcessRow(event: event)
+        }
+    }
+}
+
+private struct ResearchProcessRow: Identifiable {
+    let id: String
+    let title: String
+    let icon: String
+    let color: Color
+
+    init(title: String, icon: String, color: Color) {
+        self.id = UUID().uuidString
+        self.title = title
+        self.icon = icon
+        self.color = color
+    }
+
+    init(event: ResearchRunEvent) {
+        self.id = event.id
+        let payload = event.payload
+        switch event.type {
+        case "research.started":
+            title = "开始研究「\(payload?.query ?? "")」"
+            icon = "network"
+            color = Theme.primary
+        case "research.plan.created":
+            title = "已生成搜索计划"
+            icon = "list.bullet.clipboard"
+            color = Theme.primary
+        case "research.query.started":
+            title = "搜索 \(payload?.query ?? "")"
+            icon = "magnifyingglass"
+            color = Theme.primary
+        case "research.query.result":
+            title = "搜索完成，获得 \(payload?.resultCount ?? 0) 条候选"
+            icon = "doc.text.magnifyingglass"
+            color = Theme.success
+        case "research.query.skipped":
+            title = "跳过候选：\(payload?.reason ?? "预算或策略限制")"
+            icon = "forward.end"
+            color = Theme.textTertiary
+        case "research.query.failed":
+            title = "搜索失败：\(payload?.error ?? "")"
+            icon = "exclamationmark.triangle"
+            color = Theme.danger
+        case "research.fetch.started":
+            title = "读取 \(payload?.title ?? payload?.url ?? "")"
+            icon = "arrow.down.doc"
+            color = Theme.primary
+        case "research.fetch.done":
+            title = "已读取 \(payload?.title ?? payload?.url ?? "")"
+            icon = "checkmark.circle"
+            color = Theme.success
+        case "research.fetch.failed":
+            title = "读取失败：\(payload?.title ?? payload?.url ?? "")"
+            icon = "xmark.circle"
+            color = Theme.danger
+        case "research.evidence.accepted":
+            title = "采纳一个来源"
+            icon = "checkmark.seal"
+            color = Theme.success
+        case "research.evidence.rejected":
+            title = "拒绝来源：\(payload?.reason ?? "质量不足")"
+            icon = "nosign"
+            color = Theme.textTertiary
+        case "research.conflict.checked":
+            title = "完成冲突检查"
+            icon = "arrow.triangle.branch"
+            color = Theme.primary
+        case "research.synthesis.started":
+            title = "开始综合答案"
+            icon = "text.append"
+            color = Theme.primary
+        case "research.answer.delta":
+            title = "正在生成最终回复"
+            icon = "text.bubble"
+            color = Theme.primary
+        case "research.verification.done":
+            title = "完成证据校验"
+            icon = "checkmark.shield"
+            color = Theme.success
+        case "research.done":
+            title = payload?.summary ?? "联网研究完成"
+            icon = "checkmark.circle.fill"
+            color = Theme.success
+        case "research.cancelled":
+            title = payload?.summary ?? "联网研究已取消"
+            icon = "minus.circle"
+            color = Theme.textTertiary
+        case "research.error":
+            title = "联网研究失败：\(payload?.error ?? "")"
+            icon = "xmark.octagon"
+            color = Theme.danger
+        default:
+            title = event.type
+            icon = "circle"
+            color = Theme.textTertiary
+        }
     }
 }
 

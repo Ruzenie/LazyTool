@@ -55,6 +55,7 @@ type AgentChatResponse struct {
 	Knowledge       []AgentKnowledgeItem  `json:"knowledge"`
 	Provider        string                `json:"provider,omitempty"`
 	SearchPerformed bool                  `json:"search_performed"`
+	ResearchRunID   string                `json:"research_run_id,omitempty"`
 	NeedsSelection  bool                  `json:"needs_selection"`
 	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
 	Pipeline        string                `json:"pipeline,omitempty"`
@@ -147,6 +148,11 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, response)
 		return
 	case AgentIntentSearch:
+		if s.shouldRouteToResearch(req.Message, route) {
+			response := s.startAgentResearchResponse(r.Context(), req)
+			writeJSON(w, http.StatusOK, response)
+			return
+		}
 		if response, ok := s.agentSearchResponseForRoute(route); ok {
 			response.Pipeline = string(AgentIntentSearch)
 			response.Memory = memoryForAgentResponse(req, response)
@@ -168,6 +174,12 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, response)
 			return
 		}
+	}
+
+	if s.shouldRouteToResearch(req.Message, route) {
+		response := s.startAgentResearchResponse(r.Context(), req)
+		writeJSON(w, http.StatusOK, response)
+		return
 	}
 
 	response, ok := s.llmAgentResponse(r.Context(), req, knowledge)

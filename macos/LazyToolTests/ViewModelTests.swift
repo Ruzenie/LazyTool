@@ -66,6 +66,13 @@ struct TaskViewModelTests {
 
 @Suite("AppAgent Search UI Tests")
 struct AppAgentSearchUITests {
+    @Test("network research prompts do not use local search stream")
+    func networkResearchPromptsDoNotUseLocalSearchStream() {
+        #expect(AppAgentSearchIntent.shouldSearch("联网调研 deep research agent 架构资料"))
+        #expect(!AppAgentSearchIntent.shouldUseLocalSearchStream("联网调研 deep research agent 架构资料"))
+        #expect(AppAgentSearchIntent.shouldUseLocalSearchStream("帮我找一下 LazyTool 的搜索模块在哪里"))
+    }
+
     @Test("search progress uses query, source search, evidence filtering, and thinking stages")
     func searchProgressStagesForPromptAndKnowledge() {
         let progress = AppAgentSearchProgress.started(
@@ -269,6 +276,69 @@ struct AppAgentSearchUITests {
         #expect(response.memory.lastSearchQuery == "工具模块")
         #expect(response.memory.lastResolvedTargets.first?.path == "internal/api/tools.go")
         #expect(response.memory.activeTask?.status == "answered")
+    }
+
+    @Test("agent response decodes research run reference")
+    func agentResponseDecodesResearchRunReference() throws {
+        let data = """
+        {
+          "message":"正在进行联网研究。",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "pipeline":"research",
+          "research_run_id":"research-run-1"
+        }
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder.lazyTool.decode(AppAgentResponse.self, from: data)
+
+        #expect(response.pipeline == "research")
+        #expect(response.researchRunID == "research-run-1")
+    }
+
+    @Test("research run event decodes flexible payload")
+    func researchRunEventDecodesFlexiblePayload() throws {
+        let data = """
+        {
+          "id":"evt-1",
+          "run_id":"research-run-1",
+          "type":"research.done",
+          "created_at":"2026-06-01T06:00:00Z",
+          "sequence":12,
+          "payload":{
+            "answer":"结论",
+            "summary":"已完成联网研究",
+            "stats":{
+              "query_count":2,
+              "search_result_count":5,
+              "fetch_count":3,
+              "accepted_evidence_count":2,
+              "rejected_evidence_count":1
+            },
+            "evidence":[{
+              "id":"ev-1",
+              "url":"https://example.com",
+              "canonical_url":"https://example.com",
+              "title":"Example",
+              "domain":"example.com",
+              "source_type":"article",
+              "status":"accepted",
+              "reason":"ok",
+              "snippet":"snippet",
+              "score":0.8,
+              "citation_id":1
+            }]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(ResearchRunEvent.self, from: data)
+
+        #expect(event.type == "research.done")
+        #expect(event.payload?.answer == "结论")
+        #expect(event.payload?.stats?.acceptedEvidenceCount == 2)
+        #expect(event.payload?.evidence?.first?.citationID == 1)
     }
 
     @Test("agent response decodes mixed pipeline plan")
@@ -479,10 +549,33 @@ struct AppAgentViewModelTests {
         let decoded = try JSONDecoder.lazyTool.decode(AppAgentMessage.self, from: data)
 
         #expect(decoded.searchPerformed)
+        #expect(decoded.kind == .text)
         #expect(decoded.searchQuery == "搜索模块")
         #expect(decoded.citationSources.first?.title == "搜索模块")
         #expect(decoded.searchChoices.first?.relativePath == "课程A/实验一.md")
         #expect(decoded.searchMedia.first?.mediaURL == "https://example.com/image.png")
+    }
+
+    @Test("legacy agent message defaults to text kind")
+    func legacyAgentMessageDefaultsToTextKind() throws {
+        let data = """
+        {
+          "id":"00000000-0000-0000-0000-000000000001",
+          "role":"assistant",
+          "content":"旧消息",
+          "createdAt":"2026-06-01T06:00:00Z",
+          "actions":[],
+          "citationSources":[],
+          "searchChoices":[],
+          "searchMedia":[],
+          "searchPerformed":false
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder.lazyTool.decode(AppAgentMessage.self, from: data)
+
+        #expect(decoded.kind == .text)
+        #expect(decoded.researchRunID == nil)
     }
 
     @Test("session persistence uses injected storage directory")

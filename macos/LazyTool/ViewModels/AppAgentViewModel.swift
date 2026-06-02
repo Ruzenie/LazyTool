@@ -5,29 +5,38 @@ public enum AppAgentMessageRole: String, Codable {
     case assistant
 }
 
+public enum AppAgentMessageKind: String, Codable {
+    case text
+    case researchProcess = "research_process"
+}
+
 public struct AppAgentMessage: Identifiable, Equatable, Codable {
     public let id: UUID
     public let role: AppAgentMessageRole
     public var content: String
     public let createdAt: Date
+    public var kind: AppAgentMessageKind
     public let actions: [AppAgentAction]
     public var citationSources: [AppAgentCitationSource]
     public var searchChoices: [SearchChoice]
     public var searchMedia: [SearchMediaResult]
     public var searchPerformed: Bool
     public var searchQuery: String?
+    public var researchRunID: String?
 
     private enum CodingKeys: String, CodingKey {
         case id
         case role
         case content
         case createdAt
+        case kind
         case actions
         case citationSources
         case searchChoices
         case searchMedia
         case searchPerformed
         case searchQuery
+        case researchRunID
     }
 
     public init(
@@ -35,23 +44,27 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         role: AppAgentMessageRole,
         content: String,
         createdAt: Date = Date(),
+        kind: AppAgentMessageKind = .text,
         actions: [AppAgentAction] = [],
         citationSources: [AppAgentCitationSource] = [],
         searchChoices: [SearchChoice] = [],
         searchMedia: [SearchMediaResult] = [],
         searchPerformed: Bool = false,
-        searchQuery: String? = nil
+        searchQuery: String? = nil,
+        researchRunID: String? = nil
     ) {
         self.id = id
         self.role = role
         self.content = content
         self.createdAt = createdAt
+        self.kind = kind
         self.actions = actions
         self.citationSources = citationSources
         self.searchChoices = searchChoices
         self.searchMedia = searchMedia
         self.searchPerformed = searchPerformed
         self.searchQuery = searchQuery
+        self.researchRunID = researchRunID
     }
 
     public init(from decoder: Decoder) throws {
@@ -60,12 +73,14 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         role = try container.decode(AppAgentMessageRole.self, forKey: .role)
         content = try container.decode(String.self, forKey: .content)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
+        kind = try container.decodeIfPresent(AppAgentMessageKind.self, forKey: .kind) ?? .text
         actions = try container.decodeIfPresent([AppAgentAction].self, forKey: .actions) ?? []
         citationSources = try container.decodeIfPresent([AppAgentCitationSource].self, forKey: .citationSources) ?? []
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
         searchMedia = try container.decodeIfPresent([SearchMediaResult].self, forKey: .searchMedia) ?? []
         searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
         searchQuery = try container.decodeIfPresent(String.self, forKey: .searchQuery)
+        researchRunID = try container.decodeIfPresent(String.self, forKey: .researchRunID)
     }
 }
 
@@ -209,6 +224,47 @@ public struct AppAgentAutomationState: Codable, Equatable {
     }
 }
 
+public enum AppAgentResearchStatus: String, Codable, Equatable {
+    case running
+    case completed
+    case cancelled
+    case failed
+}
+
+public struct AppAgentResearchProcessState: Equatable {
+    public var runID: String
+    public var query: String
+    public var status: AppAgentResearchStatus
+    public var isExpanded: Bool
+    public var events: [ResearchRunEvent]
+    public var summary: String
+    public var answer: String?
+    public var evidence: [ResearchEvidence]
+    public var stats: ResearchRunStats?
+
+    public init(
+        runID: String,
+        query: String,
+        status: AppAgentResearchStatus = .running,
+        isExpanded: Bool = true,
+        events: [ResearchRunEvent] = [],
+        summary: String = "正在进行联网研究",
+        answer: String? = nil,
+        evidence: [ResearchEvidence] = [],
+        stats: ResearchRunStats? = nil
+    ) {
+        self.runID = runID
+        self.query = query
+        self.status = status
+        self.isExpanded = isExpanded
+        self.events = events
+        self.summary = summary
+        self.answer = answer
+        self.evidence = evidence
+        self.stats = stats
+    }
+}
+
 @Observable
 public final class AppAgentViewModel {
     public var sessions: [AppAgentSession] = []
@@ -231,6 +287,7 @@ public final class AppAgentViewModel {
     public var isSavingSearchConfig = false
     public var lastSearchQuery = ""
     public var searchResultSessionID: String?
+    public var researchProcesses: [String: AppAgentResearchProcessState] = [:]
 
     private let apiClient: APIClient
     private let persistence: AppAgentSessionPersistence
@@ -436,7 +493,7 @@ public final class AppAgentViewModel {
 
         do {
             let response: AppAgentResponse
-            if AppAgentSearchIntent.shouldSearch(trimmed) {
+            if AppAgentSearchIntent.shouldUseLocalSearchStream(trimmed) {
                 // Search-intent: stream live agentic progress, then apply the
                 // authoritative response carried in the terminal event.
                 response = try await streamSearch(trimmed, sessionID: sessionID)
@@ -511,6 +568,15 @@ public final class AppAgentViewModel {
     ) async -> AppAgentResponse {
         lastProvider = response.provider
         lastKnowledge = response.knowledge
+        if response.pipeline == "research", let runID = response.researchRunID, !runID.isEmpty {
+            if let currentIndex = sessions.firstIndex(where: { $0.id == sessionID }) {
+                sessions[currentIndex].memory = response.memory
+                sessions[currentIndex].updatedAt = Date()
+                persistSessions()
+            }
+            appendResearchProcess(runID: runID, query: trimmed, sessionID: sessionID)
+            return response
+        }
         let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
         let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
@@ -719,6 +785,142 @@ public final class AppAgentViewModel {
             return "已限定到\(targetKind) \(target)，找到 1 条来源。"
         }
         return "已限定到\(targetKind) \(target)，找到 \(sourceCount) 条来源。"
+    }
+
+    @MainActor
+    private func appendResearchProcess(runID: String, query: String, sessionID: String) {
+        researchProcesses[runID] = AppAgentResearchProcessState(runID: runID, query: query)
+        let processMessage = AppAgentMessage(
+            role: .assistant,
+            content: "",
+            kind: .researchProcess,
+            researchRunID: runID
+        )
+        guard appendMessage(processMessage, toSessionID: sessionID) else { return }
+        Task {
+            await streamResearchProcess(runID: runID, query: query, sessionID: sessionID)
+        }
+    }
+
+    @MainActor
+    private func streamResearchProcess(runID: String, query: String, sessionID: String) async {
+        do {
+            try await apiClient.streamResearchRunEvents(runID: runID) { [weak self] event in
+                guard let self else { return }
+                self.applyResearchEvent(event, query: query, sessionID: sessionID)
+            }
+        } catch {
+            var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
+            state.status = .failed
+            state.summary = "联网研究失败：\(error.localizedDescription)"
+            state.isExpanded = true
+            researchProcesses[runID] = state
+            if appendMessage(AppAgentMessage(role: .assistant, content: ""), toSessionID: sessionID) {
+                guard let messageID = sessions.first(where: { $0.id == sessionID })?.messages.last?.id else { return }
+                Task {
+                    await revealAssistantMessage(sessionID: sessionID, messageID: messageID, text: state.summary)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func applyResearchEvent(_ event: ResearchRunEvent, query: String, sessionID: String) {
+        var state = researchProcesses[event.runID] ?? AppAgentResearchProcessState(runID: event.runID, query: query)
+        if !state.events.contains(where: { $0.id == event.id }) {
+            state.events.append(event)
+            state.events.sort { $0.sequence < $1.sequence }
+        }
+        if let summary = event.payload?.summary, !summary.isEmpty {
+            state.summary = summary
+        }
+        if let stats = event.payload?.stats {
+            state.stats = stats
+        }
+        if let evidence = event.payload?.evidence {
+            state.evidence = evidence
+        }
+        switch event.type {
+        case "research.done":
+            state.status = .completed
+            state.isExpanded = false
+            state.answer = event.payload?.answer
+            if state.summary.isEmpty {
+                state.summary = researchSummary(from: state)
+            }
+            researchProcesses[event.runID] = state
+            appendResearchAnswerIfNeeded(state: state, sessionID: sessionID)
+        case "research.cancelled":
+            state.status = .cancelled
+            state.isExpanded = false
+            if state.summary.isEmpty {
+                state.summary = "已取消联网研究。"
+            }
+            researchProcesses[event.runID] = state
+        case "research.error":
+            state.status = .failed
+            state.isExpanded = true
+            state.summary = event.payload?.error.map { "联网研究失败：\($0)" } ?? state.summary
+            researchProcesses[event.runID] = state
+        default:
+            state.status = .running
+            researchProcesses[event.runID] = state
+        }
+    }
+
+    @MainActor
+    private func appendResearchAnswerIfNeeded(state: AppAgentResearchProcessState, sessionID: String) {
+        let answer = (state.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !answer.isEmpty,
+              let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }),
+              !sessions[sessionIndex].messages.contains(where: { $0.researchRunID == state.runID && $0.kind == .text && $0.role == .assistant }) else {
+            return
+        }
+        let sources = state.evidence.map {
+            AppAgentCitationSource(
+                id: "\($0.citationID ?? 0)",
+                title: $0.title,
+                detail: [$0.domain, $0.sourceType].filter { !$0.isEmpty }.joined(separator: " / "),
+                snippet: $0.snippet ?? "",
+                uri: $0.canonicalURL ?? $0.url
+            )
+        }
+        let assistantMessage = AppAgentMessage(
+            role: .assistant,
+            content: "",
+            citationSources: sources,
+            searchPerformed: true,
+            searchQuery: state.query,
+            researchRunID: state.runID
+        )
+        if appendMessage(assistantMessage, toSessionID: sessionID) {
+            Task {
+                await revealAssistantMessage(sessionID: sessionID, messageID: assistantMessage.id, text: answer)
+            }
+        }
+    }
+
+    @MainActor
+    public func toggleResearchProcess(_ runID: String) {
+        guard var state = researchProcesses[runID] else { return }
+        state.isExpanded.toggle()
+        researchProcesses[runID] = state
+    }
+
+    @MainActor
+    public func cancelResearchProcess(_ runID: String) async {
+        do {
+            try await apiClient.cancelResearchRun(runID)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func researchSummary(from state: AppAgentResearchProcessState) -> String {
+        if let stats = state.stats {
+            return "已完成联网研究：搜索 \(stats.queryCount) 组 query，读取 \(stats.fetchCount) 个网页，采纳 \(stats.acceptedEvidenceCount) 个来源。"
+        }
+        return state.summary.isEmpty ? "已完成联网研究。" : state.summary
     }
 
     private func clearSearchChoices(inSessionID sessionID: String) {

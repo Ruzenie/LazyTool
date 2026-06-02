@@ -158,6 +158,17 @@ public enum AppAgentSearchIntent {
         let searchWords = ["搜索", "查找", "查询", "查一下", "查找一下", "找一下", "找下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup"]
         return searchWords.contains(where: { value.contains($0) })
     }
+
+    public static func shouldUseLocalSearchStream(_ text: String) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard shouldSearch(value) else { return false }
+        let networkWords = ["联网", "网上", "网络", "web", "internet", "github", "论文", "paper", "arxiv", "调研", "引用", "来源", "最新", "最近", "产品方案", "技术方案", "学术"]
+        if networkWords.contains(where: { value.contains($0) }) {
+            return false
+        }
+        let localWords = ["lazytool", "偷懒工具", "本地", "文件", "目录", "模块", "设置", "配置", "任务", "讨论", "agent", "internal/", ".go", ".swift", ".md", ".json", "实验一", "在哪里", "在哪", "位置"]
+        return localWords.contains(where: { value.contains($0) })
+    }
 }
 
 public enum AppAgentSearchResult {

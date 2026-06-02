@@ -7,6 +7,7 @@ type AgentPipelineIntent string
 const (
 	AgentIntentQA       AgentPipelineIntent = "qa"
 	AgentIntentSearch   AgentPipelineIntent = "search"
+	AgentIntentResearch AgentPipelineIntent = "research"
 	AgentIntentAction   AgentPipelineIntent = "action"
 	AgentIntentWorkflow AgentPipelineIntent = "workflow"
 	AgentIntentMixed    AgentPipelineIntent = "mixed"

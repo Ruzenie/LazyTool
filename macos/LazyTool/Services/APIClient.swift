@@ -867,6 +867,7 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let knowledge: [AppAgentKnowledgeItem]
     public let provider: String?
     public let searchPerformed: Bool
+    public let researchRunID: String?
     public let needsSelection: Bool
     public let searchChoices: [SearchChoice]
     public let pipeline: String?
@@ -880,6 +881,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         case knowledge
         case provider
         case searchPerformed = "search_performed"
+        case researchRunID = "research_run_id"
         case needsSelection = "needs_selection"
         case searchChoices = "search_choices"
         case pipeline
@@ -894,6 +896,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         knowledge: [AppAgentKnowledgeItem],
         provider: String?,
         searchPerformed: Bool,
+        researchRunID: String? = nil,
         needsSelection: Bool = false,
         searchChoices: [SearchChoice] = [],
         pipeline: String? = nil,
@@ -906,6 +909,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.knowledge = knowledge
         self.provider = provider
         self.searchPerformed = searchPerformed
+        self.researchRunID = researchRunID
         self.needsSelection = needsSelection
         self.searchChoices = searchChoices
         self.pipeline = pipeline
@@ -921,6 +925,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         knowledge = try container.decodeIfPresent([AppAgentKnowledgeItem].self, forKey: .knowledge) ?? []
         provider = try container.decodeIfPresent(String.self, forKey: .provider)
         searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
+        researchRunID = try container.decodeIfPresent(String.self, forKey: .researchRunID)
         needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
@@ -964,6 +969,98 @@ public struct AgentSearchStreamEvent: Decodable, Equatable {
     public let query: String?
     public let step: AppAgentBackendSearchStep?
     public let response: AppAgentResponse?
+}
+
+public struct ResearchRunEvent: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let runID: String
+    public let type: String
+    public let createdAt: Date
+    public let sequence: Int
+    public let payload: ResearchEventPayload?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case runID = "run_id"
+        case type
+        case createdAt = "created_at"
+        case sequence
+        case payload
+    }
+}
+
+public struct ResearchEventPayload: Decodable, Equatable {
+    public let query: String?
+    public let queryID: String?
+    public let resultCount: Int?
+    public let url: String?
+    public let title: String?
+    public let reason: String?
+    public let error: String?
+    public let text: String?
+    public let answer: String?
+    public let summary: String?
+    public let evidence: [ResearchEvidence]?
+    public let stats: ResearchRunStats?
+
+    private enum CodingKeys: String, CodingKey {
+        case query
+        case queryID = "query_id"
+        case resultCount = "result_count"
+        case url
+        case title
+        case reason
+        case error
+        case text
+        case answer
+        case summary
+        case evidence
+        case stats
+    }
+}
+
+public struct ResearchEvidence: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let url: String
+    public let canonicalURL: String?
+    public let title: String
+    public let domain: String
+    public let sourceType: String
+    public let status: String
+    public let reason: String?
+    public let snippet: String?
+    public let score: Double
+    public let citationID: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case url
+        case canonicalURL = "canonical_url"
+        case title
+        case domain
+        case sourceType = "source_type"
+        case status
+        case reason
+        case snippet
+        case score
+        case citationID = "citation_id"
+    }
+}
+
+public struct ResearchRunStats: Decodable, Equatable {
+    public let queryCount: Int
+    public let searchResultCount: Int
+    public let fetchCount: Int
+    public let acceptedEvidenceCount: Int
+    public let rejectedEvidenceCount: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case queryCount = "query_count"
+        case searchResultCount = "search_result_count"
+        case fetchCount = "fetch_count"
+        case acceptedEvidenceCount = "accepted_evidence_count"
+        case rejectedEvidenceCount = "rejected_evidence_count"
+    }
 }
 
 public struct AppAgentPipelineStep: Decodable, Equatable, Identifiable {
@@ -1705,6 +1802,37 @@ public final class APIClient {
                 await onEvent(event)
             }
         }
+    }
+
+    public func streamResearchRunEvents(
+        runID: String,
+        onEvent: @escaping @MainActor (ResearchRunEvent) async -> Void
+    ) async throws {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        let url = URL(string: baseURL + "/api/research/runs/\(encodedID)/events")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "GET"
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw APIClientError.httpStatus(httpResponse.statusCode, "")
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let event = try? decoder.decode(ResearchRunEvent.self, from: Data(trimmed.utf8)) {
+                await onEvent(event)
+            }
+        }
+    }
+
+    public func cancelResearchRun(_ runID: String) async throws {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        let _: EmptyResponse = try await post("/api/research/runs/\(encodedID)/cancel", body: [:])
     }
 
     public func querySearch(

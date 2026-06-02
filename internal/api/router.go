@@ -38,6 +38,8 @@ type Server struct {
 	agentSessions      *agenthost.Manager
 	agentCatalog       *AgentCatalogStore
 	searchStore        *search.Store
+	researchRuns       *ResearchRunStore
+	researchRunner     func(context.Context, string, ResearchRunCreateRequest)
 	cancel             context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
@@ -84,6 +86,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		cancel:             cancel,
 		discussionSessions: discussionStore,
 		searchStore:        searchStore,
+		researchRuns:       NewResearchRunStore(),
 		runCancels:         map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = NewAgentCatalogStore(automationDir)
@@ -136,6 +139,10 @@ func (s *Server) Router() *chi.Mux {
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
 	r.Post("/api/agent/search-stream", s.AgentSearchStream)
+	r.Post("/api/research/runs", s.CreateResearchRun)
+	r.Get("/api/research/runs/{id}", s.GetResearchRun)
+	r.Get("/api/research/runs/{id}/events", s.StreamResearchRunEvents)
+	r.Post("/api/research/runs/{id}/cancel", s.CancelResearchRun)
 	r.Get("/api/search/sources", s.ListSearchSources)
 	r.Get("/api/search/config", s.GetSearchConfig)
 	r.Put("/api/search/config", s.UpdateSearchConfig)
