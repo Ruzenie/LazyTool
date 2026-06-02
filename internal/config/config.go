@@ -16,6 +16,7 @@ type Config struct {
 	Agent      AgentConfig             `yaml:"agent"`
 	Discussion DiscussionConfig        `yaml:"discussion"`
 	Search     SearchConfig            `yaml:"search"`
+	Research   ResearchConfig          `yaml:"research"`
 	Notify     map[string]NotifyConfig `yaml:"notify"`
 }
 
@@ -50,6 +51,17 @@ type SearchConfig struct {
 	EmbeddingModel        string `yaml:"embedding_model" json:"embedding_model"`
 	RerankEnabled         bool   `yaml:"rerank_enabled" json:"rerank_enabled"`
 	QueryExpansionEnabled bool   `yaml:"query_expansion_enabled" json:"query_expansion_enabled"`
+}
+
+type ResearchConfig struct {
+	SourcePolicy ResearchSourcePolicyConfig `yaml:"source_policy" json:"source_policy"`
+}
+
+type ResearchSourcePolicyConfig struct {
+	AllowDomains  []string           `yaml:"allow_domains" json:"allow_domains"`
+	DenyDomains   []string           `yaml:"deny_domains" json:"deny_domains"`
+	BlockUGC      bool               `yaml:"block_ugc" json:"block_ugc"`
+	SourceWeights map[string]float64 `yaml:"source_weights" json:"source_weights"`
 }
 
 type NotifyConfig struct {
@@ -92,6 +104,7 @@ func Save(path string, cfg *Config) error {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
 	normalizeSearchConfig(&cfg.Search)
+	normalizeResearchConfig(&cfg.Research)
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -195,6 +208,7 @@ func applyDefaults(cfg *Config) {
 		cfg.Providers[name] = p
 	}
 	normalizeSearchConfig(&cfg.Search)
+	normalizeResearchConfig(&cfg.Research)
 }
 
 func normalizeSearchConfig(search *SearchConfig) {
@@ -206,6 +220,41 @@ func normalizeSearchConfig(search *SearchConfig) {
 	if !search.DeepSearchEnabled {
 		search.RerankEnabled = false
 	}
+}
+
+func normalizeResearchConfig(research *ResearchConfig) {
+	if research == nil {
+		return
+	}
+	policy := &research.SourcePolicy
+	policy.AllowDomains = normalizeResearchDomains(policy.AllowDomains)
+	policy.DenyDomains = normalizeResearchDomains(policy.DenyDomains)
+	if len(policy.SourceWeights) > 0 {
+		weights := map[string]float64{}
+		for sourceType, weight := range policy.SourceWeights {
+			sourceType = strings.ToLower(strings.TrimSpace(sourceType))
+			if sourceType == "" {
+				continue
+			}
+			weights[sourceType] = weight
+		}
+		policy.SourceWeights = weights
+	}
+}
+
+func normalizeResearchDomains(domains []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, domain := range domains {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		domain = strings.TrimPrefix(domain, "www.")
+		if domain == "" || seen[domain] {
+			continue
+		}
+		seen[domain] = true
+		out = append(out, domain)
+	}
+	return out
 }
 
 func normalizePaths(cfg *Config, configDir string) {

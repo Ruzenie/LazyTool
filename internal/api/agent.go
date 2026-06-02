@@ -129,7 +129,12 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 		route.Intent = AgentIntentSearch
 		route.Steps = nil
 	}
+	route = s.refineResearchRouteWithLLM(r.Context(), req.Message, route)
 	switch route.Intent {
+	case AgentIntentResearch:
+		response := s.startAgentResearchResponse(r.Context(), req)
+		writeJSON(w, http.StatusOK, response)
+		return
 	case AgentIntentAction:
 		if response, ok := s.localProcessControlResponse(req.Message); ok {
 			response.Knowledge = knowledge

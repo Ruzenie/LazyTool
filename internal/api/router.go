@@ -39,7 +39,12 @@ type Server struct {
 	agentCatalog       *AgentCatalogStore
 	searchStore        *search.Store
 	researchRuns       *ResearchRunStore
+	researchCache      *ResearchTTLCache
+	researchCacheMu    sync.Mutex
 	researchRunner     func(context.Context, string, ResearchRunCreateRequest)
+	researchProvider   webSearchProvider
+	researchFetcher    webFetcherClient
+	researchRenderer   browserRenderClient
 	cancel             context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
@@ -87,6 +92,8 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		discussionSessions: discussionStore,
 		searchStore:        searchStore,
 		researchRuns:       NewResearchRunStore(),
+		researchCache:      NewResearchTTLCache(5 * time.Minute),
+		researchRenderer:   defaultBrowserRenderer(),
 		runCancels:         map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = NewAgentCatalogStore(automationDir)
@@ -143,6 +150,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Get("/api/research/runs/{id}", s.GetResearchRun)
 	r.Get("/api/research/runs/{id}/events", s.StreamResearchRunEvents)
 	r.Post("/api/research/runs/{id}/cancel", s.CancelResearchRun)
+	r.Post("/api/research/runs/{id}/retry-synthesis", s.RetryResearchSynthesis)
 	r.Get("/api/search/sources", s.ListSearchSources)
 	r.Get("/api/search/config", s.GetSearchConfig)
 	r.Put("/api/search/config", s.UpdateSearchConfig)

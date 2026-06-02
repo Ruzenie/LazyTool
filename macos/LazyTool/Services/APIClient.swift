@@ -989,10 +989,68 @@ public struct ResearchRunEvent: Decodable, Equatable, Identifiable {
     }
 }
 
+public struct ResearchRunCreateResponse: Decodable, Equatable {
+    public let runID: String
+    public let status: String
+
+    private enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case status
+    }
+}
+
+public struct ResearchSynthesisRetryResponse: Decodable, Equatable {
+    public let runID: String
+    public let status: String
+    public let events: [ResearchRunEvent]
+
+    private enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case status
+        case events
+    }
+}
+
 public struct ResearchEventPayload: Decodable, Equatable {
     public let query: String?
     public let queryID: String?
     public let resultCount: Int?
+    public let queryCount: Int?
+    public let maxQueries: Int?
+    public let maxSearchResults: Int?
+    public let maxFetches: Int?
+    public let maxConcurrency: Int?
+    public let maxRunSeconds: Int?
+    public let maxTokens: Int?
+    public let providerQuota: Int?
+    public let evidenceCount: Int?
+    public let supportedClaims: Int?
+    public let weaklySupportedClaims: Int?
+    public let unsupported: Int?
+    public let agreementCount: Int?
+    public let conflictCount: Int?
+    public let weakCount: Int?
+    public let sourceCount: Int?
+    public let domainCount: Int?
+    public let sourceTypes: [String]?
+    public let conflictingClaims: [String]?
+    public let citationCount: Int?
+    public let coverageRatio: Double?
+    public let citationCoverageRatio: Double?
+    public let invalidCitations: [Int]?
+    public let unusedCitations: [Int]?
+    public let note: String?
+    public let notes: [String]?
+    public let unsupportedClaimTexts: [String]?
+    public let weakClaimTexts: [String]?
+    public let status: String?
+    public let statusCode: Int?
+    public let contentType: String?
+    public let language: String?
+    public let rendered: Bool?
+    public let contentLength: Int?
+    public let matchedQueryTerms: Int?
+    public let acceptedDomainCount: Int?
     public let url: String?
     public let title: String?
     public let reason: String?
@@ -1001,12 +1059,54 @@ public struct ResearchEventPayload: Decodable, Equatable {
     public let answer: String?
     public let summary: String?
     public let evidence: [ResearchEvidence]?
+    public let evidenceItem: ResearchEvidence?
+    public let domain: String?
+    public let sourceType: String?
+    public let sourceWeight: Double?
+    public let score: Double?
     public let stats: ResearchRunStats?
+    public let retry: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case query
         case queryID = "query_id"
         case resultCount = "result_count"
+        case queryCount = "query_count"
+        case maxQueries = "max_queries"
+        case maxSearchResults = "max_search_results"
+        case maxFetches = "max_fetches"
+        case maxConcurrency = "max_concurrency"
+        case maxRunSeconds = "max_run_seconds"
+        case maxTokens = "max_tokens"
+        case providerQuota = "provider_quota"
+        case evidenceCount = "evidence_count"
+        case supportedClaims = "supported_claims"
+        case weaklySupportedClaims = "weakly_supported_claims"
+        case unsupported
+        case agreementCount = "agreement_count"
+        case conflictCount = "conflict_count"
+        case weakCount = "weak_count"
+        case sourceCount = "source_count"
+        case domainCount = "domain_count"
+        case sourceTypes = "source_types"
+        case conflictingClaims = "conflicting_claims"
+        case citationCount = "citation_count"
+        case coverageRatio = "coverage_ratio"
+        case citationCoverageRatio = "citation_coverage_ratio"
+        case invalidCitations = "invalid_citations"
+        case unusedCitations = "unused_citations"
+        case note
+        case notes
+        case unsupportedClaimTexts = "unsupported_claim_texts"
+        case weakClaimTexts = "weak_claim_texts"
+        case status
+        case statusCode = "status_code"
+        case contentType = "content_type"
+        case language
+        case rendered
+        case contentLength = "content_length"
+        case matchedQueryTerms = "matched_query_terms"
+        case acceptedDomainCount = "accepted_domain_count"
         case url
         case title
         case reason
@@ -1015,7 +1115,13 @@ public struct ResearchEventPayload: Decodable, Equatable {
         case answer
         case summary
         case evidence
+        case evidenceItem = "evidence_item"
+        case domain
+        case sourceType = "source_type"
+        case sourceWeight = "source_weight"
+        case score
         case stats
+        case retry
     }
 }
 
@@ -1026,6 +1132,8 @@ public struct ResearchEvidence: Decodable, Equatable, Identifiable {
     public let title: String
     public let domain: String
     public let sourceType: String
+    public let sourceWeight: Double?
+    public let language: String?
     public let status: String
     public let reason: String?
     public let snippet: String?
@@ -1039,6 +1147,8 @@ public struct ResearchEvidence: Decodable, Equatable, Identifiable {
         case title
         case domain
         case sourceType = "source_type"
+        case sourceWeight = "source_weight"
+        case language
         case status
         case reason
         case snippet
@@ -1830,9 +1940,25 @@ public final class APIClient {
         }
     }
 
+    public func createResearchRun(query: String, sessionID: String) async throws -> ResearchRunCreateResponse {
+        var body: [String: Any] = [
+            "query": query
+        ]
+        let trimmedSessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSessionID.isEmpty {
+            body["session_id"] = trimmedSessionID
+        }
+        return try await post("/api/research/runs", body: body)
+    }
+
     public func cancelResearchRun(_ runID: String) async throws {
         let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
         let _: EmptyResponse = try await post("/api/research/runs/\(encodedID)/cancel", body: [:])
+    }
+
+    public func retryResearchSynthesis(_ runID: String) async throws -> ResearchSynthesisRetryResponse {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        return try await post("/api/research/runs/\(encodedID)/retry-synthesis", body: [:])
     }
 
     public func querySearch(

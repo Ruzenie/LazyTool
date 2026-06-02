@@ -160,9 +160,20 @@ public struct AgentHomeView: View {
                             onToggleResearch: { runID in
                                 appState.agentVM.toggleResearchProcess(runID)
                             },
+                            onToggleResearchDebug: { runID in
+                                appState.agentVM.toggleResearchDebugPanel(runID)
+                            },
+                            onSelectResearchEvidence: { runID, evidenceID in
+                                appState.agentVM.selectResearchEvidence(evidenceID, runID: runID)
+                            },
                             onCancelResearch: { runID in
                                 Task {
                                     await appState.agentVM.cancelResearchProcess(runID)
+                                }
+                            },
+                            onRetryResearch: { runID in
+                                Task {
+                                    await appState.agentVM.retryResearchProcess(runID)
                                 }
                             },
                             onShowSources: { messageID in
@@ -1224,7 +1235,10 @@ private struct AgentMessageBubble: View {
     let onRethinkMessage: (UUID) -> Void
     let onSelectSearchChoice: (SearchChoice) -> Void
     let onToggleResearch: (String) -> Void
+    let onToggleResearchDebug: (String) -> Void
+    let onSelectResearchEvidence: (String, String?) -> Void
     let onCancelResearch: (String) -> Void
+    let onRetryResearch: (String) -> Void
     let onShowSources: (UUID) -> Void
 
     @State private var isHovering = false
@@ -1291,7 +1305,10 @@ private struct AgentMessageBubble: View {
                             ResearchRunCard(
                                 state: researchState,
                                 onToggle: { onToggleResearch(researchState.runID) },
-                                onCancel: { onCancelResearch(researchState.runID) }
+                                onToggleDebug: { onToggleResearchDebug(researchState.runID) },
+                                onSelectEvidence: { evidenceID in onSelectResearchEvidence(researchState.runID, evidenceID) },
+                                onCancel: { onCancelResearch(researchState.runID) },
+                                onRetry: { onRetryResearch(researchState.runID) }
                             )
                         } else {
                             ResearchRunPlaceholderCard(runID: message.researchRunID)
@@ -1478,7 +1495,10 @@ private struct ResearchRunPlaceholderCard: View {
 private struct ResearchRunCard: View {
     let state: AppAgentResearchProcessState
     let onToggle: () -> Void
+    let onToggleDebug: () -> Void
+    let onSelectEvidence: (String?) -> Void
     let onCancel: () -> Void
+    let onRetry: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1511,6 +1531,24 @@ private struct ResearchRunCard: View {
                     .buttonStyle(.plain)
                     .help("取消联网研究")
                 }
+                if canRetry {
+                    Button(action: onRetry) {
+                        Image(systemName: "arrow.clockwise.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help(retryHelpText)
+                }
+                Button(action: onToggleDebug) {
+                    Image(systemName: state.isDebugPanelVisible ? "ladybug.fill" : "ladybug")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(state.isDebugPanelVisible ? Theme.primary : Theme.textSecondary)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(state.isDebugPanelVisible ? "隐藏调试面板" : "显示调试面板")
                 Button(action: onToggle) {
                     Image(systemName: state.isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 12, weight: .semibold))
@@ -1523,6 +1561,14 @@ private struct ResearchRunCard: View {
 
             if state.isExpanded {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let budget = state.budget, budget.hasVisibleValues {
+                        ResearchBudgetInlineBar(budget: budget)
+                            .padding(.bottom, 2)
+                    }
+                    if state.isDebugPanelVisible {
+                        ResearchProcessDebugPanel(state: state)
+                            .padding(.bottom, 2)
+                    }
                     ForEach(processRows) { row in
                         HStack(alignment: .top, spacing: 7) {
                             Image(systemName: row.icon)
@@ -1536,6 +1582,21 @@ private struct ResearchRunCard: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    if !state.evidence.isEmpty {
+                        ResearchEvidenceInlineList(
+                            evidence: state.evidence,
+                            selectedEvidenceID: state.selectedEvidenceID,
+                            onSelect: onSelectEvidence
+                        )
+                            .padding(.top, 4)
+                        if let selectedEvidence {
+                            ResearchEvidenceDetailDrawer(
+                                evidence: selectedEvidence,
+                                onClose: { onSelectEvidence(nil) }
+                            )
+                            .padding(.top, 2)
+                        }
+                    }
                 }
                 .padding(.top, 2)
             }
@@ -1546,6 +1607,7 @@ private struct ResearchRunCard: View {
     private var statusTitle: String {
         switch state.status {
         case .running: return "联网研究中"
+        case .cancelling: return "联网研究取消中"
         case .completed: return "联网研究完成"
         case .cancelled: return "联网研究已取消"
         case .failed: return "联网研究失败"
@@ -1559,9 +1621,25 @@ private struct ResearchRunCard: View {
         return "正在规划、搜索、读取来源并整理证据。"
     }
 
+    private var canRetry: Bool {
+        switch state.status {
+        case .failed, .cancelled:
+            return true
+        case .completed:
+            return !state.evidence.isEmpty
+        case .running, .cancelling:
+            return false
+        }
+    }
+
+    private var retryHelpText: String {
+        state.evidence.isEmpty ? "重试联网研究" : "基于已采纳证据重新综合答案"
+    }
+
     private var statusIcon: String {
         switch state.status {
         case .running: return "network"
+        case .cancelling: return "stop.circle"
         case .completed: return "checkmark.circle.fill"
         case .cancelled: return "minus.circle"
         case .failed: return "xmark.octagon.fill"
@@ -1571,6 +1649,7 @@ private struct ResearchRunCard: View {
     private var statusColor: Color {
         switch state.status {
         case .running: return Theme.primary
+        case .cancelling: return Theme.warning
         case .completed: return Theme.success
         case .cancelled: return Theme.textTertiary
         case .failed: return Theme.danger
@@ -1579,12 +1658,261 @@ private struct ResearchRunCard: View {
 
     private var processRows: [ResearchProcessRow] {
         if state.events.isEmpty {
-            return [ResearchProcessRow(title: "准备联网研究「\(state.query)」", icon: "sparkle.magnifyingglass", color: Theme.primary)]
+            return [
+                ResearchProcessRow(
+                    id: "research-placeholder-\(state.runID)",
+                    title: "准备联网研究「\(state.query)」",
+                    icon: "sparkle.magnifyingglass",
+                    color: Theme.primary
+                )
+            ]
         }
         return state.events.map { event in
             ResearchProcessRow(event: event)
         }
     }
+
+    private var selectedEvidence: ResearchEvidence? {
+        guard let selectedEvidenceID = state.selectedEvidenceID else { return nil }
+        return state.evidence.first { $0.id == selectedEvidenceID }
+    }
+}
+
+private struct ResearchBudgetInlineBar: View {
+    let budget: AppAgentResearchBudget
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 108), spacing: 6, alignment: .leading)
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+            ForEach(items) { item in
+                HStack(spacing: 4) {
+                    Image(systemName: item.icon)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 12, height: 12)
+                    Text(item.title)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+            }
+        }
+        .padding(.leading, 23)
+        .accessibilityLabel("联网研究预算")
+    }
+
+    private var items: [ResearchBudgetInlineItem] {
+        var values: [ResearchBudgetInlineItem] = []
+        if let queryCount = budget.queryCount, let maxQueries = budget.maxQueries {
+            values.append(ResearchBudgetInlineItem(icon: "magnifyingglass", title: "query \(queryCount)/\(maxQueries)"))
+        } else if let maxQueries = budget.maxQueries {
+            values.append(ResearchBudgetInlineItem(icon: "magnifyingglass", title: "query <= \(maxQueries)"))
+        } else if let queryCount = budget.queryCount {
+            values.append(ResearchBudgetInlineItem(icon: "magnifyingglass", title: "\(queryCount) 组 query"))
+        }
+        if let maxSearchResults = budget.maxSearchResults {
+            values.append(ResearchBudgetInlineItem(icon: "doc.text.magnifyingglass", title: "候选 <= \(maxSearchResults)"))
+        }
+        if let maxFetches = budget.maxFetches {
+            values.append(ResearchBudgetInlineItem(icon: "arrow.down.doc", title: "读取 <= \(maxFetches)"))
+        }
+        if let maxConcurrency = budget.maxConcurrency {
+            values.append(ResearchBudgetInlineItem(icon: "rectangle.3.group", title: "并发 \(maxConcurrency)"))
+        }
+        if let maxRunSeconds = budget.maxRunSeconds {
+            values.append(ResearchBudgetInlineItem(icon: "timer", title: "\(maxRunSeconds)s"))
+        }
+        if let maxTokens = budget.maxTokens {
+            values.append(ResearchBudgetInlineItem(icon: "textformat.size", title: "token <= \(maxTokens)"))
+        }
+        if let providerQuota = budget.providerQuota {
+            values.append(ResearchBudgetInlineItem(icon: "speedometer", title: "provider <= \(providerQuota)"))
+        }
+        return values
+    }
+}
+
+private struct ResearchBudgetInlineItem: Identifiable {
+    let icon: String
+    let title: String
+
+    var id: String { "\(icon)-\(title)" }
+}
+
+private struct ResearchProcessDebugPanel: View {
+    let state: AppAgentResearchProcessState
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 94), spacing: 6, alignment: .leading)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "ladybug")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 16, height: 16)
+                Text("过程诊断")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 8)
+                if let status = latestVerification?.payload?.status {
+                    Text(status)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+            }
+
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 5) {
+                ForEach(metricItems) { item in
+                    HStack(spacing: 5) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .frame(width: 12, height: 12)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.value)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            Text(item.title)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            ForEach(reasonRows) { row in
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: row.icon)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 12, height: 12)
+                    Text(row.text)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var metricItems: [ResearchDebugMetric] {
+        var items: [ResearchDebugMetric] = [
+            ResearchDebugMetric(icon: "list.number", title: "事件", value: "\(state.events.count)"),
+            ResearchDebugMetric(icon: "magnifyingglass", title: "query", value: "\(count("research.query.started"))"),
+            ResearchDebugMetric(icon: "forward.end", title: "跳过", value: "\(count("research.query.skipped"))"),
+            ResearchDebugMetric(icon: "xmark.circle", title: "搜索失败", value: "\(count("research.query.failed"))"),
+            ResearchDebugMetric(icon: "arrow.down.doc", title: "读取", value: "\(count("research.fetch.done"))"),
+            ResearchDebugMetric(icon: "exclamationmark.triangle", title: "读取失败", value: "\(count("research.fetch.failed"))"),
+            ResearchDebugMetric(icon: "checkmark.seal", title: "采纳", value: "\(state.evidence.count)"),
+            ResearchDebugMetric(icon: "nosign", title: "拒绝", value: "\(count("research.evidence.rejected"))")
+        ]
+        if let budget = state.budget {
+            if let maxFetches = budget.maxFetches {
+                items.append(ResearchDebugMetric(icon: "tray.and.arrow.down", title: "读取上限", value: "\(maxFetches)"))
+            }
+            if let providerQuota = budget.providerQuota {
+                items.append(ResearchDebugMetric(icon: "speedometer", title: "provider", value: "\(providerQuota)"))
+            }
+        }
+        if let payload = latestVerification?.payload {
+            if let supported = payload.supportedClaims, let unsupported = payload.unsupported {
+                let weak = payload.weaklySupportedClaims ?? 0
+                items.append(ResearchDebugMetric(icon: "checkmark.shield", title: "claim", value: "\(supported)/\(weak)/\(unsupported)"))
+            }
+            if let ratio = payload.coverageRatio {
+                items.append(ResearchDebugMetric(icon: "chart.pie", title: "证据覆盖", value: percent(ratio)))
+            }
+            if let ratio = payload.citationCoverageRatio {
+                items.append(ResearchDebugMetric(icon: "number", title: "引用覆盖", value: percent(ratio)))
+            }
+            if let invalid = payload.invalidCitations, !invalid.isEmpty {
+                items.append(ResearchDebugMetric(icon: "exclamationmark.octagon", title: "无效引用", value: "\(invalid.count)"))
+            }
+        }
+        return items
+    }
+
+    private var reasonRows: [ResearchDebugReasonRow] {
+        var rows: [ResearchDebugReasonRow] = []
+        if let skipped = groupedReasons(for: "research.query.skipped", keyPath: \.reason) {
+            rows.append(ResearchDebugReasonRow(icon: "forward.end", text: "跳过原因：\(skipped)"))
+        }
+        if let rejected = groupedReasons(for: "research.evidence.rejected", keyPath: \.reason) {
+            rows.append(ResearchDebugReasonRow(icon: "nosign", text: "拒绝原因：\(rejected)"))
+        }
+        if let fetchErrors = groupedReasons(for: "research.fetch.failed", keyPath: \.error) {
+            rows.append(ResearchDebugReasonRow(icon: "xmark.circle", text: "读取错误：\(fetchErrors)"))
+        }
+        if let notes = latestVerification?.payload?.notes, !notes.isEmpty {
+            rows.append(ResearchDebugReasonRow(icon: "checkmark.shield", text: "校验：\(notes.prefix(2).joined(separator: "；"))"))
+        }
+        return rows
+    }
+
+    private var latestVerification: ResearchRunEvent? {
+        state.events.last { $0.type == "research.verification.done" }
+    }
+
+    private func count(_ eventType: String) -> Int {
+        state.events.filter { $0.type == eventType }.count
+    }
+
+    private func groupedReasons(for eventType: String, keyPath: KeyPath<ResearchEventPayload, String?>) -> String? {
+        var counts: [String: Int] = [:]
+        for event in state.events where event.type == eventType {
+            let value = event.payload?[keyPath: keyPath]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !value.isEmpty else { continue }
+            counts[value, default: 0] += 1
+        }
+        guard !counts.isEmpty else { return nil }
+        return counts
+            .sorted { left, right in
+                if left.value == right.value {
+                    return left.key < right.key
+                }
+                return left.value > right.value
+            }
+            .prefix(3)
+            .map { "\($0.key) x\($0.value)" }
+            .joined(separator: "，")
+    }
+
+    private func percent(_ value: Double) -> String {
+        "\(Int((value * 100).rounded()))%"
+    }
+}
+
+private struct ResearchDebugMetric: Identifiable {
+    let icon: String
+    let title: String
+    let value: String
+
+    var id: String { "\(icon)-\(title)-\(value)" }
+}
+
+private struct ResearchDebugReasonRow: Identifiable {
+    let icon: String
+    let text: String
+
+    var id: String { "\(icon)-\(text)" }
 }
 
 private struct ResearchProcessRow: Identifiable {
@@ -1593,8 +1921,8 @@ private struct ResearchProcessRow: Identifiable {
     let icon: String
     let color: Color
 
-    init(title: String, icon: String, color: Color) {
-        self.id = UUID().uuidString
+    init(id: String, title: String, icon: String, color: Color) {
+        self.id = id
         self.title = title
         self.icon = icon
         self.color = color
@@ -1609,7 +1937,18 @@ private struct ResearchProcessRow: Identifiable {
             icon = "network"
             color = Theme.primary
         case "research.plan.created":
-            title = "已生成搜索计划"
+            if let queryCount = payload?.queryCount, let maxFetches = payload?.maxFetches {
+                var details = ["\(queryCount) 组 query", "最多读取 \(maxFetches) 个来源"]
+                if let maxSearchResults = payload?.maxSearchResults {
+                    details.append("候选上限 \(maxSearchResults)")
+                }
+                if let maxRunSeconds = payload?.maxRunSeconds {
+                    details.append("\(maxRunSeconds)s")
+                }
+                title = "已生成搜索计划：\(details.joined(separator: "，"))"
+            } else {
+                title = "已生成搜索计划"
+            }
             icon = "list.bullet.clipboard"
             color = Theme.primary
         case "research.query.started":
@@ -1621,7 +1960,8 @@ private struct ResearchProcessRow: Identifiable {
             icon = "doc.text.magnifyingglass"
             color = Theme.success
         case "research.query.skipped":
-            title = "跳过候选：\(payload?.reason ?? "预算或策略限制")"
+            let target = payload?.query ?? payload?.title ?? payload?.url ?? "候选"
+            title = "跳过 \(target)：\(payload?.reason ?? "预算或策略限制")"
             icon = "forward.end"
             color = Theme.textTertiary
         case "research.query.failed":
@@ -1633,27 +1973,96 @@ private struct ResearchProcessRow: Identifiable {
             icon = "arrow.down.doc"
             color = Theme.primary
         case "research.fetch.done":
-            title = "已读取 \(payload?.title ?? payload?.url ?? "")"
+            let target = payload?.title ?? payload?.url ?? ""
+            var details: [String] = []
+            if payload?.rendered == true {
+                details.append("浏览器渲染")
+            }
+            if let statusCode = payload?.statusCode {
+                details.insert("HTTP \(statusCode)", at: 0)
+            }
+            if let typeLabel = Self.contentTypeLabel(payload?.contentType) {
+                let insertIndex = payload?.statusCode == nil ? 0 : min(1, details.count)
+                details.insert(typeLabel, at: insertIndex)
+            }
+            if let languageLabel = Self.languageLabel(payload?.language) {
+                details.append(languageLabel)
+            }
+            title = details.isEmpty ? "已读取 \(target)" : "已读取 \(target)（\(details.joined(separator: "，"))）"
             icon = "checkmark.circle"
             color = Theme.success
         case "research.fetch.failed":
-            title = "读取失败：\(payload?.title ?? payload?.url ?? "")"
+            let target = payload?.title ?? payload?.url ?? ""
+            if let reason = payload?.error, !reason.isEmpty {
+                title = "读取失败：\(target)：\(reason)"
+            } else {
+                title = "读取失败：\(target)"
+            }
             icon = "xmark.circle"
             color = Theme.danger
         case "research.evidence.accepted":
-            title = "采纳一个来源"
+            let sourceTitle = payload?.evidenceItem?.title ?? payload?.title ?? payload?.domain ?? "来源"
+            var details = [payload?.sourceType, Self.contentTypeLabel(payload?.contentType)]
+                .compactMap { value in
+                    let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+            if let languageLabel = Self.languageLabel(payload?.language ?? payload?.evidenceItem?.language) {
+                details.append(languageLabel)
+            }
+            if payload?.rendered == true {
+                details.append("浏览器渲染")
+            }
+            if !details.isEmpty {
+                title = "采纳 \(sourceTitle)（\(details.joined(separator: "，"))）"
+            } else {
+                title = "采纳 \(sourceTitle)"
+            }
             icon = "checkmark.seal"
             color = Theme.success
         case "research.evidence.rejected":
-            title = "拒绝来源：\(payload?.reason ?? "质量不足")"
+            let sourceTitle = payload?.title ?? payload?.url ?? "来源"
+            var details: [String] = []
+            if let sourceType = payload?.sourceType, !sourceType.isEmpty {
+                details.append(sourceType)
+            }
+            if let typeLabel = Self.contentTypeLabel(payload?.contentType) {
+                details.append(typeLabel)
+            }
+            if let languageLabel = Self.languageLabel(payload?.language) {
+                details.append(languageLabel)
+            }
+            if payload?.rendered == true {
+                details.append("浏览器渲染")
+            }
+            if let score = payload?.score {
+                details.append("相关 \(Int((score * 100).rounded()))%")
+            }
+            if let contentLength = payload?.contentLength {
+                details.append("\(contentLength) 字")
+            }
+            let suffix = details.isEmpty ? "" : "（\(details.joined(separator: "，"))）"
+            title = "拒绝 \(sourceTitle)\(suffix)：\(payload?.reason ?? "质量不足")"
             icon = "nosign"
             color = Theme.textTertiary
         case "research.conflict.checked":
-            title = "完成冲突检查"
+            if let sourceCount = payload?.sourceCount, let domainCount = payload?.domainCount {
+                if let weakCount = payload?.weakCount, weakCount > 0 {
+                    title = "完成冲突检查：\(sourceCount) 个来源 / \(domainCount) 个域名，弱来源 \(weakCount) 个"
+                } else {
+                    title = "完成冲突检查：\(sourceCount) 个来源 / \(domainCount) 个域名"
+                }
+            } else {
+                title = "完成冲突检查"
+            }
             icon = "arrow.triangle.branch"
             color = Theme.primary
         case "research.synthesis.started":
-            title = "开始综合答案"
+            if let evidenceCount = payload?.evidenceCount {
+                title = "开始综合答案：基于 \(evidenceCount) 个来源"
+            } else {
+                title = "开始综合答案"
+            }
             icon = "text.append"
             color = Theme.primary
         case "research.answer.delta":
@@ -1661,7 +2070,13 @@ private struct ResearchProcessRow: Identifiable {
             icon = "text.bubble"
             color = Theme.primary
         case "research.verification.done":
-            title = "完成证据校验"
+            if let supported = payload?.supportedClaims, let unsupported = payload?.unsupported {
+                title = "完成证据校验：\(supported) 条有引用，\(unsupported) 条待复核"
+            } else if let supported = payload?.supportedClaims {
+                title = "完成证据校验：\(supported) 条结论有来源支撑"
+            } else {
+                title = "完成证据校验"
+            }
             icon = "checkmark.shield"
             color = Theme.success
         case "research.done":
@@ -1681,6 +2096,282 @@ private struct ResearchProcessRow: Identifiable {
             icon = "circle"
             color = Theme.textTertiary
         }
+    }
+
+    private static func contentTypeLabel(_ contentType: String?) -> String? {
+        let value = contentType?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !value.isEmpty else { return nil }
+        if value.contains("pdf") {
+            return "PDF"
+        }
+        if value.contains("html") {
+            return "HTML"
+        }
+        if value.contains("text/plain") {
+            return "TXT"
+        }
+        return value
+    }
+
+    private static func languageLabel(_ language: String?) -> String? {
+        let value = language?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch value {
+        case "zh":
+            return "中文"
+        case "en":
+            return "英文"
+        case "mixed":
+            return "中英混合"
+        default:
+            return value.isEmpty || value == "unknown" ? nil : value.uppercased()
+        }
+    }
+}
+
+private struct ResearchEvidenceInlineList: View {
+    let evidence: [ResearchEvidence]
+    let selectedEvidenceID: String?
+    let onSelect: (String?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Rectangle()
+                .fill(Theme.separator)
+                .frame(height: Theme.hairline)
+                .padding(.vertical, 2)
+
+            HStack(spacing: 6) {
+                Image(systemName: "books.vertical")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 16, height: 16)
+                Text("采纳来源 \(evidence.count)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(evidence.enumerated()), id: \.element.id) { offset, item in
+                    ResearchEvidenceInlineRow(
+                        index: offset + 1,
+                        evidence: item,
+                        isSelected: selectedEvidenceID == item.id,
+                        onSelect: { onSelect(item.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+private struct ResearchEvidenceInlineRow: View {
+    let index: Int
+    let evidence: ResearchEvidence
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    private var displayID: String {
+        if let citationID = evidence.citationID, citationID > 0 {
+            return "\(citationID)"
+        }
+        return "\(index)"
+    }
+
+    private var openableURL: URL? {
+        let raw = (evidence.canonicalURL ?? evidence.url).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme) else {
+            return nil
+        }
+        return url
+    }
+
+    private var metaText: String {
+        var values: [String] = []
+        if !evidence.domain.isEmpty {
+            values.append(evidence.domain)
+        }
+        if !evidence.sourceType.isEmpty {
+            values.append(evidence.sourceType)
+        }
+        if let language = evidence.language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty, language.lowercased() != "unknown" {
+            values.append(language.uppercased())
+        }
+        values.append("相关 \(Int((evidence.score * 100).rounded()))%")
+        return values.joined(separator: " / ")
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(displayID)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 18, height: 18)
+                .background(Theme.primarySoft)
+                .clipShape(Capsule())
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(evidence.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let url = openableURL {
+                        Button {
+                            NSWorkspace.shared.open(url)
+                        } label: {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("打开来源")
+                    }
+                }
+                Text(metaText)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                if let snippet = evidence.snippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
+                    Text(snippet)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? Theme.primarySoft : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .help("查看来源详情")
+    }
+}
+
+private struct ResearchEvidenceDetailDrawer: View {
+    let evidence: ResearchEvidence
+    let onClose: () -> Void
+
+    private var displayID: String {
+        if let citationID = evidence.citationID, citationID > 0 {
+            return "\(citationID)"
+        }
+        return "?"
+    }
+
+    private var sourceURL: String {
+        (evidence.canonicalURL ?? evidence.url).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var openableURL: URL? {
+        guard let url = URL(string: sourceURL),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme) else {
+            return nil
+        }
+        return url
+    }
+
+    private var detailItems: [String] {
+        var values: [String] = []
+        if !evidence.domain.isEmpty {
+            values.append(evidence.domain)
+        }
+        if !evidence.sourceType.isEmpty {
+            values.append(evidence.sourceType)
+        }
+        if let language = evidence.language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty, language.lowercased() != "unknown" {
+            values.append(language.uppercased())
+        }
+        values.append("相关 \(Int((evidence.score * 100).rounded()))%")
+        if let weight = evidence.sourceWeight {
+            values.append("权重 \(String(format: "%.2f", weight))")
+        }
+        return values
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(displayID)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 20, height: 20)
+                    .background(Theme.primarySoft)
+                    .clipShape(Capsule())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(evidence.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(detailItems.joined(separator: " / "))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                }
+
+                Spacer(minLength: 8)
+                if let url = openableURL {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开来源")
+                }
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("关闭详情")
+            }
+
+            if !sourceURL.isEmpty {
+                Text(sourceURL)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+
+            if let snippet = evidence.snippet?.trimmingCharacters(in: .whitespacesAndNewlines), !snippet.isEmpty {
+                Text(snippet)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            if let reason = evidence.reason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty {
+                Text(reason)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .accessibilityLabel("来源详情")
     }
 }
 

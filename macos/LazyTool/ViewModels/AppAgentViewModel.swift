@@ -226,9 +226,54 @@ public struct AppAgentAutomationState: Codable, Equatable {
 
 public enum AppAgentResearchStatus: String, Codable, Equatable {
     case running
+    case cancelling
     case completed
     case cancelled
     case failed
+}
+
+public struct AppAgentResearchBudget: Equatable {
+    public var queryCount: Int?
+    public var maxQueries: Int?
+    public var maxSearchResults: Int?
+    public var maxFetches: Int?
+    public var maxConcurrency: Int?
+    public var maxRunSeconds: Int?
+    public var maxTokens: Int?
+    public var providerQuota: Int?
+
+    public init(
+        queryCount: Int? = nil,
+        maxQueries: Int? = nil,
+        maxSearchResults: Int? = nil,
+        maxFetches: Int? = nil,
+        maxConcurrency: Int? = nil,
+        maxRunSeconds: Int? = nil,
+        maxTokens: Int? = nil,
+        providerQuota: Int? = nil
+    ) {
+        self.queryCount = queryCount
+        self.maxQueries = maxQueries
+        self.maxSearchResults = maxSearchResults
+        self.maxFetches = maxFetches
+        self.maxConcurrency = maxConcurrency
+        self.maxRunSeconds = maxRunSeconds
+        self.maxTokens = maxTokens
+        self.providerQuota = providerQuota
+    }
+
+    public var hasVisibleValues: Bool {
+        [
+            queryCount,
+            maxQueries,
+            maxSearchResults,
+            maxFetches,
+            maxConcurrency,
+            maxRunSeconds,
+            maxTokens,
+            providerQuota
+        ].contains { $0 != nil }
+    }
 }
 
 public struct AppAgentResearchProcessState: Equatable {
@@ -240,7 +285,10 @@ public struct AppAgentResearchProcessState: Equatable {
     public var summary: String
     public var answer: String?
     public var evidence: [ResearchEvidence]
+    public var selectedEvidenceID: String?
+    public var isDebugPanelVisible: Bool
     public var stats: ResearchRunStats?
+    public var budget: AppAgentResearchBudget?
 
     public init(
         runID: String,
@@ -251,7 +299,10 @@ public struct AppAgentResearchProcessState: Equatable {
         summary: String = "正在进行联网研究",
         answer: String? = nil,
         evidence: [ResearchEvidence] = [],
-        stats: ResearchRunStats? = nil
+        selectedEvidenceID: String? = nil,
+        isDebugPanelVisible: Bool = false,
+        stats: ResearchRunStats? = nil,
+        budget: AppAgentResearchBudget? = nil
     ) {
         self.runID = runID
         self.query = query
@@ -261,7 +312,10 @@ public struct AppAgentResearchProcessState: Equatable {
         self.summary = summary
         self.answer = answer
         self.evidence = evidence
+        self.selectedEvidenceID = selectedEvidenceID
+        self.isDebugPanelVisible = isDebugPanelVisible
         self.stats = stats
+        self.budget = budget
     }
 }
 
@@ -837,8 +891,22 @@ public final class AppAgentViewModel {
         if let stats = event.payload?.stats {
             state.stats = stats
         }
+        if event.type == "research.plan.created",
+           let budget = researchBudget(from: event.payload) {
+            state.budget = budget
+        }
         if let evidence = event.payload?.evidence {
             state.evidence = evidence
+        } else if let evidenceItem = event.payload?.evidenceItem {
+            if let index = state.evidence.firstIndex(where: { $0.id == evidenceItem.id }) {
+                state.evidence[index] = evidenceItem
+            } else {
+                state.evidence.append(evidenceItem)
+            }
+        }
+        if let selectedEvidenceID = state.selectedEvidenceID,
+           !state.evidence.contains(where: { $0.id == selectedEvidenceID }) {
+            state.selectedEvidenceID = nil
         }
         switch event.type {
         case "research.done":
@@ -849,7 +917,11 @@ public final class AppAgentViewModel {
                 state.summary = researchSummary(from: state)
             }
             researchProcesses[event.runID] = state
-            appendResearchAnswerIfNeeded(state: state, sessionID: sessionID)
+            appendOrUpdateResearchAnswer(
+                state: state,
+                sessionID: sessionID,
+                replaceExisting: event.payload?.retry == true
+            )
         case "research.cancelled":
             state.status = .cancelled
             state.isExpanded = false
@@ -860,20 +932,25 @@ public final class AppAgentViewModel {
         case "research.error":
             state.status = .failed
             state.isExpanded = true
-            state.summary = event.payload?.error.map { "联网研究失败：\($0)" } ?? state.summary
+            state.summary = event.payload?.summary ?? event.payload?.error.map { "联网研究失败：\($0)" } ?? state.summary
             researchProcesses[event.runID] = state
         default:
-            state.status = .running
+            if state.status != .cancelling {
+                state.status = .running
+            }
             researchProcesses[event.runID] = state
         }
     }
 
     @MainActor
-    private func appendResearchAnswerIfNeeded(state: AppAgentResearchProcessState, sessionID: String) {
+    private func appendOrUpdateResearchAnswer(
+        state: AppAgentResearchProcessState,
+        sessionID: String,
+        replaceExisting: Bool
+    ) {
         let answer = (state.answer ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !answer.isEmpty,
-              let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }),
-              !sessions[sessionIndex].messages.contains(where: { $0.researchRunID == state.runID && $0.kind == .text && $0.role == .assistant }) else {
+              let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }) else {
             return
         }
         let sources = state.evidence.map {
@@ -884,6 +961,18 @@ public final class AppAgentViewModel {
                 snippet: $0.snippet ?? "",
                 uri: $0.canonicalURL ?? $0.url
             )
+        }
+        if let messageIndex = sessions[sessionIndex].messages.firstIndex(where: {
+            $0.researchRunID == state.runID && $0.kind == .text && $0.role == .assistant
+        }) {
+            guard replaceExisting else { return }
+            sessions[sessionIndex].messages[messageIndex].content = answer
+            sessions[sessionIndex].messages[messageIndex].citationSources = sources
+            sessions[sessionIndex].messages[messageIndex].searchPerformed = true
+            sessions[sessionIndex].messages[messageIndex].searchQuery = state.query
+            sessions[sessionIndex].updatedAt = Date()
+            persistSessions()
+            return
         }
         let assistantMessage = AppAgentMessage(
             role: .assistant,
@@ -908,19 +997,119 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
+    public func toggleResearchDebugPanel(_ runID: String) {
+        guard var state = researchProcesses[runID] else { return }
+        state.isDebugPanelVisible.toggle()
+        state.isExpanded = true
+        researchProcesses[runID] = state
+    }
+
+    @MainActor
+    public func selectResearchEvidence(_ evidenceID: String?, runID: String) {
+        guard var state = researchProcesses[runID] else { return }
+        guard let evidenceID else {
+            state.selectedEvidenceID = nil
+            researchProcesses[runID] = state
+            return
+        }
+        guard state.evidence.contains(where: { $0.id == evidenceID }) else { return }
+        state.selectedEvidenceID = evidenceID
+        state.isExpanded = true
+        researchProcesses[runID] = state
+    }
+
+    @MainActor
     public func cancelResearchProcess(_ runID: String) async {
+        if var state = researchProcesses[runID] {
+            state.status = .cancelling
+            state.summary = researchSummary(from: state, prefix: "正在取消联网研究")
+            researchProcesses[runID] = state
+        }
         do {
             try await apiClient.cancelResearchRun(runID)
         } catch {
+            if var state = researchProcesses[runID] {
+                state.status = .running
+                researchProcesses[runID] = state
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func retryResearchProcess(_ runID: String) async {
+        guard let state = researchProcesses[runID] else { return }
+        let query = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty,
+              let sessionID = sessionID(containingResearchRunID: runID) else { return }
+        let shouldRetrySynthesis = !state.evidence.isEmpty
+        do {
+            errorMessage = nil
+            if shouldRetrySynthesis {
+                var retryState = state
+                retryState.status = .running
+                retryState.isExpanded = true
+                retryState.summary = "正在基于已采纳证据重新综合答案。"
+                researchProcesses[runID] = retryState
+
+                let response = try await apiClient.retryResearchSynthesis(runID)
+                for event in response.events {
+                    applyResearchEvent(event, query: query, sessionID: sessionID)
+                }
+                return
+            }
+            let response = try await apiClient.createResearchRun(query: query, sessionID: sessionID)
+            appendResearchProcess(runID: response.runID, query: query, sessionID: sessionID)
+        } catch {
+            if shouldRetrySynthesis, var failedState = researchProcesses[runID] {
+                failedState.status = .failed
+                failedState.isExpanded = true
+                failedState.summary = "重新综合失败：\(error.localizedDescription)"
+                researchProcesses[runID] = failedState
+            }
             errorMessage = error.localizedDescription
         }
     }
 
     private func researchSummary(from state: AppAgentResearchProcessState) -> String {
-        if let stats = state.stats {
-            return "已完成联网研究：搜索 \(stats.queryCount) 组 query，读取 \(stats.fetchCount) 个网页，采纳 \(stats.acceptedEvidenceCount) 个来源。"
+        researchSummary(from: state, prefix: "已完成联网研究")
+    }
+
+    private func sessionID(containingResearchRunID runID: String) -> String? {
+        if let selectedSessionID,
+           let selected = sessions.first(where: { $0.id == selectedSessionID }),
+           selected.messages.contains(where: { $0.researchRunID == runID }) {
+            return selectedSessionID
         }
-        return state.summary.isEmpty ? "已完成联网研究。" : state.summary
+        return sessions.first { session in
+            session.messages.contains { $0.researchRunID == runID }
+        }?.id
+    }
+
+    private func researchBudget(from payload: ResearchEventPayload?) -> AppAgentResearchBudget? {
+        guard let payload else { return nil }
+        let budget = AppAgentResearchBudget(
+            queryCount: payload.queryCount,
+            maxQueries: payload.maxQueries,
+            maxSearchResults: payload.maxSearchResults,
+            maxFetches: payload.maxFetches,
+            maxConcurrency: payload.maxConcurrency,
+            maxRunSeconds: payload.maxRunSeconds,
+            maxTokens: payload.maxTokens,
+            providerQuota: payload.providerQuota
+        )
+        return budget.hasVisibleValues ? budget : nil
+    }
+
+    private func researchSummary(from state: AppAgentResearchProcessState, prefix: String) -> String {
+        if let stats = state.stats {
+            return "\(prefix)：搜索 \(stats.queryCount) 组 query，发现 \(stats.searchResultCount) 条候选，读取 \(stats.fetchCount) 个网页，采纳 \(stats.acceptedEvidenceCount) 个来源，拒绝 \(stats.rejectedEvidenceCount) 个。"
+        }
+        let fallback = state.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if fallback.isEmpty || fallback == "正在进行联网研究" {
+            return "\(prefix)。"
+        }
+        return fallback
     }
 
     private func clearSearchChoices(inSessionID sessionID: String) {

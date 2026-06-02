@@ -103,6 +103,49 @@ func TestSaveConfigKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	}
 }
 
+func TestLoadConfigNormalizesResearchSourcePolicy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers: {}
+research:
+  source_policy:
+    allow_domains: [" Docs.Example.com ", "docs.example.com", "WWW.GitHub.com"]
+    deny_domains: [" Spam.Example.com ", "www.bad.example.com"]
+    block_ugc: true
+    source_weights:
+      " Docs ": 0.31
+      "": 0.9
+      "Community": -0.25
+discussion:
+  max_rounds: 5
+  max_tokens_per_turn: 500
+  consensus_threshold: 0.8
+  judge_model: "claude-haiku-4-5-20251001"
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := cfg.Research.SourcePolicy
+	if got, want := policy.AllowDomains, []string{"docs.example.com", "github.com"}; !equalStringSlices(got, want) {
+		t.Fatalf("allow domains=%#v want %#v", got, want)
+	}
+	if got, want := policy.DenyDomains, []string{"spam.example.com", "bad.example.com"}; !equalStringSlices(got, want) {
+		t.Fatalf("deny domains=%#v want %#v", got, want)
+	}
+	if !policy.BlockUGC {
+		t.Fatalf("block_ugc should load true: %#v", policy)
+	}
+	if len(policy.SourceWeights) != 2 || policy.SourceWeights["docs"] != 0.31 || policy.SourceWeights["community"] != -0.25 {
+		t.Fatalf("source weights not normalized: %#v", policy.SourceWeights)
+	}
+}
+
 func TestLoadConfig_EnvExpansion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
@@ -156,4 +199,16 @@ discussion:
 	if cfg.Server.DataDir != dataDir {
 		t.Fatalf("expected absolute data dir unchanged, got %q", cfg.Server.DataDir)
 	}
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

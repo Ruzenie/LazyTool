@@ -341,6 +341,148 @@ struct AppAgentSearchUITests {
         #expect(event.payload?.evidence?.first?.citationID == 1)
     }
 
+    @Test("research accepted evidence event decodes single evidence item")
+    func researchAcceptedEvidenceEventDecodesSingleEvidenceItem() throws {
+        let data = """
+        {
+          "id":"evt-accepted-1",
+          "run_id":"research-run-1",
+          "type":"research.evidence.accepted",
+          "created_at":"2026-06-01T06:00:00Z",
+          "sequence":6,
+          "payload":{
+            "url":"https://docs.example.com/research",
+            "title":"Research Docs",
+            "domain":"docs.example.com",
+            "source_type":"docs",
+            "source_weight":0.2,
+            "score":0.82,
+            "content_length":1860,
+            "matched_query_terms":3,
+            "accepted_domain_count":1,
+            "language":"zh",
+            "evidence_item":{
+              "id":"ev-1",
+              "url":"https://docs.example.com/research",
+              "canonical_url":"https://docs.example.com/research",
+              "title":"Research Docs",
+              "domain":"docs.example.com",
+              "source_type":"docs",
+              "source_weight":0.2,
+              "language":"zh",
+              "status":"accepted",
+              "reason":"ok",
+              "snippet":"snippet",
+              "score":0.82
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(ResearchRunEvent.self, from: data)
+
+        #expect(event.payload?.title == "Research Docs")
+        #expect(event.payload?.sourceType == "docs")
+        #expect(event.payload?.sourceWeight == 0.2)
+        #expect(event.payload?.language == "zh")
+        #expect(event.payload?.contentLength == 1860)
+        #expect(event.payload?.matchedQueryTerms == 3)
+        #expect(event.payload?.acceptedDomainCount == 1)
+        #expect(event.payload?.evidenceItem?.title == "Research Docs")
+        #expect(event.payload?.evidenceItem?.sourceWeight == 0.2)
+        #expect(event.payload?.evidenceItem?.language == "zh")
+    }
+
+    @Test("research process event decodes visible progress fields")
+    func researchProcessEventDecodesVisibleProgressFields() throws {
+        let data = """
+        {
+          "id":"evt-plan-1",
+          "run_id":"research-run-1",
+          "type":"research.plan.created",
+          "created_at":"2026-06-01T06:00:00Z",
+          "sequence":2,
+          "payload":{
+            "query_count":3,
+            "max_queries":6,
+            "max_search_results":8,
+            "max_fetches":5,
+            "max_concurrency":2,
+            "max_run_seconds":90,
+            "max_tokens":1200,
+            "provider_quota":1,
+            "evidence_count":2,
+            "supported_claims":2,
+            "weakly_supported_claims":1,
+            "unsupported":0,
+            "agreement_count":2,
+            "conflict_count":0,
+            "weak_count":1,
+            "source_count":3,
+            "domain_count":2,
+            "source_types":["community","docs"],
+            "conflicting_claims":["Docs 支持；Issue 不支持"],
+            "citation_count":2,
+            "coverage_ratio":0.75,
+            "citation_coverage_ratio":0.5,
+            "invalid_citations":[9],
+            "unused_citations":[2],
+            "status_code":200,
+            "content_type":"application/pdf",
+            "language":"en",
+            "rendered":true,
+            "content_length":720,
+            "matched_query_terms":2,
+            "accepted_domain_count":2,
+            "status":"not_enough_for_conflict_matrix",
+            "note":"ok",
+            "notes":["visible"],
+            "unsupported_claim_texts":["缺少引用的结论"],
+            "weak_claim_texts":["证据主题匹配较弱的结论"]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(ResearchRunEvent.self, from: data)
+
+        #expect(event.payload?.queryCount == 3)
+        #expect(event.payload?.maxQueries == 6)
+        #expect(event.payload?.maxSearchResults == 8)
+        #expect(event.payload?.maxFetches == 5)
+        #expect(event.payload?.maxConcurrency == 2)
+        #expect(event.payload?.maxRunSeconds == 90)
+        #expect(event.payload?.maxTokens == 1200)
+        #expect(event.payload?.providerQuota == 1)
+        #expect(event.payload?.evidenceCount == 2)
+        #expect(event.payload?.supportedClaims == 2)
+        #expect(event.payload?.weaklySupportedClaims == 1)
+        #expect(event.payload?.unsupported == 0)
+        #expect(event.payload?.agreementCount == 2)
+        #expect(event.payload?.conflictCount == 0)
+        #expect(event.payload?.weakCount == 1)
+        #expect(event.payload?.sourceCount == 3)
+        #expect(event.payload?.domainCount == 2)
+        #expect(event.payload?.sourceTypes == ["community", "docs"])
+        #expect(event.payload?.conflictingClaims == ["Docs 支持；Issue 不支持"])
+        #expect(event.payload?.citationCount == 2)
+        #expect(event.payload?.coverageRatio == 0.75)
+        #expect(event.payload?.citationCoverageRatio == 0.5)
+        #expect(event.payload?.invalidCitations == [9])
+        #expect(event.payload?.unusedCitations == [2])
+        #expect(event.payload?.statusCode == 200)
+        #expect(event.payload?.contentType == "application/pdf")
+        #expect(event.payload?.language == "en")
+        #expect(event.payload?.rendered == true)
+        #expect(event.payload?.contentLength == 720)
+        #expect(event.payload?.matchedQueryTerms == 2)
+        #expect(event.payload?.acceptedDomainCount == 2)
+        #expect(event.payload?.status == "not_enough_for_conflict_matrix")
+        #expect(event.payload?.note == "ok")
+        #expect(event.payload?.notes == ["visible"])
+        #expect(event.payload?.unsupportedClaimTexts == ["缺少引用的结论"])
+        #expect(event.payload?.weakClaimTexts == ["证据主题匹配较弱的结论"])
+    }
+
     @Test("agent response decodes mixed pipeline plan")
     func agentResponseDecodesMixedPipelinePlan() throws {
         let data = """
@@ -983,6 +1125,312 @@ struct AppAgentViewModelTests {
         let choices = try #require(memory["last_search_choices"] as? [[String: Any]])
         let updatedAt = try #require(choices.first?["updated_at"])
         #expect(updatedAt is String)
+    }
+
+    @MainActor
+    @Test("cancel research process shows cancelling state immediately")
+    func cancelResearchProcessShowsCancellingStateImmediately() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/research/runs/research-run-1/cancel"] = "{}".data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.researchProcesses["research-run-1"] = AppAgentResearchProcessState(
+            runID: "research-run-1",
+            query: "联网调研",
+            stats: ResearchRunStats(
+                queryCount: 2,
+                searchResultCount: 5,
+                fetchCount: 3,
+                acceptedEvidenceCount: 1,
+                rejectedEvidenceCount: 2
+            )
+        )
+
+        await vm.cancelResearchProcess("research-run-1")
+
+        let state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.status == .cancelling)
+        #expect(state.summary == "正在取消联网研究：搜索 2 组 query，发现 5 条候选，读取 3 个网页，采纳 1 个来源，拒绝 2 个。")
+        #expect(recorder.requests["/api/research/runs/research-run-1/cancel"] != nil)
+    }
+
+    @MainActor
+    @Test("research accepted evidence event updates visible process evidence")
+    func researchAcceptedEvidenceEventUpdatesVisibleProcessEvidence() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"正在进行联网研究。",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "pipeline":"research",
+          "research_run_id":"research-run-1"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-1/events"] = """
+        {"id":"evt-1","run_id":"research-run-1","type":"research.started","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query":"联网调研"}}
+        {"id":"evt-2","run_id":"research-run-1","type":"research.evidence.accepted","created_at":"2026-06-01T06:00:01Z","sequence":2,"payload":{"evidence_item":{"id":"ev-1","url":"https://docs.example.com/research","canonical_url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","status":"accepted","reason":"ok","snippet":"snippet","score":0.82},"url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","score":0.82}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("联网调研")
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        let state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.status == .running)
+        #expect(state.evidence.count == 1)
+        #expect(state.evidence.first?.title == "Research Docs")
+        #expect(state.evidence.first?.sourceType == "docs")
+        #expect(state.evidence.first?.language == "zh")
+        #expect(state.events.map(\.type) == ["research.started", "research.evidence.accepted"])
+    }
+
+    @MainActor
+    @Test("select research evidence keeps stable detail selection")
+    func selectResearchEvidenceKeepsStableDetailSelection() throws {
+        let vm = makeIsolatedAppAgentViewModel()
+        vm.researchProcesses["research-run-1"] = AppAgentResearchProcessState(
+            runID: "research-run-1",
+            query: "联网调研",
+            isExpanded: false,
+            evidence: [
+                ResearchEvidence(
+                    id: "ev-1",
+                    url: "https://docs.example.com/research",
+                    canonicalURL: "https://docs.example.com/research",
+                    title: "Research Docs",
+                    domain: "docs.example.com",
+                    sourceType: "docs",
+                    sourceWeight: 0.2,
+                    language: "zh",
+                    status: "accepted",
+                    reason: "ok",
+                    snippet: "snippet",
+                    score: 0.82,
+                    citationID: 1
+                )
+            ]
+        )
+
+        vm.selectResearchEvidence("ev-1", runID: "research-run-1")
+        var state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.selectedEvidenceID == "ev-1")
+        #expect(state.isExpanded)
+
+        vm.selectResearchEvidence("missing", runID: "research-run-1")
+        state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.selectedEvidenceID == "ev-1")
+
+        vm.selectResearchEvidence(nil, runID: "research-run-1")
+        state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.selectedEvidenceID == nil)
+    }
+
+    @MainActor
+    @Test("toggle research debug panel keeps process expanded")
+    func toggleResearchDebugPanelKeepsProcessExpanded() throws {
+        let vm = makeIsolatedAppAgentViewModel()
+        vm.researchProcesses["research-run-1"] = AppAgentResearchProcessState(
+            runID: "research-run-1",
+            query: "联网调研",
+            isExpanded: false
+        )
+
+        vm.toggleResearchDebugPanel("research-run-1")
+        var state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.isDebugPanelVisible)
+        #expect(state.isExpanded)
+
+        vm.toggleResearchDebugPanel("research-run-1")
+        state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(!state.isDebugPanelVisible)
+        #expect(state.isExpanded)
+    }
+
+    @MainActor
+    @Test("research plan event updates visible budget state")
+    func researchPlanEventUpdatesVisibleBudgetState() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"正在进行联网研究。",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "pipeline":"research",
+          "research_run_id":"research-run-1"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-1/events"] = """
+        {"id":"evt-1","run_id":"research-run-1","type":"research.plan.created","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query_count":3,"max_queries":6,"max_search_results":8,"max_fetches":5,"max_concurrency":2,"max_run_seconds":90,"max_tokens":1200,"provider_quota":1}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("联网调研")
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        let budget = try #require(vm.researchProcesses["research-run-1"]?.budget)
+        #expect(budget.queryCount == 3)
+        #expect(budget.maxQueries == 6)
+        #expect(budget.maxSearchResults == 8)
+        #expect(budget.maxFetches == 5)
+        #expect(budget.maxConcurrency == 2)
+        #expect(budget.maxRunSeconds == 90)
+        #expect(budget.maxTokens == 1200)
+        #expect(budget.providerQuota == 1)
+        #expect(budget.hasVisibleValues)
+    }
+
+    @MainActor
+    @Test("retry research process appends new running process")
+    func retryResearchProcessAppendsNewRunningProcess() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/research/runs"] = """
+        {
+          "run_id":"research-run-2",
+          "status":"queued"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-2/events"] = Data()
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "",
+                        kind: .researchProcess,
+                        researchRunID: "research-run-1"
+                    )
+                ]
+            )
+        ]
+        vm.selectedSessionID = "s1"
+        vm.researchProcesses["research-run-1"] = AppAgentResearchProcessState(
+            runID: "research-run-1",
+            query: "联网调研 deep research",
+            status: .failed,
+            isExpanded: true,
+            summary: "联网研究失败：provider timeout"
+        )
+
+        await vm.retryResearchProcess("research-run-1")
+        try await Task.sleep(nanoseconds: 40_000_000)
+
+        let body = try #require(recorder.requests["/api/research/runs"])
+        #expect(body["query"] as? String == "联网调研 deep research")
+        #expect(body["session_id"] as? String == "s1")
+
+        let retryState = try #require(vm.researchProcesses["research-run-2"])
+        #expect(retryState.status == .running)
+        #expect(retryState.query == "联网调研 deep research")
+
+        let messages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        #expect(messages.count == 2)
+        #expect(messages.last?.role == .assistant)
+        #expect(messages.last?.kind == .researchProcess)
+        #expect(messages.last?.researchRunID == "research-run-2")
+    }
+
+    @MainActor
+    @Test("retry research process with evidence retries synthesis in same run")
+    func retryResearchProcessWithEvidenceRetriesSynthesisInSameRun() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/research/runs/research-run-1/retry-synthesis"] = """
+        {
+          "run_id":"research-run-1",
+          "status":"completed",
+          "events":[
+            {"id":"evt-r1","run_id":"research-run-1","type":"research.synthesis.started","created_at":"2026-06-01T06:00:02Z","sequence":3,"payload":{"evidence_count":1,"retry":true}},
+            {"id":"evt-r2","run_id":"research-run-1","type":"research.answer.delta","created_at":"2026-06-01T06:00:03Z","sequence":4,"payload":{"text":"新综合答案 [1]","retry":true}},
+            {"id":"evt-r3","run_id":"research-run-1","type":"research.verification.done","created_at":"2026-06-01T06:00:04Z","sequence":5,"payload":{"status":"supported","citation_count":1,"evidence_count":1,"retry":true}},
+            {"id":"evt-r4","run_id":"research-run-1","type":"research.done","created_at":"2026-06-01T06:00:05Z","sequence":6,"payload":{"answer":"新综合答案 [1]","summary":"已完成联网研究：搜索 1 组 query，发现 1 条候选，读取 1 个网页，采纳 1 个来源，拒绝 0 个。","evidence":[{"id":"ev-1","url":"https://docs.example.com/research","canonical_url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","status":"accepted","reason":"ok","snippet":"snippet","score":0.82,"citation_id":1}],"stats":{"query_count":1,"search_result_count":1,"fetch_count":1,"accepted_evidence_count":1,"rejected_evidence_count":0},"retry":true}}
+          ]
+        }
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        let evidence = ResearchEvidence(
+            id: "ev-1",
+            url: "https://docs.example.com/research",
+            canonicalURL: "https://docs.example.com/research",
+            title: "Research Docs",
+            domain: "docs.example.com",
+            sourceType: "docs",
+            sourceWeight: 0.2,
+            language: "zh",
+            status: "accepted",
+            reason: "ok",
+            snippet: "snippet",
+            score: 0.82,
+            citationID: 1
+        )
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "",
+                        kind: .researchProcess,
+                        researchRunID: "research-run-1"
+                    ),
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "旧答案",
+                        citationSources: [],
+                        searchPerformed: true,
+                        searchQuery: "联网调研 deep research",
+                        researchRunID: "research-run-1"
+                    )
+                ]
+            )
+        ]
+        vm.selectedSessionID = "s1"
+        vm.researchProcesses["research-run-1"] = AppAgentResearchProcessState(
+            runID: "research-run-1",
+            query: "联网调研 deep research",
+            status: .completed,
+            isExpanded: false,
+            summary: "已完成联网研究。",
+            answer: "旧答案",
+            evidence: [evidence]
+        )
+
+        await vm.retryResearchProcess("research-run-1")
+
+        #expect(recorder.requests["/api/research/runs/research-run-1/retry-synthesis"] != nil)
+        #expect(recorder.requests["/api/research/runs"] == nil)
+
+        let state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.status == .completed)
+        #expect(state.answer == "新综合答案 [1]")
+        #expect(state.events.map(\.type) == [
+            "research.synthesis.started",
+            "research.answer.delta",
+            "research.verification.done",
+            "research.done"
+        ])
+
+        let messages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        #expect(messages.count == 2)
+        #expect(messages.last?.content == "新综合答案 [1]")
+        #expect(messages.last?.citationSources.first?.title == "Research Docs")
+        #expect(messages.last?.researchRunID == "research-run-1")
     }
 
     @MainActor
