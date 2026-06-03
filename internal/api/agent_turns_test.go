@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -52,6 +53,16 @@ func TestAgentTurnStreamRejectsInvalidJSON(t *testing.T) {
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{`)))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAgentTurnStreamRejectsOversizedBody(t *testing.T) {
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	rec := httptest.NewRecorder()
+	body := `{"message":"` + strings.Repeat("x", 1<<20) + `"}`
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body_len=%d", rec.Code, rec.Body.Len())
 	}
 }
 

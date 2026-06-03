@@ -16,7 +16,7 @@ import (
 
 func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	var req contract.AgentTurnRequest
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err := decoder.Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
