@@ -70,6 +70,73 @@ discussion:
 	}
 }
 
+func TestLoadConfigAgentRuntimeDefaults(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: ./data
+providers: {}
+agent:
+  provider: ""
+  model: ""
+notify: {}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agent.RuntimeVersion != "v1" {
+		t.Fatalf("runtime version = %q, want v1", cfg.Agent.RuntimeVersion)
+	}
+	if cfg.Agent.TurnTimeoutSeconds <= 0 {
+		t.Fatalf("turn timeout should default positive, got %d", cfg.Agent.TurnTimeoutSeconds)
+	}
+	if cfg.Agent.SearchTimeoutSeconds <= 0 || cfg.Agent.ResearchTimeoutSeconds <= 0 {
+		t.Fatalf("pipeline timeouts should default positive: %#v", cfg.Agent)
+	}
+}
+
+func TestLoadConfigNormalizesAgentRuntime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: ./data
+providers: {}
+agent:
+  provider: ""
+  model: ""
+  runtime_version: " v2 "
+  runtime_v2_enabled: true
+  turn_timeout_seconds: -1
+  search_timeout_seconds: 0
+  research_timeout_seconds: 0
+notify: {}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agent.RuntimeVersion != "v2" {
+		t.Fatalf("runtime version = %q, want v2", cfg.Agent.RuntimeVersion)
+	}
+	if !cfg.Agent.RuntimeV2Enabled {
+		t.Fatal("runtime_v2_enabled should remain true")
+	}
+	if cfg.Agent.TurnTimeoutSeconds <= 0 || cfg.Agent.SearchTimeoutSeconds <= 0 || cfg.Agent.ResearchTimeoutSeconds <= 0 {
+		t.Fatalf("timeouts should be normalized to defaults: %#v", cfg.Agent)
+	}
+}
+
 func TestSaveConfigKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")

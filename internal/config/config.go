@@ -34,8 +34,17 @@ type Provider struct {
 }
 
 type AgentConfig struct {
-	Provider string `yaml:"provider"`
-	Model    string `yaml:"model"`
+	Provider                 string `yaml:"provider"`
+	Model                    string `yaml:"model"`
+	RuntimeVersion           string `yaml:"runtime_version" json:"runtime_version"`
+	RuntimeV2Enabled         bool   `yaml:"runtime_v2_enabled" json:"runtime_v2_enabled"`
+	SmartResearchEscalation  bool   `yaml:"smart_research_escalation" json:"smart_research_escalation"`
+	TurnTimeoutSeconds       int    `yaml:"turn_timeout_seconds" json:"turn_timeout_seconds"`
+	QATimeoutSeconds         int    `yaml:"qa_timeout_seconds" json:"qa_timeout_seconds"`
+	SearchTimeoutSeconds     int    `yaml:"search_timeout_seconds" json:"search_timeout_seconds"`
+	ResearchTimeoutSeconds   int    `yaml:"research_timeout_seconds" json:"research_timeout_seconds"`
+	ActionTimeoutSeconds     int    `yaml:"action_timeout_seconds" json:"action_timeout_seconds"`
+	DiscussionTimeoutSeconds int    `yaml:"discussion_timeout_seconds" json:"discussion_timeout_seconds"`
 }
 
 type DiscussionConfig struct {
@@ -103,6 +112,7 @@ func Save(path string, cfg *Config) error {
 	if cfg.Notify == nil {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
+	normalizeAgentConfig(&cfg.Agent)
 	normalizeSearchConfig(&cfg.Search)
 	normalizeResearchConfig(&cfg.Research)
 	data, err := yaml.Marshal(cfg)
@@ -207,8 +217,39 @@ func applyDefaults(cfg *Config) {
 		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
 	}
+	normalizeAgentConfig(&cfg.Agent)
 	normalizeSearchConfig(&cfg.Search)
 	normalizeResearchConfig(&cfg.Research)
+}
+
+func normalizeAgentConfig(agent *AgentConfig) {
+	if agent == nil {
+		return
+	}
+	agent.Provider = strings.TrimSpace(agent.Provider)
+	agent.Model = strings.TrimSpace(agent.Model)
+	agent.RuntimeVersion = strings.TrimSpace(agent.RuntimeVersion)
+	if agent.RuntimeVersion == "" {
+		agent.RuntimeVersion = "v1"
+	}
+	if agent.TurnTimeoutSeconds <= 0 {
+		agent.TurnTimeoutSeconds = 60
+	}
+	if agent.QATimeoutSeconds <= 0 {
+		agent.QATimeoutSeconds = 20
+	}
+	if agent.SearchTimeoutSeconds <= 0 {
+		agent.SearchTimeoutSeconds = 15
+	}
+	if agent.ResearchTimeoutSeconds <= 0 {
+		agent.ResearchTimeoutSeconds = 30
+	}
+	if agent.ActionTimeoutSeconds <= 0 {
+		agent.ActionTimeoutSeconds = 10
+	}
+	if agent.DiscussionTimeoutSeconds <= 0 {
+		agent.DiscussionTimeoutSeconds = 10
+	}
 }
 
 func normalizeSearchConfig(search *SearchConfig) {

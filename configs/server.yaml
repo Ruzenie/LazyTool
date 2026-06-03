@@ -35,6 +35,15 @@ providers:
 agent:
   provider: ""
   model: ""
+  runtime_version: "v1"
+  runtime_v2_enabled: false
+  smart_research_escalation: true
+  turn_timeout_seconds: 60
+  qa_timeout_seconds: 20
+  search_timeout_seconds: 15
+  research_timeout_seconds: 30
+  action_timeout_seconds: 10
+  discussion_timeout_seconds: 10
 
 discussion:
   max_rounds: 5
