@@ -46,7 +46,7 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史") {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameDiscussionHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagDiscussion, contract.TagHistory, contract.TagLocal}, Reason: "discussion history search"}
 	}
-	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "之前", "上次") {
+	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && hasLocalMachineSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
 	}
 	return HeuristicHint{}
@@ -101,6 +101,13 @@ func looksLikeQuestion(lower string) bool {
 		"?", "？", "什么", "怎么", "如何", "为何", "为什么", "怎么办", "是否", "能不能", "可以吗", "啥意思", "什么意思",
 		"how to ", "what is ", "what does ", "why ", "when ", "where ", "which ",
 	)
+}
+
+func hasLocalMachineSignal(lower string) bool {
+	if containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "电脑", "lazytool") {
+		return true
+	}
+	return containsAny(lower, "之前", "上次") && containsAny(lower, "我", "我的", "电脑", "本机", "本地", "文件", "任务", "讨论", "lazytool")
 }
 
 func extractPID(value string) int {

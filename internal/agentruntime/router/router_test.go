@@ -129,12 +129,45 @@ func TestGenericSearchQuestionFallsBackToQA(t *testing.T) {
 	messages := []string{
 		"查一下 RAG 是什么",
 		"搜索算法是什么",
+		"查一下上次世界杯冠军是谁",
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {
 		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
 		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
 			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
+		}
+	}
+}
+
+func TestClassifierNameIsCompatibleWithFallbackKind(t *testing.T) {
+	cases := []struct {
+		name  string
+		route contract.AgentRoute
+	}{
+		{
+			name: "empty kind with research name",
+			route: contract.AgentRoute{
+				Name:       contract.IntentNameWebResearch,
+				Query:      "agent 如何落地",
+				Confidence: 0.9,
+			},
+		},
+		{
+			name: "qa kind with research name",
+			route: contract.AgentRoute{
+				Kind:       contract.IntentKindQA,
+				Name:       contract.IntentNameWebResearch,
+				Query:      "agent 如何落地",
+				Confidence: 0.9,
+			},
+		},
+	}
+	for _, tc := range cases {
+		r := New(fakeClassifier{ok: true, decision: tc.route})
+		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
+		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+			t.Fatalf("%s route = %#v, want qa/general_qa", tc.name, route)
 		}
 	}
 }

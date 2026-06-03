@@ -80,6 +80,9 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	if route.Name == "" || !contract.KnownIntentName(route.Name) {
 		route.Name = defaultName(route.Kind)
 	}
+	if !nameCompatibleWithKind(route.Kind, route.Name) {
+		route.Name = defaultName(route.Kind)
+	}
 	if route.Kind != contract.IntentKindQA && route.Confidence < lowConfidenceThreshold {
 		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: route.Query, Reason: "low confidence non-qa route", Confidence: route.Confidence}
 	}
@@ -104,5 +107,22 @@ func defaultName(kind contract.IntentKind) string {
 		return contract.IntentNameStartDiscussionProposal
 	default:
 		return contract.IntentNameGeneralQA
+	}
+}
+
+func nameCompatibleWithKind(kind contract.IntentKind, name string) bool {
+	switch name {
+	case contract.IntentNameGeneralQA:
+		return kind == contract.IntentKindQA
+	case contract.IntentNameLocalMachineSearch, contract.IntentNameTaskHistorySearch, contract.IntentNameDiscussionHistorySearch:
+		return kind == contract.IntentKindSearch
+	case contract.IntentNameWebResearch:
+		return kind == contract.IntentKindResearch
+	case contract.IntentNameOpenApp, contract.IntentNameOpenURL, contract.IntentNameKillProcess, contract.IntentNameRunWorkflow:
+		return kind == contract.IntentKindAction
+	case contract.IntentNameStartDiscussionProposal:
+		return kind == contract.IntentKindDiscussion
+	default:
+		return false
 	}
 }
