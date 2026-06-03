@@ -59,9 +59,12 @@ func TestDecodeActionParamsRejectsNonStringKnownValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
+	if err.Error() != "param target must be string" {
+		t.Fatalf("error = %q", err.Error())
+	}
 }
 
-func TestAgentTurnRequestJSONOmitsEmptyContext(t *testing.T) {
+func TestAgentTurnRequestJSONOmitsNilContext(t *testing.T) {
 	data, err := json.Marshal(AgentTurnRequest{Message: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +75,24 @@ func TestAgentTurnRequestJSONOmitsEmptyContext(t *testing.T) {
 	}
 	if _, ok := raw["context"]; ok {
 		t.Fatalf("context should be omitted: %s", data)
+	}
+}
+
+func TestAgentTurnRequestJSONIncludesExplicitEmptyContext(t *testing.T) {
+	data, err := json.Marshal(AgentTurnRequest{Message: "hello", Context: &AgentTurnContext{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	context, ok := raw["context"]
+	if !ok {
+		t.Fatalf("context should be present: %s", data)
+	}
+	if string(context) != "{}" {
+		t.Fatalf("context = %s", context)
 	}
 }
 
