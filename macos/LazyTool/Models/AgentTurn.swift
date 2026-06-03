@@ -84,9 +84,9 @@ public struct AgentTurnTraceItem: Decodable, Equatable {
     }
 }
 
-public struct AgentTurnArtifact: Decodable, Equatable, Identifiable {
+public struct AgentTurnArtifact: Decodable, Equatable {
     public let type: String
-    public let id: String
+    public let id: String?
     public let title: String
     public let payload: [String: JSONValue]
 
@@ -100,15 +100,15 @@ public struct AgentTurnArtifact: Decodable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        id = try container.decodeIfPresent(String.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         payload = try container.decodeIfPresent([String: JSONValue].self, forKey: .payload) ?? [:]
     }
 }
 
-public struct AgentTurnProposal: Decodable, Equatable, Identifiable {
+public struct AgentTurnProposal: Decodable, Equatable {
     public let type: String
-    public let id: String
+    public let id: String?
     public let title: String
     public let payload: [String: JSONValue]
 
@@ -122,14 +122,14 @@ public struct AgentTurnProposal: Decodable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        id = try container.decodeIfPresent(String.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         payload = try container.decodeIfPresent([String: JSONValue].self, forKey: .payload) ?? [:]
     }
 }
 
-public struct AgentTurnEvidence: Decodable, Equatable, Identifiable {
-    public let id: String
+public struct AgentTurnEvidence: Decodable, Equatable {
+    public let id: String?
     public let title: String
     public let uri: String?
     public let snippet: String
@@ -145,7 +145,7 @@ public struct AgentTurnEvidence: Decodable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
+        id = try container.decodeIfPresent(String.self, forKey: .id)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         uri = try container.decodeIfPresent(String.self, forKey: .uri)
         snippet = try container.decodeIfPresent(String.self, forKey: .snippet) ?? ""
@@ -166,6 +166,45 @@ public struct AgentTurnError: Decodable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         code = try container.decodeIfPresent(String.self, forKey: .code) ?? ""
         message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
+public enum AgentTurnPayloadError: Decodable, Equatable {
+    case message(String)
+    case detail(AgentTurnError)
+
+    public var message: String {
+        switch self {
+        case let .message(message):
+            return message
+        case let .detail(detail):
+            return detail.message
+        }
+    }
+
+    public var code: String? {
+        switch self {
+        case .message:
+            return nil
+        case let .detail(detail):
+            return detail.code
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let message = try? container.decode(String.self) {
+            self = .message(message)
+            return
+        }
+        if let detail = try? container.decode(AgentTurnError.self) {
+            self = .detail(detail)
+            return
+        }
+        throw DecodingError.dataCorruptedError(
+            in: container,
+            debugDescription: "Unsupported agent turn payload error"
+        )
     }
 }
 
@@ -211,7 +250,7 @@ public struct AgentTurnEventPayload: Decodable, Equatable {
     public let result: AgentTurnResult?
     public let proposal: AgentTurnProposal?
     public let artifact: AgentTurnArtifact?
-    public let error: AgentTurnError?
+    public let error: AgentTurnPayloadError?
     public let kind: String?
     public let handlerKind: String?
     public let fallback: Bool
@@ -237,7 +276,7 @@ public struct AgentTurnEventPayload: Decodable, Equatable {
         result = try container.decodeIfPresent(AgentTurnResult.self, forKey: .result)
         proposal = try container.decodeIfPresent(AgentTurnProposal.self, forKey: .proposal)
         artifact = try container.decodeIfPresent(AgentTurnArtifact.self, forKey: .artifact)
-        error = try container.decodeIfPresent(AgentTurnError.self, forKey: .error)
+        error = try container.decodeIfPresent(AgentTurnPayloadError.self, forKey: .error)
         kind = try container.decodeIfPresent(String.self, forKey: .kind)
         handlerKind = try container.decodeIfPresent(String.self, forKey: .handlerKind)
         fallback = try container.decodeIfPresent(Bool.self, forKey: .fallback) ?? false

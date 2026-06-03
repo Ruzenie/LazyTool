@@ -315,6 +315,35 @@ struct AppAgentSearchUITests {
         #expect(event.payload?.result?.trace.first?.component == "router")
     }
 
+    @Test("agent turn event decodes string payload error")
+    func agentTurnEventDecodesStringPayloadError() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-1-000005",
+          "turn_id":"turn-1",
+          "sequence":5,
+          "created_at":"2026-06-04T12:00:01Z",
+          "type":"turn.error",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-1",
+              "message":"失败",
+              "route":{"kind":"qa","name":"general_qa","query":"agent 如何落地"},
+              "error":{"code":"turn_cancelled","message":"被取消"}
+            },
+            "error":"被取消"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+
+        #expect(event.payload?.error?.message == "被取消")
+        #expect(event.payload?.result?.error?.code == "turn_cancelled")
+    }
+
     @Test("research run event decodes flexible payload")
     func researchRunEventDecodesFlexiblePayload() throws {
         let data = """

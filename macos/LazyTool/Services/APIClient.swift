@@ -1944,11 +1944,21 @@ public final class APIClient {
                 message.trimmingCharacters(in: .whitespacesAndNewlines)
             )
         }
+        var lineNumber = 0
         for try await line in bytes.lines {
+            lineNumber += 1
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            let event = try decoder.decode(AgentTurnEvent.self, from: Data(trimmed.utf8))
-            await onEvent(event)
+            do {
+                let event = try decoder.decode(AgentTurnEvent.self, from: Data(trimmed.utf8))
+                await onEvent(event)
+            } catch let error as DecodingError {
+                throw APIClientError.decoding(
+                    "Decode failed for /api/agent/turns/stream line \(lineNumber): \(Self.describeDecodingError(error))"
+                )
+            } catch {
+                throw error
+            }
         }
     }
 
