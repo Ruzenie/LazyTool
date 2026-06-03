@@ -39,7 +39,7 @@ func TestActionParamsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Target != "飞书" || decoded.Capability != "macos.open_app" {
+	if decoded.Target != "飞书" || decoded.Capability != "macos.open_app" || decoded.DeviceID != "local-mac" {
 		t.Fatalf("decoded params = %#v", decoded)
 	}
 }
