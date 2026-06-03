@@ -61,7 +61,7 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 	if response.ResearchRunID == "" {
 		t.Fatalf("expected research_run_id in response: %#v", response)
 	}
-	if run, ok := server.researchRuns.Get(response.ResearchRunID); !ok || run.Query == "" {
+	if run, ok := server.researchRuns.Get(response.ResearchRunID); !ok || run.Query != "deep research agent 架构资料" {
 		t.Fatalf("research run not created: ok=%v run=%#v", ok, run)
 	}
 }
@@ -98,12 +98,46 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 	if response.Pipeline != string(AgentIntentResearch) || response.ResearchRunID == "" {
 		t.Fatalf("expected LLM-assisted research route, got %#v", response)
 	}
-	if run, ok := server.researchRuns.Get(response.ResearchRunID); !ok || run.Query != "帮我对比主流 AI 搜索产品的过程可见交互方案" {
-		t.Fatalf("research run not created from original query: ok=%v run=%#v", ok, run)
+	if run, ok := server.researchRuns.Get(response.ResearchRunID); !ok || run.Query != "对比主流 AI 搜索产品的过程可见交互方案" {
+		t.Fatalf("research run not created from routed query: ok=%v run=%#v", ok, run)
 	}
 	calls := server.llmClient.(*discussionMockLLM).lastCalls()
 	if len(calls) != 1 || !strings.Contains(calls[0].system, "意图路由") {
 		t.Fatalf("expected one intent router LLM call, got %#v", calls)
+	}
+}
+
+func TestAgentChatNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
+	server := &Server{researchRuns: NewResearchRunStore()}
+	server.researchRunner = func(ctx context.Context, runID string, req ResearchRunCreateRequest) {}
+
+	body, _ := json.Marshal(AgentChatRequest{
+		SessionID: "session-1",
+		Message:   "我是让你去联网搜索",
+		History: []AgentChatMessage{
+			{Role: "user", Content: "agent 如何落地"},
+			{Role: "assistant", Content: "Agent 落地可以从工具调用、记忆和任务编排几个方面看。"},
+		},
+	})
+	rec := httptest.NewRecorder()
+	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentResearch) || response.ResearchRunID == "" {
+		t.Fatalf("expected network research correction route, got %#v", response)
+	}
+	run, ok := server.researchRuns.Get(response.ResearchRunID)
+	if !ok {
+		t.Fatal("research run not created")
+	}
+	if run.Query != "agent 如何落地" {
+		t.Fatalf("research correction should reuse previous topic, got %q", run.Query)
 	}
 }
 

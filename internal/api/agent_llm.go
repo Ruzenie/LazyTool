@@ -133,6 +133,45 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	return response, true
 }
 
+func (s *Server) llmAgentQAResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	var providerName, model string
+	if s.cfg != nil {
+		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	}
+	s.cfgMu.RUnlock()
+	if llmClient == nil || providerName == "" || model == "" {
+		return AgentChatResponse{}, false
+	}
+
+	system := `你是 LazyTool 的普通问答助手。直接回答用户当前问题。
+
+约束：
+- 只输出自然语言答案，不要返回 JSON、Markdown 代码块或结构化动作。
+- 不要创建、打开、发起或建议 LazyTool 页面和工作流。
+- 不要提议进入 LazyTool 页面、创建协作会话、创建规则或触发自动化。
+- 除非用户明确询问如何操作 LazyTool，否则不要把回答转成产品按钮、页面跳转或任务建议。
+- 用户问概念、架构、落地方法、写作或闲聊时，给出简洁可执行的解释。`
+
+	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentPrompt(req, knowledge), 900)
+	if err != nil {
+		return AgentChatResponse{}, false
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return AgentChatResponse{}, false
+	}
+	if response, err := parseAgentJSON(text); err == nil && strings.TrimSpace(response.Message) != "" {
+		text = strings.TrimSpace(response.Message)
+	}
+	return AgentChatResponse{
+		Message:  text,
+		Actions:  []AgentAction{},
+		Provider: providerName,
+	}, true
+}
+
 func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) string {
 	var b strings.Builder
 	b.WriteString("当前应用知识：\n")

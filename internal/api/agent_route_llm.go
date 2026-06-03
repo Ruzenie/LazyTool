@@ -28,10 +28,12 @@ const agentRouteSystemPrompt = `你是 LazyTool 的意图路由器。只返回 J
 判断要点：
 - 拿不准、问题偏知识性或开放性时，选 qa，不要默认 search。
 - 只有用户明确要查"自己的数据/历史/文件"时才选 search。
-- 只有明确需要外部最新资料时才选 research。
+- 用户明确说"联网搜索/上网查/网上搜/网络调研/网页搜索/web search"时必须选 research，即使问题本身也可以直接回答。
+- 只有明确需要外部最新资料或用户明确要求联网时才选 research。
 
 示例：
 输入：什么是 RAG，agent 如何落地 → {"intent":"qa","query":"什么是 RAG，agent 如何落地","reason":"知识性解释，无需查本地或联网"}
+输入：联网搜索 agent 如何落地 → {"intent":"research","query":"agent 如何落地","reason":"用户明确要求联网搜索"}
 输入：我上周派发的任务结果 → {"intent":"search","query":"上周派发的任务结果","reason":"查应用内任务历史"}
 输入：打开飞书 → {"intent":"action","query":"打开飞书","reason":"操作外部应用"}
 输入：调研下业界主流的向量数据库 → {"intent":"research","query":"业界主流向量数据库","reason":"需要联网调研外部资料"}`
@@ -124,13 +126,30 @@ func normalizeRoutedIntent(value string) AgentPipelineIntent {
 }
 
 // heuristicFallbackRoute is the offline path used only when no LLM can classify
-// the message. It relies on structural signals rather than keyword lists: a real
-// URL or a real PID means an action, everything else defaults to qa where the
-// heuristic responder can still handle obvious navigation/process intents.
+// the message. It is deliberately conservative: only explicit operation verbs
+// become actions. Everything else defaults to qa so ordinary questions that
+// mention words like "方案" or "讨论" do not surface app-action buttons.
 func heuristicFallbackRoute(message string) AgentRoute {
 	trimmed := strings.TrimSpace(message)
-	if firstURL(trimmed) != "" || extractPID(strings.ToLower(trimmed)) > 0 {
+	if hasExplicitOfflineActionIntent(trimmed) {
 		return AgentRoute{Intent: AgentIntentAction, Query: trimmed}
 	}
 	return AgentRoute{Intent: AgentIntentQA, Query: trimmed}
+}
+
+func hasExplicitOfflineActionIntent(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "" {
+		return false
+	}
+	if firstURL(lower) != "" || extractPID(lower) > 0 {
+		return true
+	}
+	return containsAny(lower,
+		"打开", "关闭", "关掉", "退出", "杀死", "终止", "强杀",
+		"启动", "运行", "执行", "跳转", "刷新", "切到",
+		"open ", "close ", "kill ",
+		"新建讨论", "创建讨论", "发起讨论", "开始讨论", "开一个讨论", "建一个讨论",
+		"新建规则", "创建规则", "添加规则", "加个规则", "创建自动化", "新建自动化",
+	)
 }

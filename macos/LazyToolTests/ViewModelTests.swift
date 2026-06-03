@@ -1158,6 +1158,50 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("research done exposes answer sources in message and source panel state")
+    func researchDoneExposesAnswerSourcesInMessageAndSourcePanelState() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/chat"] = """
+        {
+          "message":"正在进行联网研究。",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "pipeline":"research",
+          "research_run_id":"research-run-1"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-1/events"] = """
+        {"id":"evt-1","run_id":"research-run-1","type":"research.started","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query":"agent 如何落地"}}
+        {"id":"evt-2","run_id":"research-run-1","type":"research.done","created_at":"2026-06-01T06:00:02Z","sequence":2,"payload":{"answer":"综合答案 [1]","summary":"已完成联网研究：搜索 1 组 query，发现 1 条候选，读取 1 个网页，采纳 1 个来源，拒绝 0 个。","evidence":[{"id":"ev-1","url":"https://docs.example.com/research","canonical_url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","status":"accepted","reason":"ok","snippet":"source snippet","score":0.82,"citation_id":1}],"stats":{"query_count":1,"search_result_count":1,"fetch_count":1,"accepted_evidence_count":1,"rejected_evidence_count":0}}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("agent 如何落地")
+        try await Task.sleep(nanoseconds: 220_000_000)
+
+        let state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.status == .completed)
+        #expect(state.evidence.first?.citationID == 1)
+        #expect(vm.lastSearchPerformed)
+        #expect(vm.searchResultSessionID == "s1")
+        #expect(vm.citationSources.first?.title == "Research Docs")
+        #expect(vm.citationSources.first?.uri == "https://docs.example.com/research")
+
+        let messages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        let answer = try #require(messages.last(where: { $0.role == .assistant && $0.kind == .text }))
+        #expect(answer.content == "综合答案 [1]")
+        #expect(answer.searchPerformed)
+        #expect(answer.searchQuery == "agent 如何落地")
+        #expect(answer.citationSources.first?.title == "Research Docs")
+        #expect(answer.citationSources.first?.snippet == "source snippet")
+    }
+
+    @MainActor
     @Test("select research evidence keeps stable detail selection")
     func selectResearchEvidenceKeepsStableDetailSelection() throws {
         let vm = makeIsolatedAppAgentViewModel()

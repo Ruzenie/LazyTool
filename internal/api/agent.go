@@ -135,10 +135,21 @@ func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest, onSearchStep func(step agentSearchStep)) AgentChatResponse {
 	knowledge := s.safeAgentKnowledge()
 	routeMessage, forceSearchRoute := resolveAgentFollowupMessage(req)
+	researchMessage, forceResearchRoute := resolveAgentResearchFollowupMessage(req)
+	if forceResearchRoute {
+		routeMessage = researchMessage
+		forceSearchRoute = false
+	}
 	route, ok := s.classifyAgentIntent(ctx, routeMessage, req.History)
 	if !ok {
 		// No LLM available — fall back to a minimal structural route.
 		route = heuristicFallbackRoute(routeMessage)
+	}
+	if forceResearchRoute {
+		// Explicit network-search corrections must not be downgraded to QA by
+		// the model when the underlying topic itself is answerable from memory.
+		route.Intent = AgentIntentResearch
+		route.Query = routeMessage
 	}
 	if forceSearchRoute {
 		// A follow-up that resolves a prior search disambiguation stays in search.
@@ -147,7 +158,11 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest,
 	}
 	switch route.Intent {
 	case AgentIntentResearch:
-		return s.startAgentResearchResponse(ctx, req)
+		researchReq := req
+		if query := route.SearchQuery(); query != "" {
+			researchReq.Message = query
+		}
+		return s.startAgentResearchResponse(ctx, researchReq)
 	case AgentIntentAction:
 		if response, ok := s.localProcessControlResponse(req.Message); ok {
 			response.Knowledge = knowledge
@@ -171,11 +186,16 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest,
 		}
 	}
 
-	response, ok := s.llmAgentResponse(ctx, req, knowledge)
-	if !ok {
-		response = heuristicAgentResponse(req.Message)
+	qaReq := req
+	if query := route.SearchQuery(); query != "" {
+		qaReq.Message = query
 	}
-	response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
+	response, ok := s.llmAgentQAResponse(ctx, qaReq, knowledge)
+	if !ok {
+		response = AgentChatResponse{Message: "我暂时无法生成回答，请稍后再试。", Actions: []AgentAction{}}
+	} else {
+		response.Actions = []AgentAction{}
+	}
 	response.Knowledge = knowledge
 	response.SearchPerformed = false
 	response.Pipeline = string(AgentIntentQA)
@@ -195,6 +215,91 @@ func resolveAgentFollowupMessage(req AgentChatRequest) (string, bool) {
 		return strings.TrimSpace(context + " " + message), true
 	}
 	return message, false
+}
+
+func resolveAgentResearchFollowupMessage(req AgentChatRequest) (string, bool) {
+	message := strings.TrimSpace(req.Message)
+	if message == "" || !hasExplicitNetworkResearchIntent(message) {
+		return message, false
+	}
+	if topic := networkResearchTopicFromMessage(message); topic != "" {
+		return topic, true
+	}
+	if topic := latestResearchTopic(req.History); topic != "" {
+		return topic, true
+	}
+	if topic := strings.TrimSpace(req.Memory.LastSearchQuery); topic != "" {
+		return topic, true
+	}
+	return message, true
+}
+
+func hasExplicitNetworkResearchIntent(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	compact := compactSemanticText(message)
+	return containsAny(lower,
+		"联网搜索", "联网搜", "联网查", "联网调研",
+		"上网搜索", "上网搜", "上网查", "网上搜索", "网上搜", "网上查",
+		"网络搜索", "网络调研", "外部资料", "网页搜索", "搜网页", "查网页",
+		"web search", "online search", "internet search",
+	) || containsAny(compact,
+		"我是让你去联网搜索", "我是让你联网搜索", "我让你去联网搜索", "让你去联网搜索",
+	)
+}
+
+func networkResearchTopicFromMessage(message string) string {
+	topic := strings.TrimSpace(message)
+	replacements := []string{
+		"我是让你去联网搜索", "我是让你联网搜索", "我让你去联网搜索", "我让你联网搜索",
+		"让你去联网搜索", "让你联网搜索", "不是让你直接回答", "不是让你回答",
+		"不要直接回答", "别直接回答",
+		"请帮我", "帮我", "一下",
+		"联网搜索", "联网搜", "联网查", "联网调研",
+		"上网搜索", "上网搜", "上网查", "网上搜索", "网上搜", "网上查",
+		"网络搜索", "网络调研", "外部资料", "网页搜索", "搜网页", "查网页",
+		"web search", "online search", "internet search",
+	}
+	for _, old := range replacements {
+		topic = strings.ReplaceAll(topic, old, " ")
+	}
+	topic = strings.Trim(topic, " \t\r\n，。；;：:,.!?！？“”\"'")
+	topic = strings.Join(strings.Fields(topic), " ")
+	if topic == "" || !hasSearchableResearchTopic(topic) {
+		return ""
+	}
+	return topic
+}
+
+func hasSearchableResearchTopic(topic string) bool {
+	compact := compactSemanticText(topic)
+	if compact == "" {
+		return false
+	}
+	return !containsAny(compact,
+		"联网搜索", "联网搜", "联网查", "上网搜", "上网查", "网上搜", "网上查",
+		"网络搜索", "网页搜索", "搜网页", "查网页",
+	)
+}
+
+func latestResearchTopic(history []AgentChatMessage) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		item := history[i]
+		if !strings.EqualFold(item.Role, "user") {
+			continue
+		}
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			continue
+		}
+		if hasExplicitNetworkResearchIntent(content) {
+			if topic := networkResearchTopicFromMessage(content); topic != "" {
+				return topic
+			}
+			continue
+		}
+		return content
+	}
+	return ""
 }
 
 func isShortAgentFollowup(message string) bool {

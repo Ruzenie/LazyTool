@@ -969,6 +969,14 @@ public final class AppAgentViewModel {
                 uri: $0.canonicalURL ?? $0.url
             )
         }
+        if selectedSessionID == sessionID {
+            lastSearchPerformed = true
+            lastSearchQuery = state.query
+            citationSources = sources
+            searchChoices = []
+            searchMedia = []
+            searchResultSessionID = sessionID
+        }
         if let messageIndex = sessions[sessionIndex].messages.firstIndex(where: {
             $0.researchRunID == state.runID && $0.kind == .text && $0.role == .assistant
         }) {

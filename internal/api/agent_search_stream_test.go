@@ -127,6 +127,31 @@ func TestAgentSearchStreamRoutesResearchIntent(t *testing.T) {
 	}
 }
 
+func TestAgentSearchStreamNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
+	server := &Server{
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		},
+	}
+	response := streamDoneResponse(t, server, `{
+		"message":"我是让你去联网搜索",
+		"history":[
+			{"role":"user","content":"agent 如何落地"},
+			{"role":"assistant","content":"Agent 落地可以从工具、记忆和编排几个方面看。"}
+		]
+	}`)
+	if response.Pipeline != string(AgentIntentResearch) || response.ResearchRunID == "" {
+		t.Fatalf("expected research correction route, got %#v", response)
+	}
+	run, ok := server.researchRuns.Get(response.ResearchRunID)
+	if !ok {
+		t.Fatal("research run not created")
+	}
+	if run.Query != "agent 如何落地" {
+		t.Fatalf("research correction should reuse previous topic, got %q", run.Query)
+	}
+}
+
 func TestAgentSearchStreamRoutesQAIntent(t *testing.T) {
 	server := newRoutingTestServer(t, `{"intent":"qa","query":"什么是 RAG"}`)
 	response := streamDoneResponse(t, server, `{"message":"什么是 RAG"}`)

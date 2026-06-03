@@ -860,23 +860,142 @@ private struct AgentQuestionRailHoverPanel: View {
     }
 }
 
-private struct AgentCitationFootnote: View {
-    let count: Int
+private struct AgentInlineSource: Identifiable {
+    let index: Int
+    let source: AppAgentCitationSource
+
+    var id: String { source.id }
+}
+
+private struct AgentInlineSourceList: View {
+    let sources: [AppAgentCitationSource]
+    let onShowAll: () -> Void
+
+    private var visibleSources: [AgentInlineSource] {
+        Array(sources.prefix(3).enumerated()).map {
+            AgentInlineSource(index: $0.offset + 1, source: $0.element)
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "doc.text.magnifyingglass")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-            Text("\(count) 条来源")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.primary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 16, height: 16)
+                Text("来源")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("\(sources.count)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.primary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.primarySoft)
+                    .clipShape(Capsule())
+                Spacer(minLength: 8)
+                Button(action: onShowAll) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help("查看完整来源")
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(visibleSources) { item in
+                    AgentInlineSourceRow(index: item.index, source: item.source)
+                }
+            }
+
+            if sources.count > visibleSources.count {
+                Button(action: onShowAll) {
+                    HStack(spacing: 5) {
+                        Text("还有 \(sources.count - visibleSources.count) 条")
+                            .font(.system(size: 10, weight: .medium))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.primary)
+                }
+                .buttonStyle(.plain)
+                .help("查看完整来源")
+            }
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 9)
-        .background(Theme.primarySoft.opacity(0.5))
-        .clipShape(Capsule())
-        .help("详情见右侧「来源」")
+        .padding(.top, 2)
+    }
+}
+
+private struct AgentInlineSourceRow: View {
+    let index: Int
+    let source: AppAgentCitationSource
+
+    @State private var isHovering = false
+
+    private var openableURL: URL? {
+        guard let uri = source.uri?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !uri.isEmpty,
+              let url = URL(string: uri),
+              let scheme = url.scheme?.lowercased(),
+              ["file", "http", "https"].contains(scheme) else {
+            return nil
+        }
+        return url
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Text("\(index)")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 18, height: 18)
+                .background(Theme.primarySoft)
+                .clipShape(Capsule())
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(source.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if openableURL != nil {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isHovering ? Theme.primary : Theme.textTertiary)
+                    }
+                }
+                if !source.detail.isEmpty {
+                    Text(source.detail)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+                if !source.snippet.isEmpty {
+                    Text(source.snippet)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isHovering && openableURL != nil ? Theme.hoverBackground : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { isHovering = $0 }
+        .onTapGesture {
+            if let openableURL {
+                NSWorkspace.shared.open(openableURL)
+            }
+        }
+        .help(openableURL != nil ? "打开来源" : source.snippet)
     }
 }
 
@@ -1316,12 +1435,10 @@ private struct AgentMessageBubble: View {
                     } else {
                         MarkdownText(message.content)
                         if message.searchPerformed && !citationSources.isEmpty {
-                            Button {
-                                onShowSources(message.id)
-                            } label: {
-                                AgentCitationFootnote(count: citationSources.count)
-                            }
-                            .buttonStyle(.plain)
+                            AgentInlineSourceList(
+                                sources: citationSources,
+                                onShowAll: { onShowSources(message.id) }
+                            )
                         }
                         if !searchChoices.isEmpty {
                             AgentSearchChoiceList(

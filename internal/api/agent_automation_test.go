@@ -289,6 +289,156 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	}
 }
 
+func TestAgentChatQARouteDropsDiscussionActionsFromLLMResponse(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{
+			`{"intent":"qa","query":"agent 如何落地"}`,
+			`{"message":"我来帮你梳理 Agent 落地实践。","actions":[{"type":"navigate","target":"discussion"},{"type":"start_discussion","payload":{"topic":"Agent 落地","max_rounds":"3"}}]}`,
+		},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	body, err := json.Marshal(AgentChatRequest{Message: "agent 如何落地"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentQA) {
+		t.Fatalf("expected qa pipeline, got %#v", response)
+	}
+	if len(response.Actions) != 0 {
+		t.Fatalf("qa response must not surface discussion actions: %#v", response.Actions)
+	}
+	if strings.Contains(response.Message, "start_discussion") || strings.Contains(response.Message, "navigate") {
+		t.Fatalf("qa response should not expose action JSON: %q", response.Message)
+	}
+	calls := llm.lastCalls()
+	if len(calls) < 2 {
+		t.Fatalf("expected route and qa llm calls, got %#v", calls)
+	}
+	if !strings.Contains(calls[1].system, "普通问答助手") {
+		t.Fatalf("qa route should use the plain qa prompt, got %q", calls[1].system)
+	}
+	if strings.Contains(calls[1].system, "start_discussion") || strings.Contains(calls[1].system, "automation_request") {
+		t.Fatalf("plain qa prompt must not expose action schema: %q", calls[1].system)
+	}
+}
+
+func TestAgentChatQARouteUsesPlainAnswer(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{
+			`{"intent":"qa","query":"agent 如何落地"}`,
+			`Agent 落地可以从场景、工具、权限、记忆和评估闭环开始，小步验证后再扩大自动化范围。`,
+		},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	body, err := json.Marshal(AgentChatRequest{Message: "agent 如何落地"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentQA) {
+		t.Fatalf("expected qa pipeline, got %#v", response)
+	}
+	if response.SearchPerformed {
+		t.Fatalf("qa response should not run search: %#v", response)
+	}
+	if len(response.Actions) != 0 {
+		t.Fatalf("qa response must not surface actions: %#v", response.Actions)
+	}
+	if !strings.Contains(response.Message, "场景") || !strings.Contains(response.Message, "评估闭环") {
+		t.Fatalf("expected plain qa answer, got %q", response.Message)
+	}
+}
+
+func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
+	server := &Server{}
+	body, err := json.Marshal(AgentChatRequest{Message: "agent 方案如何落地"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentQA) {
+		t.Fatalf("expected qa pipeline, got %#v", response)
+	}
+	if len(response.Actions) != 0 {
+		t.Fatalf("offline qa must not synthesize discussion actions: %#v", response.Actions)
+	}
+}
+
+func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
+	server := &Server{}
+	body, err := json.Marshal(AgentChatRequest{Message: "打开飞书"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+
+	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var response AgentChatResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Pipeline != string(AgentIntentAction) {
+		t.Fatalf("expected action pipeline, got %#v", response)
+	}
+	for _, action := range response.Actions {
+		if action.Type == "automation_request" && action.Payload["capability"] == "macos.open_app" && action.Payload["target"] == "飞书" {
+			return
+		}
+	}
+	t.Fatalf("expected Feishu open action, got %#v", response.Actions)
+}
+
 func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	store, err := search.NewStore(":memory:")
 	if err != nil {
