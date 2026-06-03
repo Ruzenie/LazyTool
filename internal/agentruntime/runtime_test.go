@@ -78,6 +78,13 @@ func (h cancelContextHandler) Handle(context.Context, pipeline.Turn, pipeline.Ev
 	return contract.AgentTurnResult{Message: "ignored"}, nil
 }
 
+type terminalEmittingHandler struct{}
+
+func (terminalEmittingHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	emit(contract.EventTurnCompleted, map[string]any{"source": "handler"})
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
 func TestRuntimeEmitsOrderedEvents(t *testing.T) {
 	reg := pipeline.NewRegistry()
 	reg.Register(contract.IntentKindQA, staticHandler{})
@@ -291,6 +298,65 @@ func TestRuntimeQAFallbackReportsHandlerMetadata(t *testing.T) {
 	}
 }
 
+func TestRuntimeQAFallbackAddsResultTrace(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staticHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Trace) == 0 {
+		t.Fatalf("missing fallback trace: %#v", result)
+	}
+	trace := result.Trace[len(result.Trace)-1]
+	if trace.Component != "pipeline" || trace.Message != "fallback handler used" {
+		t.Fatalf("trace = %#v", trace)
+	}
+	if trace.Data["route_kind"] != string(contract.IntentKindSearch) || trace.Data["handler_kind"] != string(contract.IntentKindQA) || trace.Data["fallback"] != true {
+		t.Fatalf("trace data = %#v", trace.Data)
+	}
+}
+
+func TestRuntimeIgnoresHandlerTerminalEvents(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, terminalEmittingHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var completed, pipelineCompleted int
+	for _, event := range events {
+		if event.Type == contract.EventTurnCompleted {
+			completed++
+			if event.Payload["source"] == "handler" {
+				t.Fatalf("handler terminal event was emitted: %#v", events)
+			}
+		}
+		if event.Type == contract.EventPipelineCompleted {
+			pipelineCompleted++
+		}
+	}
+	if completed != 1 || pipelineCompleted != 1 {
+		t.Fatalf("events = %#v", events)
+	}
+	if events[len(events)-1].Type != contract.EventTurnCompleted {
+		t.Fatalf("last event = %s", events[len(events)-1].Type)
+	}
+}
+
 func TestRuntimeNilRouterReturnsStructuredError(t *testing.T) {
 	rt := New(RuntimeOptions{
 		IDFunc: func(prefix string) string { return prefix + "-1" },
@@ -395,4 +461,24 @@ func TestRuntimeNilEmitDoesNotPanic(t *testing.T) {
 func TestRegistryRegisterNilReceiverDoesNotPanic(t *testing.T) {
 	var reg *pipeline.Registry
 	reg.Register(contract.IntentKindQA, staticHandler{})
+}
+
+func TestRegistryConcurrentRegisterResolve(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staticHandler{})
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			reg.Register(contract.IntentKindQA, staticHandler{})
+		}()
+		go func() {
+			defer wg.Done()
+			if _, _, _, err := reg.Resolve(contract.IntentKindSearch); err != nil {
+				t.Errorf("resolve: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
 }

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 )
@@ -19,6 +20,7 @@ type Handler interface {
 }
 
 type Registry struct {
+	mu       sync.RWMutex
 	handlers map[contract.IntentKind]Handler
 }
 
@@ -30,6 +32,8 @@ func (r *Registry) Register(kind contract.IntentKind, handler Handler) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.handlers == nil {
 		r.handlers = map[contract.IntentKind]Handler{}
 	}
@@ -45,6 +49,8 @@ func (r *Registry) Resolve(kind contract.IntentKind) (Handler, contract.IntentKi
 	if r == nil {
 		return nil, "", false, fmt.Errorf("pipeline registry is nil")
 	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	if handler, ok := r.handlers[kind]; ok && handler != nil {
 		return handler, kind, false, nil
 	}

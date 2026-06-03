@@ -103,10 +103,21 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 		return cancelledResult(req, route, err), err
 	}
 
-	result, err := handler.Handle(ctx, pipeline.Turn{Request: req, Route: route}, emitEvent)
+	result, err := handler.Handle(ctx, pipeline.Turn{Request: req, Route: route}, handlerEventSink(emitEvent))
 	result.ProtocolVersion = contract.ProtocolVersionV2
 	result.TurnID = req.TurnID
 	result.Route = route
+	if fallback {
+		result.Trace = append(result.Trace, contract.TraceItem{
+			Component: "pipeline",
+			Message:   "fallback handler used",
+			Data: map[string]any{
+				"route_kind":   string(route.Kind),
+				"handler_kind": string(handlerKind),
+				"fallback":     true,
+			},
+		})
+	}
 	if isCancellation(err) {
 		result.Error = &contract.AgentError{Code: "turn_cancelled", Message: err.Error()}
 		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error(), "route": route})
@@ -179,6 +190,15 @@ func (e *runtimeEventEmitter) emit(eventType string, payload map[string]any) {
 
 func isTerminalEvent(eventType string) bool {
 	return eventType == contract.EventTurnCompleted || eventType == contract.EventTurnError || eventType == contract.EventTurnCancelled
+}
+
+func handlerEventSink(emit pipeline.EventSink) pipeline.EventSink {
+	return func(eventType string, payload map[string]any) {
+		if isTerminalEvent(eventType) {
+			return
+		}
+		emit(eventType, payload)
+	}
 }
 
 func isCancellation(err error) bool {
