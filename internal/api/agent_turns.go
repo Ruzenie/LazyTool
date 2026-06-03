@@ -19,6 +19,10 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	if req.ProtocolVersion != "" && req.ProtocolVersion != contract.ProtocolVersionV2 {
+		http.Error(w, "unsupported protocol_version", http.StatusBadRequest)
+		return
+	}
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" {
 		http.Error(w, "message is required", http.StatusBadRequest)
@@ -46,11 +50,21 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	})
 
 	encoder := json.NewEncoder(w)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	var writeMu sync.Mutex
-	_, _ = rt.Run(r.Context(), req, func(event contract.AgentTurnEvent) {
+	var writeErr error
+	_, _ = rt.Run(ctx, req, func(event contract.AgentTurnEvent) {
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		_ = encoder.Encode(event)
+		if writeErr != nil {
+			return
+		}
+		if err := encoder.Encode(event); err != nil {
+			writeErr = err
+			cancel()
+			return
+		}
 		flusher.Flush()
 	})
 }
