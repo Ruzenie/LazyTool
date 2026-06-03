@@ -144,7 +144,7 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 		route.Kind = normalizedKind
 	}
 	route.Name = normalizeRouteName(route.Name)
-	if isLocalSearchHint(hint) && (route.Kind == contract.IntentKindResearch || normalizeScope(route.Scope) == contract.ScopeNetwork || route.AllowNetwork) {
+	if isLocalSearchHint(hint) && (route.Kind != contract.IntentKindSearch || normalizeScope(route.Scope) == contract.ScopeNetwork || route.AllowNetwork) {
 		return routeFromHint(req, hint)
 	}
 	if route.Name == "" || !contract.KnownIntentName(route.Name) {

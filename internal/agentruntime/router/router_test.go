@@ -262,6 +262,34 @@ func TestLocalSearchHintsCannotBeOverriddenByClassifierResearch(t *testing.T) {
 	}
 }
 
+func TestLocalSearchHintsCannotBeOverriddenByClassifierAction(t *testing.T) {
+	cases := []struct {
+		message  string
+		wantName string
+	}{
+		{"找一下我电脑里的文件", contract.IntentNameLocalMachineSearch},
+		{"我上次的任务结果在哪", contract.IntentNameTaskHistorySearch},
+		{"搜索最近讨论里的索引方案", contract.IntentNameDiscussionHistorySearch},
+	}
+	r := New(fakeClassifier{
+		ok: true,
+		decision: contract.AgentRoute{
+			Kind:       contract.IntentKindAction,
+			Name:       contract.IntentNameOpenApp,
+			Query:      "飞书",
+			Confidence: 0.95,
+		},
+	})
+	for _, tc := range cases {
+		t.Run(tc.message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
+			if route.Kind != contract.IntentKindSearch || route.Name != tc.wantName || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+				t.Fatalf("route = %#v, want search/%s local without network", route, tc.wantName)
+			}
+		})
+	}
+}
+
 func TestBareComputerSignalFallsBackToQA(t *testing.T) {
 	r := New(fakeClassifier{ok: false})
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "查电脑配置推荐"})
