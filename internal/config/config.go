@@ -38,36 +38,21 @@ type AgentConfig struct {
 	Model                    string `yaml:"model"`
 	RuntimeVersion           string `yaml:"runtime_version" json:"runtime_version"`
 	RuntimeV2Enabled         bool   `yaml:"runtime_v2_enabled" json:"runtime_v2_enabled"`
-	SmartResearchEscalation  bool   `yaml:"smart_research_escalation" json:"smart_research_escalation"`
+	SmartResearchEscalation  *bool  `yaml:"smart_research_escalation" json:"smart_research_escalation"`
 	TurnTimeoutSeconds       int    `yaml:"turn_timeout_seconds" json:"turn_timeout_seconds"`
 	QATimeoutSeconds         int    `yaml:"qa_timeout_seconds" json:"qa_timeout_seconds"`
 	SearchTimeoutSeconds     int    `yaml:"search_timeout_seconds" json:"search_timeout_seconds"`
 	ResearchTimeoutSeconds   int    `yaml:"research_timeout_seconds" json:"research_timeout_seconds"`
 	ActionTimeoutSeconds     int    `yaml:"action_timeout_seconds" json:"action_timeout_seconds"`
 	DiscussionTimeoutSeconds int    `yaml:"discussion_timeout_seconds" json:"discussion_timeout_seconds"`
-
-	smartResearchEscalationSet bool
 }
 
-func (agent *AgentConfig) UnmarshalYAML(node *yaml.Node) error {
-	type rawAgentConfig AgentConfig
-	var raw rawAgentConfig
-	if err := node.Decode(&raw); err != nil {
-		return err
-	}
-	*agent = AgentConfig(raw)
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == "smart_research_escalation" {
-			agent.smartResearchEscalationSet = true
-			break
-		}
-	}
-	return nil
+func (agent AgentConfig) SmartResearchEscalationEnabled() bool {
+	return agent.SmartResearchEscalation == nil || *agent.SmartResearchEscalation
 }
 
 func (agent *AgentConfig) SetSmartResearchEscalation(enabled bool) {
-	agent.SmartResearchEscalation = enabled
-	agent.smartResearchEscalationSet = true
+	agent.SmartResearchEscalation = &enabled
 }
 
 type DiscussionConfig struct {
@@ -255,9 +240,8 @@ func normalizeAgentConfig(agent *AgentConfig) {
 	if agent.RuntimeVersion == "" {
 		agent.RuntimeVersion = "v1"
 	}
-	if !agent.smartResearchEscalationSet {
-		agent.SmartResearchEscalation = true
-		agent.smartResearchEscalationSet = true
+	if agent.SmartResearchEscalation == nil {
+		agent.SetSmartResearchEscalation(true)
 	}
 	if agent.TurnTimeoutSeconds <= 0 {
 		agent.TurnTimeoutSeconds = 60

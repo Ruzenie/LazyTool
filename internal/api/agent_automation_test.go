@@ -726,7 +726,7 @@ notify: {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Agent.SmartResearchEscalation {
+	if loaded.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("fixture should load explicit smart_research_escalation false")
 	}
 	server := &Server{cfg: loaded, cfgPath: cfgPath}
@@ -738,14 +738,14 @@ notify: {}
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	if server.cfg.Agent.SmartResearchEscalation {
+	if server.cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("YAML-loaded smart_research_escalation false should survive agent config update")
 	}
 	reloaded, err := config.Load(cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Agent.SmartResearchEscalation {
+	if reloaded.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("YAML-loaded smart_research_escalation false should survive save/load after update")
 	}
 }
@@ -900,12 +900,11 @@ func TestEnsureAgentDefaultFromProvidersRepairsExistingConfig(t *testing.T) {
 }
 
 func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
-	return config.AgentConfig{
+	agent := config.AgentConfig{
 		Provider:                 provider,
 		Model:                    model,
 		RuntimeVersion:           "v2",
 		RuntimeV2Enabled:         true,
-		SmartResearchEscalation:  true,
 		TurnTimeoutSeconds:       101,
 		QATimeoutSeconds:         102,
 		SearchTimeoutSeconds:     103,
@@ -913,13 +912,15 @@ func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
 		ActionTimeoutSeconds:     105,
 		DiscussionTimeoutSeconds: 106,
 	}
+	agent.SetSmartResearchEscalation(true)
+	return agent
 }
 
 func assertAgentRuntimeSettingsPreserved(t *testing.T, agent config.AgentConfig) {
 	t.Helper()
 	if agent.RuntimeVersion != "v2" ||
 		!agent.RuntimeV2Enabled ||
-		!agent.SmartResearchEscalation ||
+		!agent.SmartResearchEscalationEnabled() ||
 		agent.TurnTimeoutSeconds != 101 ||
 		agent.QATimeoutSeconds != 102 ||
 		agent.SearchTimeoutSeconds != 103 ||

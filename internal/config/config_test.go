@@ -93,7 +93,7 @@ notify: {}
 	if cfg.Agent.RuntimeVersion != "v1" {
 		t.Fatalf("runtime version = %q, want v1", cfg.Agent.RuntimeVersion)
 	}
-	if !cfg.Agent.SmartResearchEscalation {
+	if !cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("smart research escalation should default true")
 	}
 	if cfg.Agent.TurnTimeoutSeconds != 60 ||
@@ -137,7 +137,7 @@ notify: {}
 	if !cfg.Agent.RuntimeV2Enabled {
 		t.Fatal("runtime_v2_enabled should remain true")
 	}
-	if !cfg.Agent.SmartResearchEscalation {
+	if !cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("smart research escalation should default true")
 	}
 	if cfg.Agent.TurnTimeoutSeconds != 60 ||
@@ -171,7 +171,7 @@ notify: {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Agent.SmartResearchEscalation {
+	if cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("explicit smart_research_escalation false should remain false")
 	}
 
@@ -182,7 +182,7 @@ notify: {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Agent.SmartResearchEscalation {
+	if reloaded.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("explicit smart_research_escalation false should survive save/load")
 	}
 }
@@ -203,7 +203,7 @@ func TestSaveConfigDefaultsSmartResearchEscalationForZeroAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !loaded.Agent.SmartResearchEscalation {
+	if !loaded.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("programmatic zero agent should save with smart research escalation default true")
 	}
 }
