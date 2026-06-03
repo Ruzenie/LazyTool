@@ -65,6 +65,11 @@ func (agent *AgentConfig) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
+func (agent *AgentConfig) SetSmartResearchEscalation(enabled bool) {
+	agent.SmartResearchEscalation = enabled
+	agent.smartResearchEscalationSet = true
+}
+
 type DiscussionConfig struct {
 	MaxRounds        int     `yaml:"max_rounds"`
 	MaxTokensPerTurn int     `yaml:"max_tokens_per_turn"`

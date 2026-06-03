@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -699,6 +700,54 @@ func TestUpdateAgentConfigPreservesRuntimeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAgentRuntimeSettingsPreserved(t, loaded.Agent)
+}
+
+func TestUpdateAgentConfigPreservesYAMLExplicitSmartResearchEscalationFalse(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := dir + "/config.yaml"
+	if err := os.WriteFile(cfgPath, []byte(`
+server:
+  port: 8080
+  data_dir: ./data
+providers:
+  deepseek:
+    api_key: sk-test
+    default_model: deepseek-chat
+agent:
+  provider: ""
+  model: ""
+  runtime_version: v2
+  smart_research_escalation: false
+notify: {}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Agent.SmartResearchEscalation {
+		t.Fatal("fixture should load explicit smart_research_escalation false")
+	}
+	server := &Server{cfg: loaded, cfgPath: cfgPath}
+	body := bytes.NewBufferString(`{"provider":"deepseek","model":"deepseek-chat"}`)
+	rr := httptest.NewRecorder()
+
+	server.UpdateAgentConfig(rr, httptest.NewRequest(http.MethodPut, "/api/agent/config", body))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if server.cfg.Agent.SmartResearchEscalation {
+		t.Fatal("YAML-loaded smart_research_escalation false should survive agent config update")
+	}
+	reloaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Agent.SmartResearchEscalation {
+		t.Fatal("YAML-loaded smart_research_escalation false should survive save/load after update")
+	}
 }
 
 func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
