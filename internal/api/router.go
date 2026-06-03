@@ -146,6 +146,7 @@ func (s *Server) Router() *chi.Mux {
 	r.Put("/api/agent/config", s.UpdateAgentConfig)
 	r.Post("/api/agent/chat", s.AgentChat)
 	r.Post("/api/agent/search-stream", s.AgentSearchStream)
+	r.Post("/api/agent/turns/stream", s.AgentTurnStream)
 	r.Post("/api/research/runs", s.CreateResearchRun)
 	r.Get("/api/research/runs/{id}", s.GetResearchRun)
 	r.Get("/api/research/runs/{id}/events", s.StreamResearchRunEvents)
