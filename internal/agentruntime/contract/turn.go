@@ -37,16 +37,16 @@ type AgentMessage struct {
 }
 
 type AgentTurnRequest struct {
-	ProtocolVersion string           `json:"protocol_version,omitempty"`
-	TurnID          string           `json:"turn_id,omitempty"`
-	SessionID       string           `json:"session_id,omitempty"`
-	Message         string           `json:"message"`
-	History         []AgentMessage   `json:"history,omitempty"`
-	Context         AgentTurnContext `json:"context,omitempty"`
-	ForceKind       IntentKind       `json:"force_kind,omitempty"`
-	ForceScope      string           `json:"force_scope,omitempty"`
-	AllowNetwork    bool             `json:"allow_network,omitempty"`
-	ControlAction   string           `json:"control_action,omitempty"`
+	ProtocolVersion string            `json:"protocol_version,omitempty"`
+	TurnID          string            `json:"turn_id,omitempty"`
+	SessionID       string            `json:"session_id,omitempty"`
+	Message         string            `json:"message"`
+	History         []AgentMessage    `json:"history,omitempty"`
+	Context         *AgentTurnContext `json:"context,omitempty"`
+	ForceKind       IntentKind        `json:"force_kind,omitempty"`
+	ForceScope      string            `json:"force_scope,omitempty"`
+	AllowNetwork    bool              `json:"allow_network,omitempty"`
+	ControlAction   string            `json:"control_action,omitempty"`
 }
 
 type AgentTurnContext struct {

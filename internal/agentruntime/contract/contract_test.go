@@ -14,8 +14,8 @@ func TestAgentTurnEventDefaultsProtocolVersion(t *testing.T) {
 	if event.TurnID != "turn-1" || event.Sequence != 2 || event.Type != EventRouteDecided {
 		t.Fatalf("bad event: %#v", event)
 	}
-	if event.EventID == "" {
-		t.Fatal("event id should be set")
+	if event.EventID != "turn-1-000002" {
+		t.Fatalf("event id = %q", event.EventID)
 	}
 }
 
@@ -41,6 +41,37 @@ func TestActionParamsRoundTrip(t *testing.T) {
 	}
 	if decoded.Target != "飞书" || decoded.Capability != "macos.open_app" {
 		t.Fatalf("decoded params = %#v", decoded)
+	}
+}
+
+func TestDecodeActionParamsNilInput(t *testing.T) {
+	decoded, err := DecodeActionParams(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded != (ActionParams{}) {
+		t.Fatalf("decoded params = %#v", decoded)
+	}
+}
+
+func TestDecodeActionParamsRejectsNonStringKnownValue(t *testing.T) {
+	_, err := DecodeActionParams(map[string]any{"target": 123})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestAgentTurnRequestJSONOmitsEmptyContext(t *testing.T) {
+	data, err := json.Marshal(AgentTurnRequest{Message: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["context"]; ok {
+		t.Fatalf("context should be omitted: %s", data)
 	}
 }
 
