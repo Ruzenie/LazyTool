@@ -200,11 +200,59 @@ func TestExplicitNetworkResearchSignals(t *testing.T) {
 	}
 }
 
+func TestEnglishNetworkQuestionsFallBackToQA(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "what is web search ranking?"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestEnglishNetworkCommandsRouteToResearch(t *testing.T) {
+	messages := []string{
+		"web search agent architecture",
+		"online search agent architecture",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindResearch || route.Name != contract.IntentNameWebResearch || route.Scope != contract.ScopeNetwork || !route.AllowNetwork {
+				t.Fatalf("route = %#v, want research/web_research with network", route)
+			}
+		})
+	}
+}
+
 func TestLocalMachineSearchBeatsFreshness(t *testing.T) {
 	r := New(fakeClassifier{ok: false})
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "找一下我电脑里今年的预算文件"})
 	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch {
 		t.Fatalf("local freshness route = %#v, want search/local_machine_search", route)
+	}
+}
+
+func TestBareComputerSignalFallsBackToQA(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "查电脑配置推荐"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestStrongLocalComputerSignalsRouteToLocalSearch(t *testing.T) {
+	messages := []string{
+		"找一下我电脑里的文件",
+		"本机文件在哪",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+				t.Fatalf("route = %#v, want search/local_machine_search without network", route)
+			}
+		})
 	}
 }
 
@@ -277,17 +325,6 @@ func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
 			wantNetwork: true,
 		},
 		{
-			name: "allow network",
-			req: contract.AgentTurnRequest{
-				Message:      "agent 如何落地",
-				AllowNetwork: true,
-			},
-			wantKind:    contract.IntentKindResearch,
-			wantName:    contract.IntentNameWebResearch,
-			wantScope:   contract.ScopeNetwork,
-			wantNetwork: true,
-		},
-		{
 			name: "control continue local search",
 			req: contract.AgentTurnRequest{
 				Message:       "预算文件",
@@ -310,6 +347,17 @@ func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
 			wantNetwork: false,
 		},
 		{
+			name: "control start discussion",
+			req: contract.AgentTurnRequest{
+				Message:       "这个方案",
+				ControlAction: contract.ControlStartDiscussion,
+			},
+			wantKind:    contract.IntentKindDiscussion,
+			wantName:    contract.IntentNameStartDiscussionProposal,
+			wantScope:   "",
+			wantNetwork: false,
+		},
+		{
 			name: "force kind wins over force scope",
 			req: contract.AgentTurnRequest{
 				Message:    "agent 如何落地",
@@ -326,6 +374,51 @@ func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			route := r.Route(context.Background(), tc.req)
+			if route.Kind != tc.wantKind || route.Name != tc.wantName || route.Scope != tc.wantScope || route.AllowNetwork != tc.wantNetwork {
+				t.Fatalf("route = %#v, want kind=%s name=%s scope=%s allow_network=%t", route, tc.wantKind, tc.wantName, tc.wantScope, tc.wantNetwork)
+			}
+		})
+	}
+}
+
+func TestAllowNetworkDoesNotForceResearch(t *testing.T) {
+	cases := []struct {
+		name        string
+		message     string
+		wantKind    contract.IntentKind
+		wantName    string
+		wantScope   string
+		wantNetwork bool
+	}{
+		{
+			name:        "action remains action",
+			message:     "打开飞书",
+			wantKind:    contract.IntentKindAction,
+			wantName:    contract.IntentNameOpenApp,
+			wantScope:   "",
+			wantNetwork: false,
+		},
+		{
+			name:        "local search remains local",
+			message:     "找一下我电脑里的文件",
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+		{
+			name:        "qa remains qa",
+			message:     "什么是 RAG",
+			wantKind:    contract.IntentKindQA,
+			wantName:    contract.IntentNameGeneralQA,
+			wantScope:   "",
+			wantNetwork: false,
+		},
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message, AllowNetwork: true})
 			if route.Kind != tc.wantKind || route.Name != tc.wantName || route.Scope != tc.wantScope || route.AllowNetwork != tc.wantNetwork {
 				t.Fatalf("route = %#v, want kind=%s name=%s scope=%s allow_network=%t", route, tc.wantKind, tc.wantName, tc.wantScope, tc.wantNetwork)
 			}

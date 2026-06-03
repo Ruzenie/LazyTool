@@ -73,8 +73,8 @@ func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) 
 		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "controlled research route"}, true
 	case req.ControlAction == contract.ControlContinueLocalSearch || scope == contract.ScopeLocal:
 		return contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: query, Scope: contract.ScopeLocal, Confidence: 1, Reason: "controlled local search route"}, true
-	case req.AllowNetwork:
-		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "network allowed by user"}, true
+	case req.ControlAction == contract.ControlStartDiscussion:
+		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "controlled discussion route"}, true
 	default:
 		return contract.AgentRoute{}, false
 	}

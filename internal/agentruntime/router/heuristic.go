@@ -65,7 +65,10 @@ func containsAny(value string, needles ...string) bool {
 }
 
 func hasExplicitNetworkSignal(lower string) bool {
-	return containsAny(lower, "联网搜索", "联网查", "联网搜", "上网查", "上网搜", "网上搜索", "网上搜", "网上查", "网页搜索", "web search", "online search", "internet search")
+	if containsAny(lower, "web search", "online search", "internet search") {
+		return !looksLikeQuestion(lower)
+	}
+	return containsAny(lower, "联网搜索", "联网查", "联网搜", "上网查", "上网搜", "网上搜索", "网上搜", "网上查", "网页搜索")
 }
 
 func hasFreshnessSignal(lower string) bool {
@@ -156,7 +159,7 @@ func looksLikeQuestion(lower string) bool {
 }
 
 func hasLocalMachineSignal(lower string) bool {
-	if containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "电脑", "lazytool") {
+	if containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "lazytool") {
 		return true
 	}
 	return containsAny(lower, "之前", "上次") && containsAny(lower, "我", "我的", "电脑", "本机", "本地", "文件", "任务", "讨论", "lazytool")
