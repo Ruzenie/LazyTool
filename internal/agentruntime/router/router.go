@@ -31,6 +31,9 @@ func (r Router) Route(ctx context.Context, req contract.AgentTurnRequest) contra
 		req.ForceKind = normalizedKind
 		return routeForForcedKind(req)
 	}
+	if route, ok := routeForControl(req); ok {
+		return route
+	}
 	hint := PreClassify(req)
 	if hint.Strong {
 		return routeFromHint(req, hint)
@@ -62,6 +65,21 @@ func routeForForcedKind(req contract.AgentTurnRequest) contract.AgentRoute {
 	}
 }
 
+func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) {
+	query := strings.TrimSpace(req.Message)
+	scope := normalizeScope(req.ForceScope)
+	switch {
+	case req.ControlAction == contract.ControlSupplementWithResearch || scope == contract.ScopeNetwork:
+		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "controlled research route"}, true
+	case req.ControlAction == contract.ControlContinueLocalSearch || scope == contract.ScopeLocal:
+		return contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: query, Scope: contract.ScopeLocal, Confidence: 1, Reason: "controlled local search route"}, true
+	case req.AllowNetwork:
+		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "network allowed by user"}, true
+	default:
+		return contract.AgentRoute{}, false
+	}
+}
+
 func routeFromHint(req contract.AgentTurnRequest, hint HeuristicHint) contract.AgentRoute {
 	query := strings.TrimSpace(req.Message)
 	return contract.AgentRoute{Kind: hint.Kind, Name: hint.Name, Query: query, Reason: hint.Reason, Scope: hint.Scope, Tags: hint.Tags, AllowNetwork: hint.AllowNetwork, Confidence: 0.9}
@@ -79,6 +97,7 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	} else {
 		route.Kind = normalizedKind
 	}
+	route.Name = normalizeRouteName(route.Name)
 	if route.Name == "" || !contract.KnownIntentName(route.Name) {
 		route.Name = defaultName(route.Kind)
 	}
@@ -94,12 +113,26 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	if hint.AllowNetwork {
 		route.AllowNetwork = true
 	}
+	route.Scope = normalizeScope(route.Scope)
 	sanitizeNetworkFields(&route)
 	return route
 }
 
 func normalizeRouteKind(kind contract.IntentKind) contract.IntentKind {
 	return contract.NormalizeKind(strings.ToLower(strings.TrimSpace(string(kind))))
+}
+
+func normalizeRouteName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+func normalizeScope(scope string) string {
+	switch normalized := strings.ToLower(strings.TrimSpace(scope)); normalized {
+	case contract.ScopeLocal, contract.ScopeNetwork, contract.ScopeAuto:
+		return normalized
+	default:
+		return ""
+	}
 }
 
 func sanitizeNetworkFields(route *contract.AgentRoute) {

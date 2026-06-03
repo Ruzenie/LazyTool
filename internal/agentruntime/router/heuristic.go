@@ -49,7 +49,7 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if isOpenAppCommand(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenApp, Tags: []string{contract.TagApp}, Strong: true, Reason: "explicit action verb"}
 	}
-	if containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演") {
+	if isDiscussionProposal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Tags: []string{contract.TagDiscussion}, Reason: "discussion wording"}
 	}
 	return HeuristicHint{}
@@ -65,32 +65,52 @@ func containsAny(value string, needles ...string) bool {
 }
 
 func hasExplicitNetworkSignal(lower string) bool {
-	return containsAny(lower, "联网", "上网", "网上", "网页搜索", "web search", "online search", "internet search")
+	return containsAny(lower, "联网搜索", "联网查", "联网搜", "上网查", "上网搜", "网上搜索", "网上搜", "网上查", "网页搜索", "web search", "online search", "internet search")
 }
 
 func hasFreshnessSignal(lower string) bool {
-	return containsAny(lower, "调研", "最新版本", "当前价格", "最近版本")
+	return containsAny(lower, "调研一下", "帮我调研", "请调研", "最新版本", "当前价格", "最近版本")
 }
 
 func isTaskHistorySearch(lower string) bool {
 	return containsAny(lower, "任务") &&
-		containsAny(lower, "结果", "记录", "历史", "执行记录", "运行记录", "上次", "之前", "我的", "我上次") &&
+		containsAny(lower, "结果", "记录", "历史", "执行记录", "运行记录", "上次", "之前") &&
 		containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里")
 }
 
 func isDiscussionHistorySearch(lower string) bool {
-	return containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史", "记录")
+	return containsAny(lower, "讨论") &&
+		containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") &&
+		containsAny(lower, "最近", "历史", "记录", "上次", "之前")
 }
 
 func isOpenAppCommand(lower string) bool {
 	if looksLikeQuestion(lower) {
 		return false
 	}
-	if containsAny(lower, "打开", "启动", "切到", "切换到") {
-		return true
-	}
 	trimmed := strings.TrimSpace(lower)
-	return strings.HasPrefix(trimmed, "open ") && !strings.HasPrefix(trimmed, "open source ")
+	for _, prefix := range []string{"切换到", "打开", "启动", "切到"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			target := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+			return target != "" && !isAbstractOpenTarget(target)
+		}
+	}
+	if strings.HasPrefix(trimmed, "open ") {
+		target := strings.TrimSpace(strings.TrimPrefix(trimmed, "open "))
+		return target != "" && !strings.HasPrefix(target, "source ") && !isAbstractOpenTarget(target)
+	}
+	return false
+}
+
+func isDiscussionProposal(lower string) bool {
+	if strings.HasPrefix(strings.TrimSpace(lower), "最近") {
+		return false
+	}
+	return containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演")
+}
+
+func isAbstractOpenTarget(target string) bool {
+	return containsAny(target, "思路", "计划", "方案", "正题", "话题", "方法", "机制", "流程", "想法", "方向")
 }
 
 func firstURL(value string) string {

@@ -98,11 +98,44 @@ func TestGenericTaskQueriesDoNotRouteToTaskHistory(t *testing.T) {
 	}
 }
 
+func TestLocalHistoryFalsePositivesFallBackToQA(t *testing.T) {
+	messages := []string{
+		"查一下我的任务怎么安排",
+		"最近讨论一下这个方案",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
 func TestBroadActionTextFallsBackToQA(t *testing.T) {
 	messages := []string{
 		"解释一下运行机制",
 		"制定执行计划",
 		"open source vector databases",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
+func TestAbstractOpenAppTextFallsBackToQA(t *testing.T) {
+	messages := []string{
+		"帮我打开思路",
+		"启动增长计划",
+		"切到正题",
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {
@@ -127,6 +160,41 @@ func TestYearOnlyFreshnessFallsBackToQA(t *testing.T) {
 			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
 			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
 				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
+func TestBareNetworkAndResearchWordsFallBackToQA(t *testing.T) {
+	messages := []string{
+		"上网课怎么保持专注",
+		"网上购物安全吗",
+		"调研方法怎么写",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
+func TestExplicitNetworkResearchSignals(t *testing.T) {
+	messages := []string{
+		"联网搜索 agent 如何落地",
+		"上网查 agent 如何落地",
+		"网上搜索 agent 如何落地",
+		"调研一下 agent 如何落地",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindResearch || route.Name != contract.IntentNameWebResearch || route.Scope != contract.ScopeNetwork || !route.AllowNetwork {
+				t.Fatalf("route = %#v, want research/web_research with network", route)
 			}
 		})
 	}
@@ -172,6 +240,94 @@ func TestForceKindNormalizesCasingAndWhitespace(t *testing.T) {
 			})
 			if route.Kind != contract.IntentKindResearch || route.Name != contract.IntentNameWebResearch {
 				t.Fatalf("forced route = %#v, want research/web_research", route)
+			}
+		})
+	}
+}
+
+func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
+	cases := []struct {
+		name        string
+		req         contract.AgentTurnRequest
+		wantKind    contract.IntentKind
+		wantName    string
+		wantScope   string
+		wantNetwork bool
+	}{
+		{
+			name: "control supplement with research",
+			req: contract.AgentTurnRequest{
+				Message:       "agent 如何落地",
+				ControlAction: contract.ControlSupplementWithResearch,
+			},
+			wantKind:    contract.IntentKindResearch,
+			wantName:    contract.IntentNameWebResearch,
+			wantScope:   contract.ScopeNetwork,
+			wantNetwork: true,
+		},
+		{
+			name: "force network scope",
+			req: contract.AgentTurnRequest{
+				Message:    "agent 如何落地",
+				ForceScope: contract.ScopeNetwork,
+			},
+			wantKind:    contract.IntentKindResearch,
+			wantName:    contract.IntentNameWebResearch,
+			wantScope:   contract.ScopeNetwork,
+			wantNetwork: true,
+		},
+		{
+			name: "allow network",
+			req: contract.AgentTurnRequest{
+				Message:      "agent 如何落地",
+				AllowNetwork: true,
+			},
+			wantKind:    contract.IntentKindResearch,
+			wantName:    contract.IntentNameWebResearch,
+			wantScope:   contract.ScopeNetwork,
+			wantNetwork: true,
+		},
+		{
+			name: "control continue local search",
+			req: contract.AgentTurnRequest{
+				Message:       "预算文件",
+				ControlAction: contract.ControlContinueLocalSearch,
+			},
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+		{
+			name: "force local scope",
+			req: contract.AgentTurnRequest{
+				Message:    "预算文件",
+				ForceScope: contract.ScopeLocal,
+			},
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+		{
+			name: "force kind wins over force scope",
+			req: contract.AgentTurnRequest{
+				Message:    "agent 如何落地",
+				ForceKind:  contract.IntentKindSearch,
+				ForceScope: contract.ScopeNetwork,
+			},
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			route := r.Route(context.Background(), tc.req)
+			if route.Kind != tc.wantKind || route.Name != tc.wantName || route.Scope != tc.wantScope || route.AllowNetwork != tc.wantNetwork {
+				t.Fatalf("route = %#v, want kind=%s name=%s scope=%s allow_network=%t", route, tc.wantKind, tc.wantName, tc.wantScope, tc.wantNetwork)
 			}
 		})
 	}
@@ -504,6 +660,62 @@ func TestClassifierKindNormalizesCasingAndWhitespace(t *testing.T) {
 				t.Fatalf("route = %#v, want kind=%s name=%s", route, tc.wantKind, tc.wantName)
 			}
 		})
+	}
+}
+
+func TestClassifierNameNormalizesCasingAndWhitespace(t *testing.T) {
+	cases := []struct {
+		name     string
+		decision contract.AgentRoute
+		wantName string
+	}{
+		{
+			name: "mixed case",
+			decision: contract.AgentRoute{
+				Kind:       contract.IntentKindSearch,
+				Name:       "Task_History_Search",
+				Query:      "任务记录",
+				Confidence: 0.9,
+			},
+			wantName: contract.IntentNameTaskHistorySearch,
+		},
+		{
+			name: "trimmed",
+			decision: contract.AgentRoute{
+				Kind:       contract.IntentKindSearch,
+				Name:       " task_history_search ",
+				Query:      "任务记录",
+				Confidence: 0.9,
+			},
+			wantName: contract.IntentNameTaskHistorySearch,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(fakeClassifier{ok: true, decision: tc.decision})
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.decision.Query})
+			if route.Kind != contract.IntentKindSearch || route.Name != tc.wantName {
+				t.Fatalf("route = %#v, want search/%s", route, tc.wantName)
+			}
+		})
+	}
+}
+
+func TestClassifierScopeNormalizesBeforeNetworkSanitization(t *testing.T) {
+	r := New(fakeClassifier{
+		ok: true,
+		decision: contract.AgentRoute{
+			Kind:         contract.IntentKindQA,
+			Name:         contract.IntentNameGeneralQA,
+			Query:        "解释一下 RAG",
+			Scope:        " Network ",
+			AllowNetwork: true,
+			Confidence:   0.9,
+		},
+	})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "解释一下 RAG"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA || route.Scope != "" || route.AllowNetwork {
+		t.Fatalf("route = %#v, want qa/general_qa without network fields", route)
 	}
 }
 
