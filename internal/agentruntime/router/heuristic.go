@@ -73,7 +73,9 @@ func hasFreshnessSignal(lower string) bool {
 }
 
 func isTaskHistorySearch(lower string) bool {
-	return containsAny(lower, "任务", "执行记录", "运行记录", "任务结果") && containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里")
+	return containsAny(lower, "任务") &&
+		containsAny(lower, "结果", "记录", "历史", "执行记录", "运行记录", "上次", "之前", "我的", "我上次") &&
+		containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里")
 }
 
 func isDiscussionHistorySearch(lower string) bool {

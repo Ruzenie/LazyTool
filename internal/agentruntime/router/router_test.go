@@ -85,6 +85,19 @@ func TestLocalHistorySignalsBeatActionAndFreshness(t *testing.T) {
 	}
 }
 
+func TestGenericTaskQueriesDoNotRouteToTaskHistory(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "查一下今年有什么任务管理工具"})
+	if route.Kind == contract.IntentKindSearch && route.Name == contract.IntentNameTaskHistorySearch {
+		t.Fatalf("generic task tool route = %#v, want not task_history_search", route)
+	}
+
+	route = r.Route(context.Background(), contract.AgentTurnRequest{Message: "查一下任务怎么运行"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("task explanation route = %#v, want qa/general_qa", route)
+	}
+}
+
 func TestForceKindOverridesClassifier(t *testing.T) {
 	r := New(fakeClassifier{
 		ok: true,
