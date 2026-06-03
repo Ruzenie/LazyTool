@@ -232,6 +232,36 @@ func TestLocalMachineSearchBeatsFreshness(t *testing.T) {
 	}
 }
 
+func TestLocalSearchHintsCannotBeOverriddenByClassifierResearch(t *testing.T) {
+	cases := []struct {
+		message  string
+		wantName string
+	}{
+		{"找一下我电脑里的文件", contract.IntentNameLocalMachineSearch},
+		{"我上次的任务结果在哪", contract.IntentNameTaskHistorySearch},
+		{"找今年的讨论记录", contract.IntentNameDiscussionHistorySearch},
+	}
+	r := New(fakeClassifier{
+		ok: true,
+		decision: contract.AgentRoute{
+			Kind:         contract.IntentKindResearch,
+			Name:         contract.IntentNameWebResearch,
+			Query:        "external query",
+			Scope:        contract.ScopeNetwork,
+			AllowNetwork: true,
+			Confidence:   0.95,
+		},
+	})
+	for _, tc := range cases {
+		t.Run(tc.message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
+			if route.Kind != contract.IntentKindSearch || route.Name != tc.wantName || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+				t.Fatalf("route = %#v, want search/%s local without network", route, tc.wantName)
+			}
+		})
+	}
+}
+
 func TestBareComputerSignalFallsBackToQA(t *testing.T) {
 	r := New(fakeClassifier{ok: false})
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "查电脑配置推荐"})
@@ -358,6 +388,17 @@ func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
 			wantNetwork: false,
 		},
 		{
+			name: "control select search target",
+			req: contract.AgentTurnRequest{
+				Message:       "选这个结果",
+				ControlAction: contract.ControlSelectSearchTarget,
+			},
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+		{
 			name: "force kind wins over force scope",
 			req: contract.AgentTurnRequest{
 				Message:    "agent 如何落地",
@@ -378,6 +419,56 @@ func TestRoutingControlsOverrideDefaultRoute(t *testing.T) {
 				t.Fatalf("route = %#v, want kind=%s name=%s scope=%s allow_network=%t", route, tc.wantKind, tc.wantName, tc.wantScope, tc.wantNetwork)
 			}
 		})
+	}
+}
+
+func TestControlRetryPipelineUsesPreviousRoute(t *testing.T) {
+	previous := contract.AgentRoute{
+		Kind:         contract.IntentKindSearch,
+		Name:         contract.IntentNameLocalMachineSearch,
+		Query:        "预算文件",
+		Scope:        contract.ScopeNetwork,
+		AllowNetwork: true,
+		Confidence:   0.8,
+	}
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message:       "重试",
+		ControlAction: contract.ControlRetryPipeline,
+		Context:       &contract.AgentTurnContext{PreviousRoute: &previous},
+	})
+	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch || route.Query != "预算文件" || route.Scope != contract.ScopeLocal || route.AllowNetwork || route.Reason != "retry pipeline" {
+		t.Fatalf("retry route = %#v, want sanitized previous route", route)
+	}
+}
+
+func TestControlRetryPipelineMissingPreviousRouteFallsBackToQA(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message:       "重试",
+		ControlAction: contract.ControlRetryPipeline,
+	})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA || route.Reason != "missing previous route" {
+		t.Fatalf("retry without previous route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestControlSelectSearchTargetPreservesPreviousSearch(t *testing.T) {
+	previous := contract.AgentRoute{
+		Kind:       contract.IntentKindSearch,
+		Name:       contract.IntentNameDiscussionHistorySearch,
+		Query:      "索引方案",
+		Scope:      contract.ScopeLocal,
+		Confidence: 0.7,
+	}
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message:       "选这个结果",
+		ControlAction: contract.ControlSelectSearchTarget,
+		Context:       &contract.AgentTurnContext{PreviousRoute: &previous},
+	})
+	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameDiscussionHistorySearch || route.Query != "索引方案" || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+		t.Fatalf("select target route = %#v, want previous search route", route)
 	}
 }
 

@@ -69,6 +69,10 @@ func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) 
 	query := strings.TrimSpace(req.Message)
 	scope := normalizeScope(req.ForceScope)
 	switch {
+	case req.ControlAction == contract.ControlRetryPipeline:
+		return routeForRetryPipeline(req), true
+	case req.ControlAction == contract.ControlSelectSearchTarget:
+		return routeForSelectSearchTarget(req), true
 	case req.ControlAction == contract.ControlSupplementWithResearch || scope == contract.ScopeNetwork:
 		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "controlled research route"}, true
 	case req.ControlAction == contract.ControlContinueLocalSearch || scope == contract.ScopeLocal:
@@ -78,6 +82,48 @@ func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) 
 	default:
 		return contract.AgentRoute{}, false
 	}
+}
+
+func routeForRetryPipeline(req contract.AgentTurnRequest) contract.AgentRoute {
+	if req.Context == nil || req.Context.PreviousRoute == nil {
+		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: strings.TrimSpace(req.Message), Reason: "missing previous route", Confidence: 0.2}
+	}
+	return normalizeControlledRoute(req, *req.Context.PreviousRoute, "retry pipeline")
+}
+
+func routeForSelectSearchTarget(req contract.AgentTurnRequest) contract.AgentRoute {
+	route := contract.AgentRoute{
+		Kind:       contract.IntentKindSearch,
+		Name:       contract.IntentNameLocalMachineSearch,
+		Query:      strings.TrimSpace(req.Message),
+		Scope:      contract.ScopeLocal,
+		Confidence: 1,
+	}
+	if req.Context != nil && req.Context.PreviousRoute != nil && normalizeRouteKind(req.Context.PreviousRoute.Kind) == contract.IntentKindSearch {
+		route = *req.Context.PreviousRoute
+	}
+	return normalizeControlledRoute(req, route, "select search target")
+}
+
+func normalizeControlledRoute(req contract.AgentTurnRequest, route contract.AgentRoute, reason string) contract.AgentRoute {
+	route.Query = strings.TrimSpace(route.Query)
+	if route.Query == "" {
+		route.Query = strings.TrimSpace(req.Message)
+	}
+	if normalizedKind := normalizeRouteKind(route.Kind); normalizedKind == "" {
+		route.Kind = contract.IntentKindQA
+		route.Name = contract.IntentNameGeneralQA
+	} else {
+		route.Kind = normalizedKind
+		route.Name = normalizeRouteName(route.Name)
+		if route.Name == "" || !contract.KnownIntentName(route.Name) || !nameCompatibleWithKind(route.Kind, route.Name) {
+			route.Name = defaultName(route.Kind)
+		}
+	}
+	route.Reason = reason
+	route.Scope = normalizeScope(route.Scope)
+	sanitizeNetworkFields(&route)
+	return route
 }
 
 func routeFromHint(req contract.AgentTurnRequest, hint HeuristicHint) contract.AgentRoute {
@@ -98,6 +144,9 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 		route.Kind = normalizedKind
 	}
 	route.Name = normalizeRouteName(route.Name)
+	if isLocalSearchHint(hint) && (route.Kind == contract.IntentKindResearch || normalizeScope(route.Scope) == contract.ScopeNetwork || route.AllowNetwork) {
+		return routeFromHint(req, hint)
+	}
 	if route.Name == "" || !contract.KnownIntentName(route.Name) {
 		route.Name = defaultName(route.Kind)
 	}
@@ -116,6 +165,10 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	route.Scope = normalizeScope(route.Scope)
 	sanitizeNetworkFields(&route)
 	return route
+}
+
+func isLocalSearchHint(hint HeuristicHint) bool {
+	return hint.Kind == contract.IntentKindSearch && hint.Scope == contract.ScopeLocal && hint.Name != ""
 }
 
 func normalizeRouteKind(kind contract.IntentKind) contract.IntentKind {
