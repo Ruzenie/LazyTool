@@ -3,11 +3,13 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -54,5 +56,153 @@ func TestAgentSearchStreamEmitsStartedAndDone(t *testing.T) {
 	}
 	if !sawDone {
 		t.Fatalf("stream must end with a 'done' event, got %v", types)
+	}
+}
+
+// streamDoneResponse drives the unified stream endpoint and returns the
+// response carried by the terminal "done" event.
+func streamDoneResponse(t *testing.T, server *Server, body string) AgentChatResponse {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/search-stream", bytes.NewBufferString(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var done struct {
+		Response AgentChatResponse `json:"response"`
+	}
+	var sawDone bool
+	scanner := bufio.NewScanner(rec.Body)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(line, &probe); err != nil {
+			t.Fatalf("invalid ndjson line %q: %v", line, err)
+		}
+		var kind string
+		_ = json.Unmarshal(probe["type"], &kind)
+		if kind == "done" {
+			sawDone = true
+			if err := json.Unmarshal(line, &done); err != nil {
+				t.Fatalf("decode done event: %v", err)
+			}
+		}
+	}
+	if !sawDone {
+		t.Fatal("stream produced no done event")
+	}
+	return done.Response
+}
+
+func newRoutingTestServer(t *testing.T, routerJSON string) *Server {
+	t.Helper()
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { searchStore.Close() })
+	return &Server{
+		searchStore:  searchStore,
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		},
+		llmClient: &discussionMockLLM{responses: []string{routerJSON}},
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+}
+
+func TestAgentSearchStreamRoutesResearchIntent(t *testing.T) {
+	server := newRoutingTestServer(t, `{"intent":"research","query":"业界主流向量数据库"}`)
+	response := streamDoneResponse(t, server, `{"message":"调研下业界主流的向量数据库"}`)
+	if response.Pipeline != string(AgentIntentResearch) || response.ResearchRunID == "" {
+		t.Fatalf("expected research route, got %#v", response)
+	}
+}
+
+func TestAgentSearchStreamRoutesQAIntent(t *testing.T) {
+	server := newRoutingTestServer(t, `{"intent":"qa","query":"什么是 RAG"}`)
+	response := streamDoneResponse(t, server, `{"message":"什么是 RAG"}`)
+	if response.Pipeline != string(AgentIntentQA) {
+		t.Fatalf("expected qa route, got pipeline=%q", response.Pipeline)
+	}
+	if response.SearchPerformed {
+		t.Fatalf("qa intent must not perform search: %#v", response)
+	}
+}
+
+func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
+	server := newRoutingTestServer(t, `{"intent":"search","query":"搜索引擎任务历史"}`)
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := server.searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.searchStore.ReplaceDocument(search.Document{
+		ID:          "doc-search",
+		SourceID:    source.ID,
+		URI:         "lazytool://knowledge/search-engine",
+		Title:       "搜索引擎",
+		ContentHash: "h",
+		Metadata:    `{"type":"knowledge"}`,
+	}, []search.Chunk{{
+		ID:         "doc-search-chunk",
+		DocumentID: "doc-search",
+		Heading:    "搜索引擎",
+		Text:       "搜索引擎任务历史 使用 FTS5 索引",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/search-stream", bytes.NewBufferString(`{"message":"搜索引擎任务历史"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var sawStep, sawDone bool
+	var pipeline string
+	scanner := bufio.NewScanner(rec.Body)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var event map[string]json.RawMessage
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatalf("invalid ndjson %q: %v", line, err)
+		}
+		var kind string
+		_ = json.Unmarshal(event["type"], &kind)
+		switch kind {
+		case "step":
+			sawStep = true
+		case "done":
+			sawDone = true
+			var done struct {
+				Response AgentChatResponse `json:"response"`
+			}
+			if err := json.Unmarshal(line, &done); err != nil {
+				t.Fatalf("decode done: %v", err)
+			}
+			pipeline = done.Response.Pipeline
+		}
+	}
+	if !sawStep {
+		t.Fatal("search intent must stream at least one step event")
+	}
+	if !sawDone || pipeline != string(AgentIntentSearch) {
+		t.Fatalf("expected search done event, sawDone=%v pipeline=%q", sawDone, pipeline)
 	}
 }

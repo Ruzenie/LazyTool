@@ -13,13 +13,6 @@ type searchQueryExpansion struct {
 	Queries []string `json:"queries"`
 }
 
-type researchRouteDecision struct {
-	Intent     string  `json:"intent"`
-	Query      string  `json:"query"`
-	Confidence float64 `json:"confidence"`
-	Reason     string  `json:"reason"`
-}
-
 func (s *Server) deepSearchEnabled() bool {
 	if s == nil || s.cfg == nil {
 		return false
@@ -55,65 +48,6 @@ func (s *Server) aiRerankEnabled() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.RerankEnabled
-}
-
-func (s *Server) refineResearchRouteWithLLM(ctx context.Context, message string, route AgentRoute) AgentRoute {
-	if route.Intent == AgentIntentAction || route.Intent == AgentIntentWorkflow || route.Intent == AgentIntentMixed {
-		return route
-	}
-	message = strings.TrimSpace(message)
-	if message == "" {
-		return route
-	}
-	if s.shouldRouteToResearch(message, route) {
-		route.Intent = AgentIntentResearch
-		route.Query = message
-		route.Steps = nil
-		return route
-	}
-
-	lower := strings.ToLower(message)
-	if route.Intent == AgentIntentSearch && (looksLikeLocalLazyToolSearch(lower) || isLocalFileSearchIntent(message)) {
-		return route
-	}
-
-	s.cfgMu.RLock()
-	llmClient := s.llmClient
-	var providerName, model string
-	if s.cfg != nil {
-		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
-	}
-	s.cfgMu.RUnlock()
-	if llmClient == nil || providerName == "" || model == "" {
-		return route
-	}
-
-	system := `你是 LazyTool 的联网研究路由器。只返回 JSON，不要 Markdown，不要解释。
-格式：{"intent":"research|keep","query":"用于联网研究的原始问题或改写问题","confidence":0.0,"reason":"简短原因"}
-判断任务：识别用户是否需要联网研究。
-必须返回 intent=research 的情况：
-- 需要外部网页、当前资料、竞品/产品/技术/论文/学术调研、GitHub/开源项目对比、引用来源、方案调研。
-必须返回 intent=keep 的情况：
-- 打开/关闭/运行/终止应用或进程。
-- 创建工作流、发起讨论、派发任务。
-- 查 LazyTool、本地项目、本地文件、本地模块、设置、配置、历史讨论、任务记录的位置或内容。
-- 普通闲聊或不需要外部资料的问题。
-只有较确定需要联网资料时才返回 research。`
-	prompt := "用户输入：" + message + "\n当前规则路由：" + string(route.Intent)
-	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 220)
-	if err != nil {
-		return route
-	}
-	var decision researchRouteDecision
-	if err := json.Unmarshal([]byte(extractJSONObject(text)), &decision); err != nil {
-		return route
-	}
-	if strings.EqualFold(strings.TrimSpace(decision.Intent), string(AgentIntentResearch)) && decision.Confidence >= 0.55 {
-		route.Intent = AgentIntentResearch
-		route.Query = firstNonEmpty(decision.Query, message)
-		route.Steps = nil
-	}
-	return route
 }
 
 func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []string {
@@ -153,7 +87,10 @@ func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []st
 func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
-	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	var providerName, model string
+	if s.cfg != nil {
+		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	}
 	s.cfgMu.RUnlock()
 	if llmClient == nil || providerName == "" {
 		return AgentChatResponse{}, false

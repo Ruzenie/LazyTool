@@ -38,44 +38,32 @@ func filterAgentActionsForMessage(message string, actions []AgentAction) []Agent
 	return cleaned
 }
 
+// automationRequestAllowedByMessage is a safety gate, not an intent classifier.
+// The LLM router already decided this turn is an action; here we only refuse
+// automation_requests that lack the data needed to execute safely. We do NOT
+// require the message to contain matching keywords — re-deriving intent from
+// phrasing is exactly what the unified router replaced.
 func automationRequestAllowedByMessage(message string, action AgentAction) bool {
-	lower := strings.ToLower(strings.TrimSpace(message))
+	_ = message
 	capability := strings.ToLower(strings.TrimSpace(action.Payload["capability"]))
 	switch capability {
-	case "lark.open_search":
-		return containsAny(lower, "飞书", "lark", "feishu", "多维表", "云文档", "妙记")
 	case "browser.open_url":
-		return firstURL(message) != ""
+		// Never open a URL unless the payload carries a valid one.
+		return firstURL(action.Payload["url"]) != ""
 	case "macos.open_app":
-		target := strings.ToLower(strings.TrimSpace(action.Payload["target"]))
-		if target == "" {
-			return false
-		}
-		return containsAny(lower, "打开"+target, "启动"+target, "切到"+target, "open "+target)
-	case "dev.run_cli_task", "shortcut.run", "macos.read_frontmost_context":
-		return containsAny(lower, "执行", "运行", "快捷指令", "读取当前", "当前窗口", "前台")
+		// An app target is required to act.
+		return strings.TrimSpace(action.Payload["target"]) != ""
 	default:
 		return true
 	}
 }
 
+// ensureAgentIntentActions applies the safety filter and fills in missing
+// payload defaults for actions the router already produced. It does NOT
+// synthesize new actions from message keywords: deciding that a turn wants a
+// discussion is the router's job, not a phrasing heuristic here.
 func ensureAgentIntentActions(message string, actions []AgentAction) []AgentAction {
 	actions = filterAgentActionsForMessage(message, actions)
-	lower := strings.ToLower(message)
-	wantsDiscussion := containsAny(lower, "讨论", "共识", "评审", "头脑风暴") ||
-		(containsAny(lower, "方案") && containsAny(lower, "创建", "新建", "开始", "发起", "讨论"))
-	wantsCreateDiscussion := wantsDiscussion && containsAny(lower, "创建", "新建", "开始", "发起", "建一个", "开一个", "讨论一下", "讨论下")
-	hasStartDiscussion := hasAction(actions, "start_discussion", "")
-	if wantsCreateDiscussion && !hasAction(actions, "navigate", "discussion") {
-		actions = append([]AgentAction{{Type: "navigate", Target: "discussion", Payload: map[string]string{}}}, actions...)
-	}
-	if wantsCreateDiscussion && !hasStartDiscussion {
-		actions = append(actions, AgentAction{Type: "start_discussion", Payload: map[string]string{}})
-		hasStartDiscussion = true
-	}
-	if !hasStartDiscussion {
-		return actions
-	}
 	for index := range actions {
 		if actions[index].Type != "start_discussion" {
 			continue
@@ -91,18 +79,6 @@ func ensureAgentIntentActions(message string, actions []AgentAction) []AgentActi
 		}
 	}
 	return filterAgentActionsForMessage(message, actions)
-}
-
-func hasAction(actions []AgentAction, actionType string, target string) bool {
-	for _, action := range actions {
-		if action.Type != actionType {
-			continue
-		}
-		if target == "" || action.Target == target {
-			return true
-		}
-	}
-	return false
 }
 
 func inferDiscussionTopic(message string) string {

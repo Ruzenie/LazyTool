@@ -1,33 +1,77 @@
 package api
 
-import "testing"
+import (
+	"context"
+	"testing"
 
-func TestRouteAgentRequestClassifiesCorePipelines(t *testing.T) {
-	cases := []struct {
-		message string
-		intent  AgentPipelineIntent
-	}{
-		{"帮我看下 LazyTool 的工具模块", AgentIntentSearch},
-		{"帮我找下实验一", AgentIntentSearch},
-		{"停止其他应用", AgentIntentAction},
-		{"发起一个讨论评审搜索方案", AgentIntentWorkflow},
-		{"解释一下 BM25 是什么", AgentIntentQA},
-		{"找一下搜索模块然后打开设置", AgentIntentMixed},
+	"github.com/ruzenie/lazy-tool/internal/config"
+)
+
+func TestNormalizeRoutedIntentMapsKnownPipelines(t *testing.T) {
+	cases := map[string]AgentPipelineIntent{
+		"qa":       AgentIntentQA,
+		"search":   AgentIntentSearch,
+		"action":   AgentIntentAction,
+		"research": AgentIntentResearch,
+		"  QA  ":   AgentIntentQA,
+		"":         "",
+		"weird":    "",
 	}
-	for _, tc := range cases {
-		route := RouteAgentRequest(tc.message)
-		if route.Intent != tc.intent {
-			t.Fatalf("%q intent = %s, want %s route=%#v", tc.message, route.Intent, tc.intent, route)
+	for input, want := range cases {
+		if got := normalizeRoutedIntent(input); got != want {
+			t.Fatalf("normalizeRoutedIntent(%q) = %q, want %q", input, got, want)
 		}
 	}
 }
 
-func TestRouteAgentRequestActionBeatsSearchForStopRequests(t *testing.T) {
-	route := RouteAgentRequest("帮我查一下哪些应用可以停止，然后停止其他应用")
-	if route.Intent != AgentIntentMixed {
-		t.Fatalf("compound search/action should be mixed, got %#v", route)
+func TestHeuristicFallbackRouteUsesStructuralSignalsOnly(t *testing.T) {
+	cases := []struct {
+		message string
+		intent  AgentPipelineIntent
+	}{
+		// Knowledge questions must NOT be dragged into search just because they
+		// mention engineering words like "模块" or "agent" — they default to qa.
+		{"agent 如何落地", AgentIntentQA},
+		{"什么是 RAG", AgentIntentQA},
+		{"帮我看下搜索模块", AgentIntentQA},
+		// Structural signals (real URL, real PID) are the only action triggers.
+		{"打开 https://example.com", AgentIntentAction},
+		{"终止 PID 1234", AgentIntentAction},
 	}
-	if len(route.Steps) < 2 || route.Steps[0].Intent != AgentIntentSearch || route.Steps[1].Intent != AgentIntentAction {
-		t.Fatalf("bad mixed steps: %#v", route.Steps)
+	for _, tc := range cases {
+		if route := heuristicFallbackRoute(tc.message); route.Intent != tc.intent {
+			t.Fatalf("%q fallback intent = %s, want %s", tc.message, route.Intent, tc.intent)
+		}
+	}
+}
+
+func TestClassifyAgentIntentParsesLLMDecision(t *testing.T) {
+	server := &Server{
+		llmClient: &discussionMockLLM{
+			responses: []string{`{"intent":"qa","query":"什么是 agent","reason":"知识性"}`},
+		},
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	route, ok := server.classifyAgentIntent(context.Background(), "agent 如何落地", nil)
+	if !ok {
+		t.Fatal("expected classification to succeed")
+	}
+	if route.Intent != AgentIntentQA {
+		t.Fatalf("intent = %s, want qa", route.Intent)
+	}
+	if route.Query != "什么是 agent" {
+		t.Fatalf("query = %q, want 什么是 agent", route.Query)
+	}
+}
+
+func TestClassifyAgentIntentFailsWithoutLLM(t *testing.T) {
+	server := &Server{}
+	if _, ok := server.classifyAgentIntent(context.Background(), "随便问一句", nil); ok {
+		t.Fatal("expected classification to fail without a configured LLM")
 	}
 }

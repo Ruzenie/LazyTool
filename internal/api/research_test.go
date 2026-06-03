@@ -26,7 +26,19 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer searchStore.Close()
-	server := &Server{searchStore: searchStore, researchRuns: NewResearchRunStore()}
+	server := &Server{
+		searchStore:  searchStore,
+		researchRuns: NewResearchRunStore(),
+		llmClient: &discussionMockLLM{
+			responses: []string{`{"intent":"research","query":"deep research agent 架构资料"}`},
+		},
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
 	server.researchRunner = func(ctx context.Context, runID string, req ResearchRunCreateRequest) {}
 
 	body, _ := json.Marshal(AgentChatRequest{
@@ -90,36 +102,8 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 		t.Fatalf("research run not created from original query: ok=%v run=%#v", ok, run)
 	}
 	calls := server.llmClient.(*discussionMockLLM).lastCalls()
-	if len(calls) != 1 || !strings.Contains(calls[0].system, "联网研究路由器") {
-		t.Fatalf("expected one research router LLM call, got %#v", calls)
-	}
-}
-
-func TestLLMResearchRouterCannotOverrideLocalSearchIntent(t *testing.T) {
-	llm := &discussionMockLLM{
-		responses: []string{`{"intent":"research","query":"wrong","confidence":0.99}`},
-	}
-	server := &Server{
-		llmClient: llm,
-		cfg: &config.Config{
-			Providers: map[string]config.Provider{
-				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
-			},
-			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
-		},
-	}
-
-	route := server.refineResearchRouteWithLLM(
-		context.Background(),
-		"帮我找一下 LazyTool 的搜索模块在哪里",
-		AgentRoute{Intent: AgentIntentSearch, Query: "帮我找一下 LazyTool 的搜索模块在哪里"},
-	)
-
-	if route.Intent != AgentIntentSearch {
-		t.Fatalf("LLM router must not override local search intent: %#v", route)
-	}
-	if calls := llm.lastCalls(); len(calls) != 0 {
-		t.Fatalf("local search route should not call LLM router, got %#v", calls)
+	if len(calls) != 1 || !strings.Contains(calls[0].system, "意图路由") {
+		t.Fatalf("expected one intent router LLM call, got %#v", calls)
 	}
 }
 

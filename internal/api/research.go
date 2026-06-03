@@ -1423,34 +1423,6 @@ func (s *Server) startAgentResearchResponse(ctx context.Context, req AgentChatRe
 	return response
 }
 
-func (s *Server) shouldRouteToResearch(message string, route AgentRoute) bool {
-	if route.Intent == AgentIntentAction || route.Intent == AgentIntentWorkflow || route.Intent == AgentIntentMixed {
-		return false
-	}
-	text := strings.ToLower(strings.TrimSpace(message))
-	if text == "" {
-		return false
-	}
-	if containsAny(text, "联网", "网上", "网络", "web", "internet", "github", "论文", "paper", "arxiv", "调研") &&
-		!containsAny(text, "lazytool", "偷懒工具", "internal/", ".go", ".swift", "本地文件", "本地模块") {
-		return true
-	}
-	if looksLikeLocalLazyToolSearch(text) {
-		return false
-	}
-	return containsAny(text,
-		"联网", "网上", "网络", "web", "internet", "github", "论文", "paper", "arxiv", "资料", "调研", "引用", "来源",
-		"最新", "2025", "2026", "产品方案", "技术方案", "学术",
-	)
-}
-
-func looksLikeLocalLazyToolSearch(text string) bool {
-	return containsAny(text,
-		"lazytool", "偷懒工具", "本地", "文件", "目录", "模块", "设置", "配置", "任务", "讨论", "internal/",
-		".go", ".swift", ".md", ".json", "实验一", "在哪里", "在哪", "位置",
-	)
-}
-
 func (s *Server) runResearchAsync(ctx context.Context, runID string, req ResearchRunCreateRequest) {
 	if s.researchRunner != nil {
 		s.researchRunner(ctx, runID, req)

@@ -66,13 +66,6 @@ struct TaskViewModelTests {
 
 @Suite("AppAgent Search UI Tests")
 struct AppAgentSearchUITests {
-    @Test("network research prompts do not use local search stream")
-    func networkResearchPromptsDoNotUseLocalSearchStream() {
-        #expect(AppAgentSearchIntent.shouldSearch("联网调研 deep research agent 架构资料"))
-        #expect(!AppAgentSearchIntent.shouldUseLocalSearchStream("联网调研 deep research agent 架构资料"))
-        #expect(AppAgentSearchIntent.shouldUseLocalSearchStream("帮我找一下 LazyTool 的搜索模块在哪里"))
-    }
-
     @Test("search progress uses query, source search, evidence filtering, and thinking stages")
     func searchProgressStagesForPromptAndKnowledge() {
         let progress = AppAgentSearchProgress.started(
@@ -137,11 +130,6 @@ struct AppAgentSearchUITests {
         #expect(AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: sources))
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: false, sources: sources))
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: []))
-    }
-
-    @Test("search intent recognizes shortened find wording")
-    func searchIntentRecognizesShortenedFindWording() {
-        #expect(AppAgentSearchIntent.shouldSearch("帮我找下实验一"))
     }
 
     @Test("media renderer accepts remote URLs and base64 data URLs")
@@ -483,28 +471,6 @@ struct AppAgentSearchUITests {
         #expect(event.payload?.weakClaimTexts == ["证据主题匹配较弱的结论"])
     }
 
-    @Test("agent response decodes mixed pipeline plan")
-    func agentResponseDecodesMixedPipelinePlan() throws {
-        let data = """
-        {
-          "message": "ok",
-          "actions": [],
-          "knowledge": [],
-          "search_performed": true,
-          "needs_selection": false,
-          "pipeline": "mixed",
-          "plan": [
-            {"intent": "search", "query": "工具模块"},
-            {"intent": "action", "query": "打开设置"}
-          ]
-        }
-        """.data(using: .utf8)!
-
-        let response = try JSONDecoder.lazyTool.decode(AppAgentResponse.self, from: data)
-
-        #expect(response.pipeline == "mixed")
-        #expect(response.plan.map(\.intent) == ["search", "action"])
-    }
 }
 
 @Suite("HostedAgentSession Tests")

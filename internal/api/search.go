@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -423,15 +421,6 @@ func expandedRankTerms(queries []string) []string {
 
 func expandedHitRank(hit search.Hit, terms []string) int {
 	rank := 0
-	if hit.SourceType == string(search.SourceApp) && strings.HasPrefix(hit.URI, "lazytool://project-structure/") {
-		rank += 20
-		if strings.Contains(hit.URI, "/") {
-			rank += 10
-		}
-		if strings.TrimSpace(hit.RelativePath) != "" {
-			rank += 15
-		}
-	}
 	title := strings.ToLower(hit.Title)
 	path := strings.ToLower(hit.RelativePath)
 	snippet := strings.ToLower(hit.Snippet)
@@ -665,7 +654,6 @@ func (s *Server) appSearchDocuments(now time.Time) []appSearchDocument {
 			Metadata:   `{"type":"knowledge"}`,
 		})
 	}
-	documents = append(documents, s.projectStructureDocuments(now)...)
 	if s.store != nil {
 		if devices, err := s.store.ListDevices(); err == nil {
 			for _, device := range devices {
@@ -768,203 +756,6 @@ func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
 		}
 	}
 	return s.agentKnowledge()
-}
-
-func (s *Server) projectStructureDocuments(now time.Time) []appSearchDocument {
-	root := s.projectRoot()
-	if root == "" {
-		return nil
-	}
-	groups := map[string][]string{}
-	directories := map[string][]string{}
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if entry.IsDir() {
-			if path != root && search.ShouldSkipDirName(entry.Name()) {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !search.IsTextLikePath(path) {
-			return nil
-		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		relative = filepath.ToSlash(relative)
-		top := strings.Split(relative, "/")[0]
-		if top == "" {
-			return nil
-		}
-		groups[top] = append(groups[top], relative)
-		dir := filepath.ToSlash(filepath.Dir(relative))
-		for dir != "." && dir != "" {
-			directories[dir] = append(directories[dir], relative)
-			parent := filepath.ToSlash(filepath.Dir(dir))
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-		return nil
-	})
-	if err != nil || len(groups) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(groups))
-	for key := range groups {
-		keys = append(keys, key)
-	}
-	sortStrings(keys)
-	documents := make([]appSearchDocument, 0, len(keys))
-	for _, key := range keys {
-		paths := groups[key]
-		sortStrings(paths)
-		if len(paths) > 300 {
-			paths = paths[:300]
-		}
-		title := "项目结构 " + key
-		documents = append(documents, appSearchDocument{
-			URI:        "lazytool://project-structure/" + key,
-			Title:      title,
-			Content:    strings.Join(append([]string{title}, paths...), "\n"),
-			ModifiedAt: now,
-			Metadata:   `{"type":"project_structure"}`,
-		})
-	}
-	dirKeys := make([]string, 0, len(directories))
-	for key := range directories {
-		dirKeys = append(dirKeys, key)
-	}
-	sortProjectDirectories(dirKeys)
-	for _, key := range dirKeys {
-		paths := uniqueStrings(directories[key])
-		sortStrings(paths)
-		if len(paths) > 120 {
-			paths = paths[:120]
-		}
-		title := "项目目录 " + key
-		documents = append(documents, appSearchDocument{
-			URI:        "lazytool://project-structure/" + key,
-			Title:      title,
-			Content:    strings.Join(append([]string{title, key}, paths...), "\n"),
-			ModifiedAt: now,
-			Metadata:   projectDirectoryMetadata(key, len(paths)),
-		})
-	}
-	return documents
-}
-
-func (s *Server) projectRoot() string {
-	candidates := []string{}
-	if s != nil {
-		if cfgPath := strings.TrimSpace(s.cfgPath); cfgPath != "" {
-			candidates = append(candidates, filepath.Dir(cfgPath))
-		}
-		if s.cfg != nil && strings.TrimSpace(s.cfg.Server.DataDir) != "" {
-			candidates = append(candidates, s.cfg.Server.DataDir)
-		}
-	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, cwd)
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Dir(exe))
-	}
-	for _, candidate := range candidates {
-		if root := findProjectRoot(candidate); root != "" {
-			return root
-		}
-	}
-	return ""
-}
-
-func findProjectRoot(start string) string {
-	start = strings.TrimSpace(start)
-	if start == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(start)
-	if err != nil {
-		return ""
-	}
-	if info, err := os.Stat(abs); err == nil && !info.IsDir() {
-		abs = filepath.Dir(abs)
-	}
-	if root := nearestAncestorWithMarker(abs, ".git"); root != "" {
-		return root
-	}
-	if root := nearestAncestorWithMarker(abs, "go.mod"); root != "" {
-		return root
-	}
-	if root := nearestAncestorWithMarker(abs, "Package.swift"); root != "" {
-		return root
-	}
-	return ""
-}
-
-func nearestAncestorWithMarker(start string, marker string) string {
-	start = strings.TrimSpace(start)
-	if start == "" || strings.TrimSpace(marker) == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(start)
-	if err != nil {
-		return ""
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(abs, marker)); err == nil {
-			return abs
-		}
-		parent := filepath.Dir(abs)
-		if parent == abs {
-			return ""
-		}
-		abs = parent
-	}
-}
-
-func sortStrings(values []string) {
-	sort.SliceStable(values, func(i, j int) bool {
-		return values[i] < values[j]
-	})
-}
-
-func sortProjectDirectories(values []string) {
-	sort.SliceStable(values, func(i, j int) bool {
-		leftDepth := strings.Count(values[i], "/")
-		rightDepth := strings.Count(values[j], "/")
-		if leftDepth != rightDepth {
-			return leftDepth < rightDepth
-		}
-		return values[i] < values[j]
-	})
-}
-
-func projectDirectoryMetadata(relativePath string, size int) string {
-	metadata := struct {
-		Type         string `json:"type"`
-		Kind         string `json:"kind"`
-		RelativePath string `json:"relative_path"`
-		ParentPath   string `json:"parent_path,omitempty"`
-		FileName     string `json:"file_name"`
-		Size         int    `json:"size"`
-	}{
-		Type:         "project_structure",
-		Kind:         "folder",
-		RelativePath: relativePath,
-		ParentPath:   filepath.ToSlash(filepath.Dir(relativePath)),
-		FileName:     filepath.Base(relativePath),
-		Size:         size,
-	}
-	if metadata.ParentPath == "." {
-		metadata.ParentPath = ""
-	}
-	raw, _ := json.Marshal(metadata)
-	return string(raw)
 }
 
 func appDiscussionDocuments(session discussion.DiscussionSession, fallback time.Time) []appSearchDocument {

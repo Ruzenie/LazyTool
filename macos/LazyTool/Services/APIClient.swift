@@ -871,7 +871,6 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let needsSelection: Bool
     public let searchChoices: [SearchChoice]
     public let pipeline: String?
-    public let plan: [AppAgentPipelineStep]
     public let searchSteps: [AppAgentBackendSearchStep]
     public let memory: AppAgentMemory
 
@@ -885,7 +884,6 @@ public struct AppAgentResponse: Decodable, Equatable {
         case needsSelection = "needs_selection"
         case searchChoices = "search_choices"
         case pipeline
-        case plan
         case searchSteps = "search_steps"
         case memory
     }
@@ -900,7 +898,6 @@ public struct AppAgentResponse: Decodable, Equatable {
         needsSelection: Bool = false,
         searchChoices: [SearchChoice] = [],
         pipeline: String? = nil,
-        plan: [AppAgentPipelineStep] = [],
         searchSteps: [AppAgentBackendSearchStep] = [],
         memory: AppAgentMemory = AppAgentMemory()
     ) {
@@ -913,7 +910,6 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.needsSelection = needsSelection
         self.searchChoices = searchChoices
         self.pipeline = pipeline
-        self.plan = plan
         self.searchSteps = searchSteps
         self.memory = memory
     }
@@ -929,7 +925,6 @@ public struct AppAgentResponse: Decodable, Equatable {
         needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
-        plan = try container.decodeIfPresent([AppAgentPipelineStep].self, forKey: .plan) ?? []
         searchSteps = try container.decodeIfPresent([AppAgentBackendSearchStep].self, forKey: .searchSteps) ?? []
         memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
     }
@@ -1170,17 +1165,6 @@ public struct ResearchRunStats: Decodable, Equatable {
         case fetchCount = "fetch_count"
         case acceptedEvidenceCount = "accepted_evidence_count"
         case rejectedEvidenceCount = "rejected_evidence_count"
-    }
-}
-
-public struct AppAgentPipelineStep: Decodable, Equatable, Identifiable {
-    public var id: String { "\(intent)-\(query)" }
-    public let intent: String
-    public let query: String
-
-    public init(intent: String, query: String = "") {
-        self.intent = intent
-        self.query = query
     }
 }
 
@@ -1885,10 +1869,15 @@ public final class APIClient {
         try await sendAgentMessage(message, sessionID: "", history: history, memory: AppAgentMemory())
     }
 
-    /// Streams agentic search progress as the backend reasons step-by-step.
+    /// Streams the unified agent pipeline. The backend classifies intent and
+    /// dispatches to research / action / search / qa; only search emits live
+    /// "step" events, every other intent resolves in the terminal "done" event.
     /// onEvent is called on the main actor for each NDJSON event.
     public func streamAgentSearch(
         _ message: String,
+        sessionID: String = "",
+        history: [AppAgentHistoryItem] = [],
+        memory: AppAgentMemory = AppAgentMemory(),
         onEvent: @escaping @MainActor (AgentSearchStreamEvent) async -> Void
     ) async throws {
         let url = URL(string: baseURL + "/api/agent/search-stream")!
@@ -1896,7 +1885,13 @@ public final class APIClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["message": message])
+        let body: [String: Any] = [
+            "session_id": sessionID,
+            "message": message,
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (bytes, response) = try await session.bytes(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {

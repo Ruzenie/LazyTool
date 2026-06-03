@@ -546,19 +546,16 @@ public final class AppAgentViewModel {
         }
 
         do {
-            let response: AppAgentResponse
-            if AppAgentSearchIntent.shouldUseLocalSearchStream(trimmed) {
-                // Search-intent: stream live agentic progress, then apply the
-                // authoritative response carried in the terminal event.
-                response = try await streamSearch(trimmed, sessionID: sessionID)
-            } else {
-                response = try await apiClient.sendAgentMessage(
-                    trimmed,
-                    sessionID: sessionID,
-                    history: history,
-                    memory: requestMemory
-                )
-            }
+            // Always stream through the unified endpoint: the backend classifies
+            // intent and dispatches (research / action / search / qa). Search emits
+            // live step events; other intents resolve in the terminal event. No
+            // client-side intent guessing.
+            let response = try await streamSearch(
+                trimmed,
+                sessionID: sessionID,
+                history: history,
+                memory: requestMemory
+            )
             return await applyAgentResponse(
                 response,
                 trimmed: trimmed,
@@ -584,10 +581,20 @@ public final class AppAgentViewModel {
     /// Streams agentic search steps into activeSearchProgress as they arrive,
     /// then returns the authoritative response from the terminal event.
     @MainActor
-    private func streamSearch(_ query: String, sessionID: String) async throws -> AppAgentResponse {
+    private func streamSearch(
+        _ query: String,
+        sessionID: String,
+        history: [AppAgentHistoryItem],
+        memory: AppAgentMemory
+    ) async throws -> AppAgentResponse {
         var steps: [AppAgentBackendSearchStep] = []
         var finalResponse: AppAgentResponse?
-        try await apiClient.streamAgentSearch(query) { [weak self] event in
+        try await apiClient.streamAgentSearch(
+            query,
+            sessionID: sessionID,
+            history: history,
+            memory: memory
+        ) { [weak self] event in
             guard let self else { return }
             switch event.type {
             case "started":

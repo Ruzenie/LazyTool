@@ -30,8 +30,9 @@ type agentSearchOutcome struct {
 }
 
 // searchSandboxRoots collects the directories the agentic search may read:
-// every enabled folder search source plus the detected project root. The
-// returned sandbox enforces containment and secret-skipping.
+// every enabled folder search source the user configured. The returned sandbox
+// enforces containment and secret-skipping. It deliberately does NOT include any
+// auto-detected project root — local search covers the user's own data only.
 func (s *Server) searchSandboxRoots() *search.FSSandbox {
 	roots := []string{}
 	if s != nil && s.searchStore != nil {
@@ -44,9 +45,6 @@ func (s *Server) searchSandboxRoots() *search.FSSandbox {
 				}
 			}
 		}
-	}
-	if root := s.projectRoot(); root != "" {
-		roots = append(roots, root)
 	}
 	return search.NewFSSandbox(roots)
 }
@@ -214,19 +212,21 @@ func (s *Server) agenticSearchFallbackWithSteps(ctx context.Context, query strin
 	}, true
 }
 
-// AgentSearchStream runs the full search path and streams each step to the
-// client as newline-delimited JSON, giving the Perplexity-style live progress
-// view. It shares one search run with the regular path (no double LLM calls):
-// internal/indexed hits resolve immediately; only a miss triggers the agentic
-// filesystem loop, whose steps stream live.
+// AgentSearchStream is the single streaming entrypoint for the agent: it
+// classifies the user's intent (via the shared dispatchAgentMessage core) and
+// dispatches to research / action / search / qa. Only the search intent emits
+// live "step" events as the agentic filesystem loop runs; every other intent
+// resolves immediately and its full response rides the terminal "done" event.
+// The client always calls this endpoint and renders by done.response.pipeline,
+// so there is no client-side intent guessing.
 func (s *Server) AgentSearchStream(w http.ResponseWriter, r *http.Request) {
 	var req AgentChatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	query := strings.TrimSpace(req.Message)
-	if query == "" {
+	req.Message = strings.TrimSpace(req.Message)
+	if req.Message == "" {
 		http.Error(w, "empty query", http.StatusBadRequest)
 		return
 	}
@@ -248,15 +248,10 @@ func (s *Server) AgentSearchStream(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	writeEvent(map[string]any{"type": "started", "query": query})
-	response, ok := s.agentSearchResponseImpl(query, "", func(step agentSearchStep) {
+	writeEvent(map[string]any{"type": "started", "query": req.Message})
+	response := s.dispatchAgentMessage(r.Context(), req, func(step agentSearchStep) {
 		writeEvent(map[string]any{"type": "step", "step": step})
 	})
-	if !ok {
-		response = AgentChatResponse{Message: "没有找到足够证据，无法可靠回答这个问题。", SearchPerformed: true}
-	}
-	response.Pipeline = string(AgentIntentSearch)
-	response.Memory = memoryForAgentResponse(req, response)
 	writeEvent(map[string]any{
 		"type":     "done",
 		"response": response,

@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
-	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -45,7 +44,27 @@ func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
 	}
 }
 
-func TestFilterAgentActionsDropsUnmentionedLarkSearch(t *testing.T) {
+func TestFilterAgentActionsDropsBrowserOpenURLWithoutURL(t *testing.T) {
+	// Safety gate: browser.open_url cannot execute without a valid URL, so it
+	// is dropped regardless of the message wording.
+	actions := filterAgentActionsForMessage("帮我打开那个网页", []AgentAction{
+		{
+			Type: "automation_request",
+			Payload: map[string]string{
+				"capability": "browser.open_url",
+				"url":        "",
+			},
+		},
+	})
+	if len(actions) != 0 {
+		t.Fatalf("expected URL-less browser action dropped, got %#v", actions)
+	}
+}
+
+func TestFilterAgentActionsKeepsLarkSearchDecidedByRouter(t *testing.T) {
+	// The router decides intent; the post-filter no longer re-derives it from
+	// phrasing, so a well-formed lark.open_search passes through even when the
+	// message does not literally mention 飞书.
 	actions := filterAgentActionsForMessage("帮我找下实验一", []AgentAction{
 		{
 			Type: "automation_request",
@@ -55,8 +74,8 @@ func TestFilterAgentActionsDropsUnmentionedLarkSearch(t *testing.T) {
 			},
 		},
 	})
-	if len(actions) != 0 {
-		t.Fatalf("unexpected lark action: %#v", actions)
+	if len(actions) != 1 || actions[0].Payload["capability"] != "lark.open_search" {
+		t.Fatalf("expected lark action kept, got %#v", actions)
 	}
 }
 
@@ -215,7 +234,7 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	}
 	defer coreStore.Close()
 	llm := &discussionMockLLM{
-		responses: []string{`{"queries":["实验一","实验一 文件"]}`},
+		responses: []string{`{"intent":"search","query":"实验一"}`, `{"queries":["实验一","实验一 文件"]}`},
 	}
 	server := &Server{
 		store:       coreStore,
@@ -259,10 +278,14 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	if response.Knowledge[0].URI != "file:///tmp/experiment.md" {
 		t.Fatalf("expected knowledge item to carry the document URI for opening, got %q", response.Knowledge[0].URI)
 	}
+	routedViaLLM := false
 	for _, call := range llm.lastCalls() {
 		if strings.Contains(call.system, "意图路由") {
-			t.Fatalf("search route should not call legacy LLM intent routing, got %#v", call)
+			routedViaLLM = true
 		}
+	}
+	if !routedViaLLM {
+		t.Fatalf("search should be reached via LLM intent routing, got %#v", llm.lastCalls())
 	}
 }
 
@@ -278,7 +301,7 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	}
 	defer coreStore.Close()
 	llm := &discussionMockLLM{
-		responses: []string{`{"queries":["实验一","实验一 文件"]}`},
+		responses: []string{`{"intent":"search","query":"实验一"}`, `{"queries":["实验一","实验一 文件"]}`},
 	}
 	server := &Server{
 		store:       coreStore,
@@ -312,9 +335,6 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	}
 	hasQueryUnderstanding := false
 	for _, call := range llm.lastCalls() {
-		if strings.Contains(call.system, "意图路由") {
-			t.Fatalf("standard search route should not need LLM intent routing, got %#v", call)
-		}
 		if strings.Contains(call.system, "查询理解器") {
 			hasQueryUnderstanding = true
 		}
@@ -339,7 +359,19 @@ func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{store: coreStore}
+	llm := &discussionMockLLM{
+		responses: []string{`{"intent":"action","query":"停止其他应用"}`},
+	}
+	server := &Server{
+		store:     coreStore,
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
 	body, _ := json.Marshal(AgentChatRequest{Message: "停止其他应用"})
 	rr := httptest.NewRecorder()
 
@@ -357,55 +389,6 @@ func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 	}
 	if len(response.Actions) == 0 {
 		t.Fatalf("expected confirmation/navigation action, got %#v", response)
-	}
-}
-
-func TestAgentChatMixedSearchThenActionReturnsPlanAndNoDirectKill(t *testing.T) {
-	coreStore, err := core.NewStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer coreStore.Close()
-	searchStore, err := search.NewStore(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer searchStore.Close()
-	server := &Server{
-		store:              coreStore,
-		searchStore:        searchStore,
-		discussionSessions: discussion.NewSessionStore(),
-	}
-	source := search.Source{
-		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
-		Type:    search.SourceApp,
-		Title:   "LazyTool 内部数据",
-		Enabled: true,
-		Status:  search.SourceStatusIdle,
-	}
-	if err := searchStore.UpsertSource(source); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
-		t.Fatal(err)
-	}
-	body, _ := json.Marshal(AgentChatRequest{Message: "找一下工具模块然后打开设置"})
-	rr := httptest.NewRecorder()
-
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
-	}
-	var response AgentChatResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
-		t.Fatal(err)
-	}
-	if response.Pipeline != string(AgentIntentMixed) || len(response.Plan) < 2 {
-		t.Fatalf("expected mixed plan, got %#v", response)
-	}
-	if hasAction(response.Actions, "confirm_kill_process", "") {
-		t.Fatalf("mixed request should not directly create destructive action: %#v", response.Actions)
 	}
 }
 
