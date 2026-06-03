@@ -55,6 +55,26 @@ func TestAgentTurnStreamRejectsInvalidJSON(t *testing.T) {
 	}
 }
 
+func TestAgentTurnStreamRejectsTrailingJSONTokens(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "garbage", body: `{"message":"ok"} garbage`},
+		{name: "second object", body: `{"message":"ok"}{"message":"again"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+			rec := httptest.NewRecorder()
+			server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(tt.body)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestAgentTurnStreamRejectsBlankMessage(t *testing.T) {
 	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
 	rec := httptest.NewRecorder()
