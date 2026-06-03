@@ -34,8 +34,8 @@ type Provider struct {
 }
 
 type AgentConfig struct {
-	Provider                 string `yaml:"provider"`
-	Model                    string `yaml:"model"`
+	Provider                 string `yaml:"provider" json:"provider"`
+	Model                    string `yaml:"model" json:"model"`
 	RuntimeVersion           string `yaml:"runtime_version" json:"runtime_version"`
 	RuntimeV2Enabled         bool   `yaml:"runtime_v2_enabled" json:"runtime_v2_enabled"`
 	SmartResearchEscalation  *bool  `yaml:"smart_research_escalation" json:"smart_research_escalation"`
