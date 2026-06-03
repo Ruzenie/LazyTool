@@ -88,3 +88,128 @@ type agentSearchPlanExecution struct {
 	Result   search.QueryResponse
 	Response *AgentChatResponse
 }
+
+func (e agentSearchPlanExecutor) Execute(ctx context.Context, plan agentSearchPlan, onStep func(agentSearchStep)) agentSearchPlanExecution {
+	emit := func(step agentSearchStep) {
+		if onStep != nil {
+			onStep(step)
+		}
+	}
+	var lastResult search.QueryResponse
+	for _, stage := range plan.Stages {
+		emit(agentSearchStep{Kind: "thought", Summary: stage.Summary, OK: true})
+		if e.Query == nil {
+			continue
+		}
+		result, err := e.Query(ctx, stage.Request)
+		if err != nil {
+			emit(agentSearchStep{Kind: "result", Summary: "搜索阶段失败：" + err.Error(), OK: false})
+			continue
+		}
+		lastResult = result
+		if result.NeedsSelection {
+			response := agentSearchChoiceResponse(result)
+			return agentSearchPlanExecution{Result: result, Response: &response}
+		}
+		if searchResultReliable(stage.Kind, result) {
+			return agentSearchPlanExecution{Result: result}
+		}
+		if stage.Kind == agentSearchPlanStagePathLocal && !plan.DeepSearchEnabled {
+			emit(agentSearchStep{Kind: "result", Summary: "未启用深度搜索，跳过文件内容搜索", OK: true})
+		}
+	}
+	if plan.AllowAgenticFallback && e.Fallback != nil {
+		if response, ok := e.Fallback(ctx, plan, onStep); ok {
+			return agentSearchPlanExecution{Result: lastResult, Response: &response}
+		}
+	}
+	if e.HasEnabledFolderSource != nil && !e.HasEnabledFolderSource() && !searchPlanScoped(plan) {
+		response := agentSearchNoFolderResponse()
+		return agentSearchPlanExecution{Result: lastResult, Response: &response}
+	}
+	response := agentSearchNoEvidenceResponse()
+	return agentSearchPlanExecution{Result: lastResult, Response: &response}
+}
+
+func searchResultReliable(stageKind agentSearchPlanStageKind, result search.QueryResponse) bool {
+	if result.NeedsSelection {
+		return true
+	}
+	if len(result.Hits) == 0 {
+		return false
+	}
+	if stageKind == agentSearchPlanStagePathLocal {
+		return true
+	}
+	if len(result.Hits) > 1 {
+		allBodyOnly := true
+		for _, hit := range result.Hits {
+			if hit.Ordinal == 0 || hit.SourceType == string(search.SourceApp) {
+				allBodyOnly = false
+				break
+			}
+		}
+		if allBodyOnly {
+			return false
+		}
+	}
+	first := result.Hits[0]
+	if first.Ordinal == 0 || first.SourceType == string(search.SourceApp) {
+		return true
+	}
+	return strings.TrimSpace(first.URI) != "" && strings.TrimSpace(first.Snippet) != ""
+}
+
+func searchPlanScoped(plan agentSearchPlan) bool {
+	for _, stage := range plan.Stages {
+		req := stage.Request
+		if strings.TrimSpace(req.SourceID) != "" || strings.TrimSpace(req.PathPrefix) != "" || strings.TrimSpace(req.DocumentID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func agentSearchChoiceResponse(result search.QueryResponse) AgentChatResponse {
+	knowledge := make([]AgentKnowledgeItem, 0, len(result.Choices))
+	for _, choice := range result.Choices {
+		title := strings.TrimSpace(choice.RelativePath)
+		if title == "" {
+			title = strings.TrimSpace(choice.Title)
+		}
+		knowledge = append(knowledge, AgentKnowledgeItem{
+			Title:        title,
+			Content:      choice.Snippet,
+			SourceTitle:  choice.SourceTitle,
+			SourceType:   string(search.SourceFolder),
+			RelativePath: choice.RelativePath,
+			ParentPath:   choice.ParentPath,
+		})
+	}
+	return AgentChatResponse{
+		Message:         "找到多个可能位置，请先选择一个文件或目录。",
+		Actions:         []AgentAction{},
+		Knowledge:       knowledge,
+		SearchPerformed: true,
+		NeedsSelection:  true,
+		SearchChoices:   result.Choices,
+	}
+}
+
+func agentSearchNoFolderResponse() AgentChatResponse {
+	return AgentChatResponse{
+		Message:         "我只搜索了 LazyTool 内部数据，没有可检索的本机目录。请先添加要搜索的本机目录（例如某个项目文件夹）再试。",
+		Actions:         []AgentAction{},
+		Knowledge:       []AgentKnowledgeItem{},
+		SearchPerformed: true,
+	}
+}
+
+func agentSearchNoEvidenceResponse() AgentChatResponse {
+	return AgentChatResponse{
+		Message:         "没有找到足够证据，无法可靠回答这个问题。",
+		Actions:         []AgentAction{},
+		Knowledge:       []AgentKnowledgeItem{},
+		SearchPerformed: true,
+	}
+}

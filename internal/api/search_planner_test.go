@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,5 +132,239 @@ func TestPlanAgentSearchAddsBodyStageOnlyWhenDeepSearchEnabled(t *testing.T) {
 	}
 	if plan.Stages[1].Request.Limit != 8 {
 		t.Fatalf("body stage limit = %d, want 8", plan.Stages[1].Request.Limit)
+	}
+}
+
+func TestExecuteAgentSearchPlanStopsOnChoices(t *testing.T) {
+	calls := []search.QueryRequest{}
+	plan := planAgentSearch(agentSearchPlanInput{Query: "实验一", Limit: 5, DeepSearchEnabled: true})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			calls = append(calls, req)
+			return search.QueryResponse{
+				NeedsSelection: true,
+				Choices: []search.SearchChoice{{
+					ID:           "choice-a",
+					Kind:         "file",
+					SourceID:     "docs",
+					SourceTitle:  "Docs",
+					DocumentID:   "doc-a",
+					Title:        "实验一.md",
+					RelativePath: "课程A/实验一.md",
+					Snippet:      "实验一",
+				}},
+			}, nil
+		},
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if execution.Response == nil || !execution.Response.NeedsSelection {
+		t.Fatalf("expected choice response, got %#v", execution)
+	}
+	if len(execution.Response.SearchChoices) != 1 || execution.Response.SearchChoices[0].ID != "choice-a" {
+		t.Fatalf("choice response should preserve choices, got %#v", execution.Response.SearchChoices)
+	}
+	if len(execution.Response.Knowledge) != 1 || execution.Response.Knowledge[0].Title != "课程A/实验一.md" {
+		t.Fatalf("choice response should expose knowledge title, got %#v", execution.Response.Knowledge)
+	}
+	if len(calls) != 1 || calls[0].BodyContent {
+		t.Fatalf("choices should stop before body search, calls=%#v", calls)
+	}
+}
+
+func TestExecuteAgentSearchPlanChoiceKnowledgeFallsBackToTitle(t *testing.T) {
+	plan := planAgentSearch(agentSearchPlanInput{Query: "实验一", Limit: 5, DeepSearchEnabled: true})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			return search.QueryResponse{
+				NeedsSelection: true,
+				Choices: []search.SearchChoice{{
+					ID:          "choice-a",
+					Kind:        "file",
+					SourceID:    "docs",
+					SourceTitle: "Docs",
+					DocumentID:  "doc-a",
+					Title:       "实验一.md",
+					Snippet:     "实验一",
+				}},
+			}, nil
+		},
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if execution.Response == nil || len(execution.Response.Knowledge) != 1 {
+		t.Fatalf("expected choice knowledge, got %#v", execution)
+	}
+	if execution.Response.Knowledge[0].Title != "实验一.md" {
+		t.Fatalf("knowledge title should fall back to choice title, got %#v", execution.Response.Knowledge)
+	}
+}
+
+func TestExecuteAgentSearchPlanRunsBodyStageWhenPathIsEmpty(t *testing.T) {
+	calls := []search.QueryRequest{}
+	plan := planAgentSearch(agentSearchPlanInput{Query: "body-token", Limit: 5, DeepSearchEnabled: true})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			calls = append(calls, req)
+			if !req.BodyContent {
+				return search.QueryResponse{}, nil
+			}
+			return search.QueryResponse{Hits: []search.Hit{{
+				CitationID: "c-body",
+				SourceID:   "docs",
+				SourceType: string(search.SourceFolder),
+				DocumentID: "doc-body",
+				ChunkID:    "chunk-body",
+				Title:      "body.md",
+				URI:        "file:///tmp/body.md",
+				Snippet:    "body-token in content",
+				Ordinal:    1,
+			}}}, nil
+		},
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if execution.Response != nil {
+		t.Fatalf("body hit should return result for synthesis, got response %#v", execution.Response)
+	}
+	if len(execution.Result.Hits) != 1 || execution.Result.Hits[0].CitationID != "c-body" {
+		t.Fatalf("expected body result, got %#v", execution.Result)
+	}
+	if len(calls) != 2 || calls[0].BodyContent || !calls[1].BodyContent {
+		t.Fatalf("expected path then body calls, got %#v", calls)
+	}
+}
+
+func TestExecuteAgentSearchPlanFallsBackForMultipleWeakBodyOnlyHits(t *testing.T) {
+	var fallbackCalled bool
+	plan := planAgentSearch(agentSearchPlanInput{Query: "body-token", Limit: 5, DeepSearchEnabled: true})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			if !req.BodyContent {
+				return search.QueryResponse{}, nil
+			}
+			return search.QueryResponse{Hits: []search.Hit{
+				{
+					CitationID: "c-body-a",
+					SourceID:   "docs",
+					SourceType: string(search.SourceFolder),
+					DocumentID: "doc-a",
+					ChunkID:    "chunk-a",
+					Title:      "a.md",
+					URI:        "file:///tmp/a.md",
+					Snippet:    "body-token maybe",
+					Ordinal:    1,
+				},
+				{
+					CitationID: "c-body-b",
+					SourceID:   "docs",
+					SourceType: string(search.SourceFolder),
+					DocumentID: "doc-b",
+					ChunkID:    "chunk-b",
+					Title:      "b.md",
+					URI:        "file:///tmp/b.md",
+					Snippet:    "body-token maybe",
+					Ordinal:    1,
+				},
+			}}, nil
+		},
+		Fallback: func(ctx context.Context, plan agentSearchPlan, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+			fallbackCalled = true
+			return AgentChatResponse{Message: "fallback resolved ambiguity", SearchPerformed: true}, true
+		},
+		HasEnabledFolderSource: func() bool { return true },
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if !fallbackCalled {
+		t.Fatal("multiple weak body-only hits should use fallback")
+	}
+	if execution.Response == nil || execution.Response.Message != "fallback resolved ambiguity" {
+		t.Fatalf("expected fallback response, got %#v", execution)
+	}
+}
+
+func TestExecuteAgentSearchPlanUsesFallbackAfterLocalMiss(t *testing.T) {
+	var fallbackCalled bool
+	plan := planAgentSearch(agentSearchPlanInput{
+		Query:             "missing",
+		SourceID:          "docs",
+		PathPrefix:        "internal/search",
+		DocumentID:        "doc-search",
+		Limit:             5,
+		DeepSearchEnabled: false,
+	})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			return search.QueryResponse{}, nil
+		},
+		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+			fallbackCalled = true
+			if fallbackPlan.Query != "missing" || fallbackPlan.DeepSearchEnabled {
+				t.Fatalf("bad fallback plan query=%q deep=%v", fallbackPlan.Query, fallbackPlan.DeepSearchEnabled)
+			}
+			if len(fallbackPlan.Stages) != 1 {
+				t.Fatalf("bad fallback stage count: %#v", fallbackPlan.Stages)
+			}
+			req := fallbackPlan.Stages[0].Request
+			if req.SourceID != "docs" || req.PathPrefix != "internal/search" || req.DocumentID != "doc-search" {
+				t.Fatalf("fallback lost scoped constraints: %#v", req)
+			}
+			return AgentChatResponse{Message: "fallback answer", SearchPerformed: true}, true
+		},
+		HasEnabledFolderSource: func() bool { return true },
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if !fallbackCalled {
+		t.Fatal("expected fallback call")
+	}
+	if execution.Response == nil || execution.Response.Message != "fallback answer" {
+		t.Fatalf("expected fallback response, got %#v", execution)
+	}
+}
+
+func TestExecuteAgentSearchPlanReturnsNoFolderMessageWhenOnlyAppSourceWasSearched(t *testing.T) {
+	plan := planAgentSearch(agentSearchPlanInput{Query: "missing", Limit: 5, DeepSearchEnabled: false})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			return search.QueryResponse{}, nil
+		},
+		HasEnabledFolderSource: func() bool { return false },
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if execution.Response == nil || !strings.Contains(execution.Response.Message, "没有可检索的本机目录") {
+		t.Fatalf("expected no-folder response, got %#v", execution)
+	}
+}
+
+func TestExecuteAgentSearchPlanReturnsNoEvidenceForScopedMissWithoutFolderSource(t *testing.T) {
+	plan := planAgentSearch(agentSearchPlanInput{
+		Query:      "missing",
+		SourceID:   "app-source",
+		DocumentID: "app-doc",
+		Limit:      5,
+	})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			return search.QueryResponse{}, nil
+		},
+		HasEnabledFolderSource: func() bool { return false },
+	}
+
+	execution := executor.Execute(context.Background(), plan, nil)
+
+	if execution.Response == nil || strings.Contains(execution.Response.Message, "没有可检索的本机目录") {
+		t.Fatalf("scoped miss should not return no-folder setup guidance, got %#v", execution)
+	}
+	if !strings.Contains(execution.Response.Message, "没有找到足够证据") {
+		t.Fatalf("expected no-evidence response, got %#v", execution)
 	}
 }
