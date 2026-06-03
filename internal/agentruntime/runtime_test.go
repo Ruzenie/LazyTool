@@ -108,6 +108,23 @@ func (mutatingNestedPayloadHandler) Handle(ctx context.Context, turn pipeline.Tu
 	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
 }
 
+type mutatingTypedContainerPayloadHandler struct{}
+
+func (mutatingTypedContainerPayloadHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	sliceMaps := []map[string]any{{"value": "before"}}
+	stringMap := map[string]string{"value": "before"}
+	mapSlices := map[string][]any{"items": []any{"before"}}
+	emit(contract.EventSearchStep, map[string]any{
+		"slice_maps": sliceMaps,
+		"string_map": stringMap,
+		"map_slices": mapSlices,
+	})
+	sliceMaps[0]["value"] = "after"
+	stringMap["value"] = "after"
+	mapSlices["items"][0] = "after"
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
 type mutatingRouteParamsHandler struct{}
 
 func (mutatingRouteParamsHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
@@ -386,6 +403,38 @@ func TestRuntimeDeepSnapshotsNestedEventPayload(t *testing.T) {
 			}
 			if event.Payload["labels"].([]string)[0] != "before" {
 				t.Fatalf("nested []string was not snapshotted: %#v", event.Payload)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing search step event: %#v", events)
+}
+
+func TestRuntimeDeepSnapshotsTypedContainerPayload(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, mutatingTypedContainerPayloadHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type == contract.EventSearchStep {
+			if event.Payload["slice_maps"].([]map[string]any)[0]["value"] != "before" {
+				t.Fatalf("[]map payload was not snapshotted: %#v", event.Payload)
+			}
+			if event.Payload["string_map"].(map[string]string)["value"] != "before" {
+				t.Fatalf("map[string]string payload was not snapshotted: %#v", event.Payload)
+			}
+			if event.Payload["map_slices"].(map[string][]any)["items"][0] != "before" {
+				t.Fatalf("map[string][]any payload was not snapshotted: %#v", event.Payload)
 			}
 			return
 		}

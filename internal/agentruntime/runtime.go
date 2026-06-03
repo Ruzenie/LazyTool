@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -224,17 +225,10 @@ func copyPayload(payload map[string]any) map[string]any {
 }
 
 func deepCopyEventValue(value any) any {
+	if value == nil {
+		return nil
+	}
 	switch typed := value.(type) {
-	case map[string]any:
-		return copyPayload(typed)
-	case []any:
-		copied := make([]any, len(typed))
-		for i, item := range typed {
-			copied[i] = deepCopyEventValue(item)
-		}
-		return copied
-	case []string:
-		return append([]string(nil), typed...)
 	case contract.AgentTurnResult:
 		return copyAgentTurnResult(typed)
 	case contract.AgentRoute:
@@ -252,8 +246,83 @@ func deepCopyEventValue(value any) any {
 	case []contract.AgentMessage:
 		return append([]contract.AgentMessage(nil), typed...)
 	default:
+		copied := deepCopyReflect(reflect.ValueOf(value))
+		if !copied.IsValid() {
+			return nil
+		}
+		return copied.Interface()
+	}
+}
+
+func deepCopyReflect(value reflect.Value) reflect.Value {
+	if !value.IsValid() {
 		return value
 	}
+	switch value.Kind() {
+	case reflect.Interface:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		return deepCopyReflect(value.Elem())
+	case reflect.Map:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copied := reflect.MakeMapWithSize(value.Type(), value.Len())
+		for _, key := range value.MapKeys() {
+			copiedValue := valueForType(deepCopyReflect(value.MapIndex(key)), value.Type().Elem())
+			copied.SetMapIndex(key, copiedValue)
+		}
+		return copied
+	case reflect.Slice:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copied := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		for i := 0; i < value.Len(); i++ {
+			copied.Index(i).Set(valueForType(deepCopyReflect(value.Index(i)), value.Type().Elem()))
+		}
+		return copied
+	case reflect.Array:
+		copied := reflect.New(value.Type()).Elem()
+		for i := 0; i < value.Len(); i++ {
+			copied.Index(i).Set(valueForType(deepCopyReflect(value.Index(i)), value.Type().Elem()))
+		}
+		return copied
+	case reflect.Pointer:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		copied := reflect.New(value.Type().Elem())
+		copied.Elem().Set(valueForType(deepCopyReflect(value.Elem()), value.Type().Elem()))
+		return copied
+	case reflect.Struct:
+		for i := 0; i < value.NumField(); i++ {
+			if value.Type().Field(i).PkgPath != "" {
+				return value
+			}
+		}
+		copied := reflect.New(value.Type()).Elem()
+		for i := 0; i < value.NumField(); i++ {
+			copied.Field(i).Set(valueForType(deepCopyReflect(value.Field(i)), value.Type().Field(i).Type))
+		}
+		return copied
+	default:
+		return value
+	}
+}
+
+func valueForType(value reflect.Value, target reflect.Type) reflect.Value {
+	if !value.IsValid() {
+		return reflect.Zero(target)
+	}
+	if value.Type().AssignableTo(target) {
+		return value
+	}
+	if value.Type().ConvertibleTo(target) {
+		return value.Convert(target)
+	}
+	return reflect.Zero(target)
 }
 
 func copyAgentTurnResult(result contract.AgentTurnResult) contract.AgentTurnResult {
