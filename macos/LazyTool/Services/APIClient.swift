@@ -1909,6 +1909,49 @@ public final class APIClient {
         }
     }
 
+    public func streamAgentTurn(
+        _ message: String,
+        sessionID: String? = nil,
+        history: [AppAgentHistoryItem] = [],
+        onEvent: @escaping @MainActor (AgentTurnEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + "/api/agent/turns/stream")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        var body: [String: Any] = [
+            "protocol_version": "v2",
+            "message": message,
+            "history": history.map(\.body)
+        ]
+        if let sessionID, !sessionID.isEmpty {
+            body["session_id"] = sessionID
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            var message = ""
+            for try await line in bytes.lines {
+                message += line
+            }
+            throw APIClientError.httpStatus(
+                httpResponse.statusCode,
+                message.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let event = try decoder.decode(AgentTurnEvent.self, from: Data(trimmed.utf8))
+            await onEvent(event)
+        }
+    }
+
     public func streamResearchRunEvents(
         runID: String,
         onEvent: @escaping @MainActor (ResearchRunEvent) async -> Void
