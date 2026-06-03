@@ -69,38 +69,45 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 	emitEvent := events.emit
 
 	if err := ctx.Err(); err != nil {
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error()})
-		return cancelledResult(req, contract.AgentRoute{}, err), err
+		result := cancelledResult(req, contract.AgentRoute{}, err)
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
+		return result, err
 	}
 	emitEvent(contract.EventRouteStarted, map[string]any{"message_length": len([]rune(req.Message))})
 	if err := ctx.Err(); err != nil {
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error()})
-		return cancelledResult(req, contract.AgentRoute{}, err), err
+		result := cancelledResult(req, contract.AgentRoute{}, err)
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
+		return result, err
 	}
 	if r.router == nil {
 		err := fmt.Errorf("agent runtime router is nil")
-		emitEvent(contract.EventTurnError, map[string]any{"error": err.Error()})
-		return contract.AgentTurnResult{ProtocolVersion: contract.ProtocolVersionV2, TurnID: req.TurnID, Error: &contract.AgentError{Code: "runtime_router_missing", Message: err.Error()}}, err
+		result := contract.AgentTurnResult{ProtocolVersion: contract.ProtocolVersionV2, TurnID: req.TurnID, Error: &contract.AgentError{Code: "runtime_router_missing", Message: err.Error()}}
+		emitEvent(contract.EventTurnError, terminalPayload(result))
+		return result, err
 	}
 	route := r.router.Route(ctx, req)
 	if err := ctx.Err(); err != nil {
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error(), "route": route})
-		return cancelledResult(req, route, err), err
+		result := cancelledResult(req, route, err)
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
+		return result, err
 	}
 	emitEvent(contract.EventRouteDecided, map[string]any{"route": route})
 	if err := ctx.Err(); err != nil {
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error(), "route": route})
-		return cancelledResult(req, route, err), err
+		result := cancelledResult(req, route, err)
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
+		return result, err
 	}
 
 	handler, handlerKind, fallback, err := r.registry.Resolve(route.Kind)
 	if err != nil {
-		emitEvent(contract.EventTurnError, map[string]any{"error": err.Error()})
-		return contract.AgentTurnResult{ProtocolVersion: contract.ProtocolVersionV2, TurnID: req.TurnID, Route: route, Error: &contract.AgentError{Code: "pipeline_missing", Message: err.Error()}}, err
+		result := contract.AgentTurnResult{ProtocolVersion: contract.ProtocolVersionV2, TurnID: req.TurnID, Route: route, Error: &contract.AgentError{Code: "pipeline_missing", Message: err.Error()}}
+		emitEvent(contract.EventTurnError, terminalPayload(result))
+		return result, err
 	}
 	if err := ctx.Err(); err != nil {
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error(), "route": route})
-		return cancelledResult(req, route, err), err
+		result := cancelledResult(req, route, err)
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
+		return result, err
 	}
 
 	result, err := handler.Handle(ctx, pipeline.Turn{Request: req, Route: route}, handlerEventSink(emitEvent))
@@ -120,17 +127,17 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 	}
 	if isCancellation(err) {
 		result.Error = &contract.AgentError{Code: "turn_cancelled", Message: err.Error()}
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": err.Error(), "route": route})
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
 		return result, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		result.Error = &contract.AgentError{Code: "turn_cancelled", Message: ctxErr.Error()}
-		emitEvent(contract.EventTurnCancelled, map[string]any{"error": ctxErr.Error(), "route": route})
+		emitEvent(contract.EventTurnCancelled, terminalPayload(result))
 		return result, ctxErr
 	}
 	if err != nil {
 		result.Error = &contract.AgentError{Code: "pipeline_error", Message: err.Error()}
-		emitEvent(contract.EventTurnError, map[string]any{"error": err.Error()})
+		emitEvent(contract.EventTurnError, terminalPayload(result))
 		return result, err
 	}
 	emitEvent(contract.EventPipelineCompleted, map[string]any{"kind": string(route.Kind), "handler_kind": string(handlerKind), "fallback": fallback})
@@ -166,7 +173,7 @@ func (e *runtimeEventEmitter) emit(eventType string, payload map[string]any) {
 	}
 	e.sequence++
 	sequence := e.sequence
-	event := contract.NewEvent(e.turnID, sequence, eventType, payload, e.now())
+	event := contract.NewEvent(e.turnID, sequence, eventType, copyPayload(payload), e.now())
 	if isTerminalEvent(eventType) {
 		e.terminal = true
 	}
@@ -201,6 +208,17 @@ func handlerEventSink(emit pipeline.EventSink) pipeline.EventSink {
 	}
 }
 
+func copyPayload(payload map[string]any) map[string]any {
+	if payload == nil {
+		return nil
+	}
+	copied := make(map[string]any, len(payload))
+	for key, value := range payload {
+		copied[key] = value
+	}
+	return copied
+}
+
 func isCancellation(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
@@ -212,4 +230,12 @@ func cancelledResult(req contract.AgentTurnRequest, route contract.AgentRoute, e
 		Route:           route,
 		Error:           &contract.AgentError{Code: "turn_cancelled", Message: err.Error()},
 	}
+}
+
+func terminalPayload(result contract.AgentTurnResult) map[string]any {
+	payload := map[string]any{"result": result}
+	if result.Error != nil {
+		payload["error"] = result.Error.Message
+	}
+	return payload
 }

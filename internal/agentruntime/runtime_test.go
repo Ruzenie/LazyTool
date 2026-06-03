@@ -85,6 +85,27 @@ func (terminalEmittingHandler) Handle(ctx context.Context, turn pipeline.Turn, e
 	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
 }
 
+type mutatingPayloadHandler struct{}
+
+func (mutatingPayloadHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	payload := map[string]any{"value": "before"}
+	emit(contract.EventSearchStep, payload)
+	payload["value"] = "after"
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
+func assertTerminalEventResult(t *testing.T, event contract.AgentTurnEvent, wantCode string) contract.AgentTurnResult {
+	t.Helper()
+	result, ok := event.Payload["result"].(contract.AgentTurnResult)
+	if !ok {
+		t.Fatalf("terminal event payload missing result: %#v", event.Payload)
+	}
+	if result.Error == nil || result.Error.Code != wantCode {
+		t.Fatalf("terminal result error = %#v, want code %s", result.Error, wantCode)
+	}
+	return result
+}
+
 func TestRuntimeEmitsOrderedEvents(t *testing.T) {
 	reg := pipeline.NewRegistry()
 	reg.Register(contract.IntentKindQA, staticHandler{})
@@ -155,6 +176,7 @@ func TestRuntimePreCancelledContextEmitsTurnCancelled(t *testing.T) {
 	if len(events) != 1 || events[0].Type != contract.EventTurnCancelled {
 		t.Fatalf("events = %#v", events)
 	}
+	assertTerminalEventResult(t, events[0], "turn_cancelled")
 }
 
 func TestRuntimeHandlerCancelledEmitsTurnCancelled(t *testing.T) {
@@ -178,6 +200,7 @@ func TestRuntimeHandlerCancelledEmitsTurnCancelled(t *testing.T) {
 	if events[len(events)-1].Type != contract.EventTurnCancelled {
 		t.Fatalf("last event = %s", events[len(events)-1].Type)
 	}
+	assertTerminalEventResult(t, events[len(events)-1], "turn_cancelled")
 	for _, event := range events {
 		if event.Type == contract.EventTurnError {
 			t.Fatalf("unexpected turn.error event: %#v", events)
@@ -207,6 +230,7 @@ func TestRuntimeContextCancelledDuringHandlerEmitsTurnCancelled(t *testing.T) {
 	if events[len(events)-1].Type != contract.EventTurnCancelled {
 		t.Fatalf("last event = %s", events[len(events)-1].Type)
 	}
+	assertTerminalEventResult(t, events[len(events)-1], "turn_cancelled")
 }
 
 func TestRuntimeConcurrentHandlerEventsHaveUniqueIncreasingSequences(t *testing.T) {
@@ -263,6 +287,32 @@ func TestRuntimeIgnoresEventsAfterTerminalEvent(t *testing.T) {
 	if len(events) != before {
 		t.Fatalf("late event was emitted: %#v", events)
 	}
+}
+
+func TestRuntimeSnapshotsEventPayload(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, mutatingPayloadHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type == contract.EventSearchStep {
+			if event.Payload["value"] != "before" {
+				t.Fatalf("payload was not snapshotted: %#v", event.Payload)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing search step event: %#v", events)
 }
 
 func TestRuntimeQAFallbackReportsHandlerMetadata(t *testing.T) {
@@ -374,6 +424,7 @@ func TestRuntimeNilRouterReturnsStructuredError(t *testing.T) {
 	if len(events) != 2 || events[0].Type != contract.EventRouteStarted || events[1].Type != contract.EventTurnError {
 		t.Fatalf("events = %#v", events)
 	}
+	assertTerminalEventResult(t, events[1], "runtime_router_missing")
 }
 
 func TestRuntimeNilRegistryAndMissingHandlerReturnStructuredError(t *testing.T) {
@@ -413,6 +464,7 @@ func TestRuntimeNilRegistryAndMissingHandlerReturnStructuredError(t *testing.T) 
 			if events[len(events)-1].Type != contract.EventTurnError {
 				t.Fatalf("last event = %s", events[len(events)-1].Type)
 			}
+			assertTerminalEventResult(t, events[len(events)-1], "pipeline_missing")
 		})
 	}
 }
@@ -439,6 +491,7 @@ func TestRuntimeHandlerErrorReturnsPipelineError(t *testing.T) {
 	if events[len(events)-1].Type != contract.EventTurnError {
 		t.Fatalf("last event = %s", events[len(events)-1].Type)
 	}
+	assertTerminalEventResult(t, events[len(events)-1], "pipeline_error")
 }
 
 func TestRuntimeNilEmitDoesNotPanic(t *testing.T) {
