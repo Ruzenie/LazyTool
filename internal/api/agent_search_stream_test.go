@@ -172,6 +172,7 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	var sawStep, sawDone bool
+	var sawPlannerStep bool
 	var pipeline string
 	scanner := bufio.NewScanner(rec.Body)
 	for scanner.Scan() {
@@ -188,6 +189,15 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 		switch kind {
 		case "step":
 			sawStep = true
+			var wrapped struct {
+				Step agentSearchStep `json:"step"`
+			}
+			if err := json.Unmarshal(line, &wrapped); err != nil {
+				t.Fatalf("decode step: %v", err)
+			}
+			if wrapped.Step.Summary == "正在搜索浅层本地索引" {
+				sawPlannerStep = true
+			}
 		case "done":
 			sawDone = true
 			var done struct {
@@ -201,6 +211,9 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 	}
 	if !sawStep {
 		t.Fatal("search intent must stream at least one step event")
+	}
+	if !sawPlannerStep {
+		t.Fatal("search stream should include planner shallow local stage progress")
 	}
 	if !sawDone || pipeline != string(AgentIntentSearch) {
 		t.Fatalf("expected search done event, sawDone=%v pipeline=%q", sawDone, pipeline)

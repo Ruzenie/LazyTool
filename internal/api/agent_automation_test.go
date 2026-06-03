@@ -344,6 +344,119 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	}
 }
 
+func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *testing.T) {
+	store, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	source := search.Source{ID: "docs", Type: search.SourceFolder, Title: "Docs", Path: "/tmp", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	document := search.Document{
+		ID:          "doc-body",
+		SourceID:    source.ID,
+		URI:         "file:///tmp/notes.md",
+		Title:       "notes.md",
+		ContentHash: "h",
+		ModifiedAt:  time.Now(),
+		Metadata: `{
+			"kind":"file",
+			"index_version":2,
+			"relative_path":"notes.md",
+			"parent_path":"",
+			"file_name":"notes.md",
+			"extension":"md"
+		}`,
+	}
+	if err := store.ReplaceDocument(document, []search.Chunk{
+		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nnotes.md"},
+		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "body", Text: "uniquedeepcontenttoken"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	coreStoreOff, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStoreOff.Close()
+	deepOffLLM := &discussionMockLLM{
+		responses: []string{
+			`{"intent":"search","query":"uniquedeepcontenttoken"}`,
+			`{"queries":["uniquedeepcontenttoken"]}`,
+		},
+	}
+	deepOff := &Server{
+		store:       coreStoreOff,
+		searchStore: store,
+		llmClient:   deepOffLLM,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent:  config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{DeepSearchEnabled: false},
+		},
+	}
+	offBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
+	offRec := httptest.NewRecorder()
+	deepOff.AgentChat(offRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(offBody)))
+	if offRec.Code != http.StatusOK {
+		t.Fatalf("deep off status=%d body=%s", offRec.Code, offRec.Body.String())
+	}
+	var offResponse AgentChatResponse
+	if err := json.Unmarshal(offRec.Body.Bytes(), &offResponse); err != nil {
+		t.Fatal(err)
+	}
+	if len(offResponse.Knowledge) != 0 {
+		t.Fatalf("deep-search off must not surface body-only hit: %#v", offResponse)
+	}
+
+	coreStoreOn, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStoreOn.Close()
+	deepOnLLM := &discussionMockLLM{
+		responses: []string{
+			`{"intent":"search","query":"uniquedeepcontenttoken"}`,
+			`{"queries":["uniquedeepcontenttoken"]}`,
+			`{"queries":["uniquedeepcontenttoken"]}`,
+			`命中 notes.md [1]`,
+		},
+	}
+	deepOn := &Server{
+		store:       coreStoreOn,
+		searchStore: store,
+		llmClient:   deepOnLLM,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent:  config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Search: config.SearchConfig{DeepSearchEnabled: true},
+		},
+	}
+	onBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
+	onRec := httptest.NewRecorder()
+	deepOn.AgentChat(onRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(onBody)))
+	if onRec.Code != http.StatusOK {
+		t.Fatalf("deep on status=%d body=%s", onRec.Code, onRec.Body.String())
+	}
+	var onResponse AgentChatResponse
+	if err := json.Unmarshal(onRec.Body.Bytes(), &onResponse); err != nil {
+		t.Fatal(err)
+	}
+	if len(onResponse.Knowledge) != 1 || onResponse.Knowledge[0].URI != "file:///tmp/notes.md" {
+		t.Fatalf("deep-search on should surface body fallback hit: %#v", onResponse)
+	}
+	if onResponse.Message != "命中 notes.md [1]" {
+		t.Fatalf("deep-search on should use the synthesis response after planned stages, got %q", onResponse.Message)
+	}
+}
+
 func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 	coreStore, err := core.NewStore(":memory:")
 	if err != nil {

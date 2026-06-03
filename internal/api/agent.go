@@ -286,59 +286,32 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 	if onStep != nil {
 		onStep(agentSearchStep{Kind: "thought", Summary: "正在检索「" + message + "」", OK: true})
 	}
-	req := search.QueryRequest{Query: message, Limit: 8, SourceID: sourceID}
-	result, err := s.querySearch(context.Background(), s.searchStore, req)
-	if err != nil || len(result.Hits) == 0 {
-		// Literal/indexed search found nothing. Fall back to the agentic loop,
-		// which reasons step-by-step over the live filesystem (sandboxed).
-		deep := s.deepSearchEnabled()
-		if agentic, ok := s.agenticSearchFallbackWithSteps(context.Background(), message, deep, onStep); ok {
-			return agentic, true
-		}
-		if sourceID == "" && !s.hasEnabledFolderSearchSource() {
-			return AgentChatResponse{
-				Message:         "我只搜索了 LazyTool 内部数据，没有可检索的本机目录。请先添加要搜索的本机目录（例如某个项目文件夹）再试。",
-				Actions:         []AgentAction{},
-				Knowledge:       []AgentKnowledgeItem{},
-				SearchPerformed: true,
-			}, true
-		}
-		return AgentChatResponse{
-			Message:         "没有找到足够证据，无法可靠回答这个问题。",
-			Actions:         []AgentAction{},
-			Knowledge:       []AgentKnowledgeItem{},
-			SearchPerformed: true,
-		}, true
+	plan := planAgentSearch(agentSearchPlanInput{
+		Query:             message,
+		SourceID:          sourceID,
+		Limit:             8,
+		DeepSearchEnabled: s.deepSearchEnabled(),
+	})
+	executor := agentSearchPlanExecutor{
+		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+			return s.querySearchPlanned(ctx, s.searchStore, req)
+		},
+		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, step func(agentSearchStep)) (AgentChatResponse, bool) {
+			if searchPlanScoped(fallbackPlan) {
+				return AgentChatResponse{}, false
+			}
+			return s.agenticSearchFallbackWithSteps(ctx, fallbackPlan.Query, fallbackPlan.DeepSearchEnabled, step)
+		},
+		HasEnabledFolderSource: s.hasEnabledFolderSearchSource,
 	}
-	if result.NeedsSelection {
-		knowledge := make([]AgentKnowledgeItem, 0, len(result.Choices))
-		for _, choice := range result.Choices {
-			knowledge = append(knowledge, AgentKnowledgeItem{
-				Title:        choice.RelativePath,
-				Content:      choice.Snippet,
-				SourceTitle:  choice.SourceTitle,
-				SourceType:   string(search.SourceFolder),
-				RelativePath: choice.RelativePath,
-				ParentPath:   choice.ParentPath,
-			})
-		}
-		return AgentChatResponse{
-			Message:         "找到多个可能位置，请先选择一个文件或目录。",
-			Actions:         []AgentAction{},
-			Knowledge:       knowledge,
-			SearchPerformed: true,
-			NeedsSelection:  true,
-			SearchChoices:   result.Choices,
-		}, true
+	execution := executor.Execute(context.Background(), plan, onStep)
+	if execution.Response != nil {
+		return *execution.Response, true
 	}
+	result := execution.Result
 	hits := pruneAgentSearchHits(message, result.Hits)
 	if len(hits) == 0 {
-		return AgentChatResponse{
-			Message:         "没有找到足够具体的证据，无法可靠回答这个问题。",
-			Actions:         []AgentAction{},
-			Knowledge:       []AgentKnowledgeItem{},
-			SearchPerformed: true,
-		}, true
+		return agentSearchNoEvidenceResponse(), true
 	}
 	citations := make([]SearchCitation, 0, len(hits))
 	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
