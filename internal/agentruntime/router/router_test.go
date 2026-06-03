@@ -200,6 +200,25 @@ func TestExplicitNetworkResearchSignals(t *testing.T) {
 	}
 }
 
+func TestPrivateLocalSignalsBeatExplicitNetwork(t *testing.T) {
+	cases := []struct {
+		message  string
+		wantName string
+	}{
+		{"联网搜索我上次的任务结果", contract.IntentNameTaskHistorySearch},
+		{"联网搜索我电脑里的预算文件", contract.IntentNameLocalMachineSearch},
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, tc := range cases {
+		t.Run(tc.message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
+			if route.Kind != contract.IntentKindSearch || route.Name != tc.wantName || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+				t.Fatalf("route = %#v, want search/%s local without network", route, tc.wantName)
+			}
+		})
+	}
+}
+
 func TestEnglishNetworkQuestionsFallBackToQA(t *testing.T) {
 	r := New(fakeClassifier{ok: false})
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "what is web search ranking?"})
@@ -296,12 +315,18 @@ func TestBareComputerSignalFallsBackToQA(t *testing.T) {
 	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
 		t.Fatalf("route = %#v, want qa/general_qa", route)
 	}
+
+	route = r.Route(context.Background(), contract.AgentTurnRequest{Message: "查一下 JSON 文件格式是什么"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("route = %#v, want qa/general_qa", route)
+	}
 }
 
 func TestStrongLocalComputerSignalsRouteToLocalSearch(t *testing.T) {
 	messages := []string{
 		"找一下我电脑里的文件",
 		"本机文件在哪",
+		"查一下我的文件在哪",
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {

@@ -31,9 +31,6 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if isKillProcessRequest(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameKillProcess, Tags: []string{contract.TagDevice}, Strong: true, Reason: "process id action"}
 	}
-	if hasExplicitNetworkSignal(lower) {
-		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
-	}
 	if isTaskHistorySearch(lower) {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameTaskHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagTask, contract.TagHistory, contract.TagLocal}, Reason: "task history search"}
 	}
@@ -42,6 +39,9 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	}
 	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && hasLocalMachineSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
+	}
+	if hasExplicitNetworkSignal(lower) {
+		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
 	if hasFreshnessSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
@@ -159,7 +159,7 @@ func looksLikeQuestion(lower string) bool {
 }
 
 func hasLocalMachineSignal(lower string) bool {
-	if containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "lazytool") {
+	if containsAny(lower, "我电脑", "本机", "本地", "我的文件", "电脑里", "lazytool") {
 		return true
 	}
 	return containsAny(lower, "之前", "上次") && containsAny(lower, "我", "我的", "电脑", "本机", "本地", "文件", "任务", "讨论", "lazytool")
