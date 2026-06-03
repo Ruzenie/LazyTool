@@ -307,11 +307,23 @@ func (s *Server) SearchQuery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+type querySearchOptions struct {
+	deriveBodyContentFromDeepConfig bool
+}
+
 func (s *Server) querySearch(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
-	// Standard search matches paths/file names only; deep search additionally
-	// reaches into indexed file body text. Honour an explicit body_content
-	// request, otherwise derive it from the deep-search setting.
-	if !req.BodyContent && s.deepSearchEnabled() {
+	return s.querySearchWithOptions(ctx, store, req, querySearchOptions{deriveBodyContentFromDeepConfig: true})
+}
+
+func (s *Server) querySearchPlanned(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
+	return s.querySearchWithOptions(ctx, store, req, querySearchOptions{})
+}
+
+func (s *Server) querySearchWithOptions(ctx context.Context, store *search.Store, req search.QueryRequest, opts querySearchOptions) (search.QueryResponse, error) {
+	// Standard public search matches paths/file names only; deep search additionally
+	// reaches into indexed file body text. Planned agent search passes explicit
+	// BodyContent values per stage, so it must not derive BodyContent here.
+	if !req.BodyContent && opts.deriveBodyContentFromDeepConfig && s.deepSearchEnabled() {
 		req.BodyContent = true
 	}
 	queries := s.searchQueries(ctx, req.Query)
