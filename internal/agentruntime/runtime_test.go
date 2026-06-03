@@ -94,6 +94,52 @@ func (mutatingPayloadHandler) Handle(ctx context.Context, turn pipeline.Turn, em
 	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
 }
 
+type mutatingNestedPayloadHandler struct{}
+
+func (mutatingNestedPayloadHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	nested := map[string]any{"value": "before"}
+	items := []any{"before"}
+	labels := []string{"before"}
+	payload := map[string]any{"nested": nested, "items": items, "labels": labels}
+	emit(contract.EventSearchStep, payload)
+	nested["value"] = "after"
+	items[0] = "after"
+	labels[0] = "after"
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
+type mutatingRouteParamsHandler struct{}
+
+func (mutatingRouteParamsHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	turn.Route.Params["nested"].(map[string]any)["value"] = "after"
+	turn.Route.Params["items"].([]any)[0] = "after"
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
+type traceDataHandler struct {
+	data map[string]any
+}
+
+func (h traceDataHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	return contract.AgentTurnResult{
+		Message: "ok",
+		Route:   turn.Route,
+		Trace: []contract.TraceItem{
+			{Component: "handler", Message: "trace", Data: h.data},
+		},
+	}, nil
+}
+
+type staleErrorHandler struct{}
+
+func (staleErrorHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	return contract.AgentTurnResult{
+		Message: "ok",
+		Route:   turn.Route,
+		Error:   &contract.AgentError{Code: "stale", Message: "should be cleared"},
+	}, nil
+}
+
 func assertTerminalEventResult(t *testing.T, event contract.AgentTurnEvent, wantCode string) contract.AgentTurnResult {
 	t.Helper()
 	result, ok := event.Payload["result"].(contract.AgentTurnResult)
@@ -315,6 +361,104 @@ func TestRuntimeSnapshotsEventPayload(t *testing.T) {
 	t.Fatalf("missing search step event: %#v", events)
 }
 
+func TestRuntimeDeepSnapshotsNestedEventPayload(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, mutatingNestedPayloadHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type == contract.EventSearchStep {
+			if event.Payload["nested"].(map[string]any)["value"] != "before" {
+				t.Fatalf("nested map was not snapshotted: %#v", event.Payload)
+			}
+			if event.Payload["items"].([]any)[0] != "before" {
+				t.Fatalf("nested []any was not snapshotted: %#v", event.Payload)
+			}
+			if event.Payload["labels"].([]string)[0] != "before" {
+				t.Fatalf("nested []string was not snapshotted: %#v", event.Payload)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing search step event: %#v", events)
+}
+
+func TestRuntimeDeepSnapshotsRouteParamsInEvents(t *testing.T) {
+	route := contract.AgentRoute{
+		Kind:  contract.IntentKindQA,
+		Name:  contract.IntentNameGeneralQA,
+		Query: "hi",
+		Params: map[string]any{
+			"nested": map[string]any{"value": "before"},
+			"items":  []any{"before"},
+		},
+	}
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, mutatingRouteParamsHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: route},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range events {
+		if event.Type == contract.EventRouteDecided {
+			gotRoute := event.Payload["route"].(contract.AgentRoute)
+			if gotRoute.Params["nested"].(map[string]any)["value"] != "before" || gotRoute.Params["items"].([]any)[0] != "before" {
+				t.Fatalf("route params were not snapshotted: %#v", gotRoute.Params)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing route.decided event: %#v", events)
+}
+
+func TestRuntimeDeepSnapshotsResultTraceDataInTerminalEvent(t *testing.T) {
+	traceData := map[string]any{"nested": map[string]any{"value": "before"}, "items": []any{"before"}}
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, traceDataHandler{data: traceData})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Trace[0].Data["nested"].(map[string]any)["value"] = "after"
+	result.Trace[0].Data["items"].([]any)[0] = "after"
+	for _, event := range events {
+		if event.Type == contract.EventTurnCompleted {
+			eventResult := event.Payload["result"].(contract.AgentTurnResult)
+			if eventResult.Trace[0].Data["nested"].(map[string]any)["value"] != "before" || eventResult.Trace[0].Data["items"].([]any)[0] != "before" {
+				t.Fatalf("result trace data was not snapshotted: %#v", eventResult.Trace[0].Data)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing turn.completed event: %#v", events)
+}
+
 func TestRuntimeQAFallbackReportsHandlerMetadata(t *testing.T) {
 	reg := pipeline.NewRegistry()
 	reg.Register(contract.IntentKindQA, staticHandler{})
@@ -507,6 +651,48 @@ func TestRuntimeNilEmitDoesNotPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.ProtocolVersion != contract.ProtocolVersionV2 || result.TurnID != "turn-1" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestRuntimeSuccessfulHandlerClearsStaleError(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staleErrorHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != nil {
+		t.Fatalf("stale result error was not cleared: %#v", result.Error)
+	}
+	completed := events[len(events)-1]
+	eventResult := completed.Payload["result"].(contract.AgentTurnResult)
+	if eventResult.Error != nil {
+		t.Fatalf("stale event result error was not cleared: %#v", eventResult.Error)
+	}
+}
+
+func TestRuntimeNilContextDefaultsToBackground(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staticHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	result, err := rt.Run(nil, contract.AgentTurnRequest{Message: "hi"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TurnID != "turn-1" || result.Error != nil {
 		t.Fatalf("result = %#v", result)
 	}
 }

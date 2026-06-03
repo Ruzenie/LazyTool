@@ -51,6 +51,9 @@ func New(opts RuntimeOptions) Runtime {
 }
 
 func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit func(contract.AgentTurnEvent)) (contract.AgentTurnResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	idFunc := r.idFunc
 	if idFunc == nil {
 		idFunc = defaultIDFunc
@@ -110,7 +113,7 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 		return result, err
 	}
 
-	result, err := handler.Handle(ctx, pipeline.Turn{Request: req, Route: route}, handlerEventSink(emitEvent))
+	result, err := handler.Handle(ctx, pipeline.Turn{Request: req, Route: copyAgentRoute(route)}, handlerEventSink(emitEvent))
 	result.ProtocolVersion = contract.ProtocolVersionV2
 	result.TurnID = req.TurnID
 	result.Route = route
@@ -140,6 +143,7 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 		emitEvent(contract.EventTurnError, terminalPayload(result))
 		return result, err
 	}
+	result.Error = nil
 	emitEvent(contract.EventPipelineCompleted, map[string]any{"kind": string(route.Kind), "handler_kind": string(handlerKind), "fallback": fallback})
 	emitEvent(contract.EventTurnCompleted, map[string]any{"result": result})
 	return result, nil
@@ -214,7 +218,99 @@ func copyPayload(payload map[string]any) map[string]any {
 	}
 	copied := make(map[string]any, len(payload))
 	for key, value := range payload {
-		copied[key] = value
+		copied[key] = deepCopyEventValue(value)
+	}
+	return copied
+}
+
+func deepCopyEventValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return copyPayload(typed)
+	case []any:
+		copied := make([]any, len(typed))
+		for i, item := range typed {
+			copied[i] = deepCopyEventValue(item)
+		}
+		return copied
+	case []string:
+		return append([]string(nil), typed...)
+	case contract.AgentTurnResult:
+		return copyAgentTurnResult(typed)
+	case contract.AgentRoute:
+		return copyAgentRoute(typed)
+	case contract.TraceItem:
+		return copyTraceItem(typed)
+	case []contract.TraceItem:
+		return copyTraceItems(typed)
+	case []contract.AgentArtifact:
+		return copyArtifacts(typed)
+	case []contract.AgentProposal:
+		return copyProposals(typed)
+	case []contract.AgentEvidence:
+		return append([]contract.AgentEvidence(nil), typed...)
+	case []contract.AgentMessage:
+		return append([]contract.AgentMessage(nil), typed...)
+	default:
+		return value
+	}
+}
+
+func copyAgentTurnResult(result contract.AgentTurnResult) contract.AgentTurnResult {
+	result.Route = copyAgentRoute(result.Route)
+	result.Artifacts = copyArtifacts(result.Artifacts)
+	result.Proposals = copyProposals(result.Proposals)
+	result.Evidence = append([]contract.AgentEvidence(nil), result.Evidence...)
+	result.Trace = copyTraceItems(result.Trace)
+	if result.Error != nil {
+		errorCopy := *result.Error
+		result.Error = &errorCopy
+	}
+	return result
+}
+
+func copyAgentRoute(route contract.AgentRoute) contract.AgentRoute {
+	route.Tags = append([]string(nil), route.Tags...)
+	route.Params = copyPayload(route.Params)
+	return route
+}
+
+func copyTraceItems(items []contract.TraceItem) []contract.TraceItem {
+	if items == nil {
+		return nil
+	}
+	copied := make([]contract.TraceItem, len(items))
+	for i, item := range items {
+		copied[i] = copyTraceItem(item)
+	}
+	return copied
+}
+
+func copyTraceItem(item contract.TraceItem) contract.TraceItem {
+	item.Data = copyPayload(item.Data)
+	return item
+}
+
+func copyArtifacts(artifacts []contract.AgentArtifact) []contract.AgentArtifact {
+	if artifacts == nil {
+		return nil
+	}
+	copied := make([]contract.AgentArtifact, len(artifacts))
+	for i, artifact := range artifacts {
+		copied[i] = artifact
+		copied[i].Payload = copyPayload(artifact.Payload)
+	}
+	return copied
+}
+
+func copyProposals(proposals []contract.AgentProposal) []contract.AgentProposal {
+	if proposals == nil {
+		return nil
+	}
+	copied := make([]contract.AgentProposal, len(proposals))
+	for i, proposal := range proposals {
+		copied[i] = proposal
+		copied[i].Payload = copyPayload(proposal.Payload)
 	}
 	return copied
 }
