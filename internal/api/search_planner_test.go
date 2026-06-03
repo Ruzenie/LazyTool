@@ -70,3 +70,66 @@ func TestQuerySearchPlannedDoesNotDeriveBodyContentFromDeepSearch(t *testing.T) 
 		t.Fatalf("public querySearch should preserve existing deep-search body derivation")
 	}
 }
+
+func TestPlanAgentSearchBuildsPathFirstPlan(t *testing.T) {
+	plan := planAgentSearch(agentSearchPlanInput{
+		Query:             " 搜索模块 ",
+		SourceID:          "docs",
+		PathPrefix:        "internal/search",
+		DocumentID:        "doc-search",
+		Limit:             3,
+		DeepSearchEnabled: false,
+	})
+
+	if plan.Query != "搜索模块" {
+		t.Fatalf("query not trimmed: %#v", plan)
+	}
+	if len(plan.Stages) != 1 {
+		t.Fatalf("deep-search off should only create path stage: %#v", plan.Stages)
+	}
+	stage := plan.Stages[0]
+	if stage.Kind != agentSearchPlanStagePathLocal {
+		t.Fatalf("first stage = %s, want path", stage.Kind)
+	}
+	if stage.Request.Query != "搜索模块" || stage.Request.SourceID != "docs" ||
+		stage.Request.PathPrefix != "internal/search" || stage.Request.DocumentID != "doc-search" {
+		t.Fatalf("constraints not propagated: %#v", stage.Request)
+	}
+	if stage.Request.BodyContent {
+		t.Fatalf("path stage must not search body content: %#v", stage.Request)
+	}
+	if stage.Request.Limit != 3 {
+		t.Fatalf("limit = %d, want 3", stage.Request.Limit)
+	}
+	if !plan.AllowAgenticFallback {
+		t.Fatal("agentic fallback should be allowed")
+	}
+}
+
+func TestPlanAgentSearchAddsBodyStageOnlyWhenDeepSearchEnabled(t *testing.T) {
+	plan := planAgentSearch(agentSearchPlanInput{
+		Query:             "搜索模块",
+		SourceID:          "docs",
+		PathPrefix:        "internal/search",
+		DocumentID:        "doc-search",
+		Limit:             8,
+		DeepSearchEnabled: true,
+	})
+
+	if len(plan.Stages) != 2 {
+		t.Fatalf("deep-search on should create path and body stages: %#v", plan.Stages)
+	}
+	if plan.Stages[0].Kind != agentSearchPlanStagePathLocal || plan.Stages[0].Request.BodyContent {
+		t.Fatalf("bad path stage: %#v", plan.Stages[0])
+	}
+	if plan.Stages[1].Kind != agentSearchPlanStageBodyLocal || !plan.Stages[1].Request.BodyContent {
+		t.Fatalf("bad body stage: %#v", plan.Stages[1])
+	}
+	if plan.Stages[1].Request.Query != "搜索模块" || plan.Stages[1].Request.SourceID != "docs" ||
+		plan.Stages[1].Request.PathPrefix != "internal/search" || plan.Stages[1].Request.DocumentID != "doc-search" {
+		t.Fatalf("body stage constraints not propagated: %#v", plan.Stages[1].Request)
+	}
+	if plan.Stages[1].Request.Limit != 8 {
+		t.Fatalf("body stage limit = %d, want 8", plan.Stages[1].Request.Limit)
+	}
+}
