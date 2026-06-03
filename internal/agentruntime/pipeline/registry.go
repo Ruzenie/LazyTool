@@ -27,6 +27,9 @@ func NewRegistry() *Registry {
 }
 
 func (r *Registry) Register(kind contract.IntentKind, handler Handler) {
+	if r == nil {
+		return
+	}
 	if r.handlers == nil {
 		r.handlers = map[contract.IntentKind]Handler{}
 	}
@@ -34,14 +37,19 @@ func (r *Registry) Register(kind contract.IntentKind, handler Handler) {
 }
 
 func (r *Registry) Handler(kind contract.IntentKind) (Handler, error) {
+	handler, _, _, err := r.Resolve(kind)
+	return handler, err
+}
+
+func (r *Registry) Resolve(kind contract.IntentKind) (Handler, contract.IntentKind, bool, error) {
 	if r == nil {
-		return nil, fmt.Errorf("pipeline registry is nil")
+		return nil, "", false, fmt.Errorf("pipeline registry is nil")
 	}
 	if handler, ok := r.handlers[kind]; ok && handler != nil {
-		return handler, nil
+		return handler, kind, false, nil
 	}
 	if handler, ok := r.handlers[contract.IntentKindQA]; ok && handler != nil {
-		return handler, nil
+		return handler, contract.IntentKindQA, kind != contract.IntentKindQA, nil
 	}
-	return nil, fmt.Errorf("no handler for kind=%s", kind)
+	return nil, "", false, fmt.Errorf("no handler for kind=%s", kind)
 }

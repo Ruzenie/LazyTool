@@ -2,6 +2,8 @@ package agentruntime
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -25,6 +27,55 @@ func (h staticHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipe
 	h.result.Route = turn.Route
 	h.result.Message = "ok"
 	return h.result, nil
+}
+
+type panicRouter struct{}
+
+func (panicRouter) Route(context.Context, contract.AgentTurnRequest) contract.AgentRoute {
+	panic("router should not be called")
+}
+
+type errorHandler struct {
+	err error
+}
+
+func (h errorHandler) Handle(context.Context, pipeline.Turn, pipeline.EventSink) (contract.AgentTurnResult, error) {
+	return contract.AgentTurnResult{Message: "failed"}, h.err
+}
+
+type concurrentHandler struct {
+	count int
+}
+
+func (h concurrentHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	var wg sync.WaitGroup
+	for i := 0; i < h.count; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			emit(contract.EventSearchStep, map[string]any{"i": i})
+		}(i)
+	}
+	wg.Wait()
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
+type lateEmitHandler struct {
+	emit chan pipeline.EventSink
+}
+
+func (h lateEmitHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+	h.emit <- emit
+	return contract.AgentTurnResult{Message: "ok", Route: turn.Route}, nil
+}
+
+type cancelContextHandler struct {
+	cancel context.CancelFunc
+}
+
+func (h cancelContextHandler) Handle(context.Context, pipeline.Turn, pipeline.EventSink) (contract.AgentTurnResult, error) {
+	h.cancel()
+	return contract.AgentTurnResult{Message: "ignored"}, nil
 }
 
 func TestRuntimeEmitsOrderedEvents(t *testing.T) {
@@ -56,4 +107,292 @@ func TestRuntimeEmitsOrderedEvents(t *testing.T) {
 	if events[len(events)-1].Type != contract.EventTurnCompleted {
 		t.Fatalf("last event = %s", events[len(events)-1].Type)
 	}
+	wantTypes := []string{
+		contract.EventRouteStarted,
+		contract.EventRouteDecided,
+		contract.EventPipelineStarted,
+		contract.EventPipelineCompleted,
+		contract.EventTurnCompleted,
+	}
+	if len(events) != len(wantTypes) {
+		t.Fatalf("events = %#v", events)
+	}
+	for i, wantType := range wantTypes {
+		if events[i].Type != wantType {
+			t.Fatalf("event[%d] type = %s, want %s", i, events[i].Type, wantType)
+		}
+		wantID := []string{"turn-1-000001", "turn-1-000002", "turn-1-000003", "turn-1-000004", "turn-1-000005"}[i]
+		if events[i].EventID != wantID {
+			t.Fatalf("event[%d] id = %s, want %s", i, events[i].EventID, wantID)
+		}
+	}
+}
+
+func TestRuntimePreCancelledContextEmitsTurnCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rt := New(RuntimeOptions{
+		Router: panicRouter{},
+		IDFunc: func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(ctx, contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if result.Error == nil || result.Error.Code != "turn_cancelled" {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+	if len(events) != 1 || events[0].Type != contract.EventTurnCancelled {
+		t.Fatalf("events = %#v", events)
+	}
+}
+
+func TestRuntimeHandlerCancelledEmitsTurnCancelled(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, errorHandler{err: context.Canceled})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if result.Error == nil || result.Error.Code != "turn_cancelled" {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+	if events[len(events)-1].Type != contract.EventTurnCancelled {
+		t.Fatalf("last event = %s", events[len(events)-1].Type)
+	}
+	for _, event := range events {
+		if event.Type == contract.EventTurnError {
+			t.Fatalf("unexpected turn.error event: %#v", events)
+		}
+	}
+}
+
+func TestRuntimeContextCancelledDuringHandlerEmitsTurnCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, cancelContextHandler{cancel: cancel})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(ctx, contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if result.Error == nil || result.Error.Code != "turn_cancelled" {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+	if events[len(events)-1].Type != contract.EventTurnCancelled {
+		t.Fatalf("last event = %s", events[len(events)-1].Type)
+	}
+}
+
+func TestRuntimeConcurrentHandlerEventsHaveUniqueIncreasingSequences(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, concurrentHandler{count: 25})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var mu sync.Mutex
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	seen := map[uint64]bool{}
+	for i, event := range events {
+		if seen[event.Sequence] {
+			t.Fatalf("duplicate sequence %d in %#v", event.Sequence, events)
+		}
+		seen[event.Sequence] = true
+		if i > 0 && event.Sequence <= events[i-1].Sequence {
+			t.Fatalf("events not increasing: %#v", events)
+		}
+	}
+}
+
+func TestRuntimeIgnoresEventsAfterTerminalEvent(t *testing.T) {
+	emitCh := make(chan pipeline.EventSink, 1)
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, lateEmitHandler{emit: emitCh})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	_, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emit := <-emitCh
+	before := len(events)
+	emit(contract.EventSearchStep, map[string]any{"late": true})
+	if len(events) != before {
+		t.Fatalf("late event was emitted: %#v", events)
+	}
+}
+
+func TestRuntimeQAFallbackReportsHandlerMetadata(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staticHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Route.Kind != contract.IntentKindSearch {
+		t.Fatalf("route kind = %s", result.Route.Kind)
+	}
+	var completed contract.AgentTurnEvent
+	for _, event := range events {
+		if event.Type == contract.EventPipelineCompleted {
+			completed = event
+			break
+		}
+	}
+	if completed.Type == "" {
+		t.Fatalf("missing pipeline.completed in %#v", events)
+	}
+	if completed.Payload["handler_kind"] != string(contract.IntentKindQA) || completed.Payload["fallback"] != true {
+		t.Fatalf("pipeline.completed payload = %#v", completed.Payload)
+	}
+}
+
+func TestRuntimeNilRouterReturnsStructuredError(t *testing.T) {
+	rt := New(RuntimeOptions{
+		IDFunc: func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if result.Error == nil || result.Error.Code != "runtime_router_missing" {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+	if len(events) != 2 || events[0].Type != contract.EventRouteStarted || events[1].Type != contract.EventTurnError {
+		t.Fatalf("events = %#v", events)
+	}
+}
+
+func TestRuntimeNilRegistryAndMissingHandlerReturnStructuredError(t *testing.T) {
+	tests := []struct {
+		name     string
+		registry *pipeline.Registry
+		route    contract.AgentRoute
+	}{
+		{
+			name:     "nil registry",
+			registry: nil,
+			route:    contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"},
+		},
+		{
+			name:     "missing handler",
+			registry: pipeline.NewRegistry(),
+			route:    contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: "hi"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rt := New(RuntimeOptions{
+				Router:   staticRouter{route: tt.route},
+				Registry: tt.registry,
+				IDFunc:   func(prefix string) string { return prefix + "-1" },
+			})
+			var events []contract.AgentTurnEvent
+			result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+				events = append(events, event)
+			})
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if result.Error == nil || result.Error.Code != "pipeline_missing" {
+				t.Fatalf("result error = %#v", result.Error)
+			}
+			if events[len(events)-1].Type != contract.EventTurnError {
+				t.Fatalf("last event = %s", events[len(events)-1].Type)
+			}
+		})
+	}
+}
+
+func TestRuntimeHandlerErrorReturnsPipelineError(t *testing.T) {
+	handlerErr := errors.New("boom")
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, errorHandler{err: handlerErr})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	var events []contract.AgentTurnEvent
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, func(event contract.AgentTurnEvent) {
+		events = append(events, event)
+	})
+	if !errors.Is(err, handlerErr) {
+		t.Fatalf("err = %v, want %v", err, handlerErr)
+	}
+	if result.Error == nil || result.Error.Code != "pipeline_error" {
+		t.Fatalf("result error = %#v", result.Error)
+	}
+	if events[len(events)-1].Type != contract.EventTurnError {
+		t.Fatalf("last event = %s", events[len(events)-1].Type)
+	}
+}
+
+func TestRuntimeNilEmitDoesNotPanic(t *testing.T) {
+	reg := pipeline.NewRegistry()
+	reg.Register(contract.IntentKindQA, staticHandler{})
+	rt := New(RuntimeOptions{
+		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
+		Registry: reg,
+		IDFunc:   func(prefix string) string { return prefix + "-1" },
+	})
+	result, err := rt.Run(context.Background(), contract.AgentTurnRequest{Message: "hi"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ProtocolVersion != contract.ProtocolVersionV2 || result.TurnID != "turn-1" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestRegistryRegisterNilReceiverDoesNotPanic(t *testing.T) {
+	var reg *pipeline.Registry
+	reg.Register(contract.IntentKindQA, staticHandler{})
 }
