@@ -31,7 +31,16 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if isKillProcessRequest(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameKillProcess, Tags: []string{contract.TagDevice}, Strong: true, Reason: "process id action"}
 	}
-	if containsAny(lower, "联网", "上网", "网上", "网页搜索", "web search", "online search", "internet search", "调研", "最新", "当前价格", "今年", "最近版本") {
+	if hasExplicitNetworkSignal(lower) {
+		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
+	}
+	if isTaskHistorySearch(lower) {
+		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameTaskHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagTask, contract.TagHistory, contract.TagLocal}, Reason: "task history search"}
+	}
+	if isDiscussionHistorySearch(lower) {
+		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameDiscussionHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagDiscussion, contract.TagHistory, contract.TagLocal}, Reason: "discussion history search"}
+	}
+	if hasFreshnessSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
 	if containsAny(lower, "打开", "启动", "运行", "执行", "切到", "open ") && !looksLikeQuestion(lower) {
@@ -39,12 +48,6 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	}
 	if containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演") {
 		return HeuristicHint{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Tags: []string{contract.TagDiscussion}, Reason: "discussion wording"}
-	}
-	if containsAny(lower, "任务", "执行记录", "任务结果") && containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") {
-		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameTaskHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagTask, contract.TagHistory, contract.TagLocal}, Reason: "task history search"}
-	}
-	if containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史") {
-		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameDiscussionHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagDiscussion, contract.TagHistory, contract.TagLocal}, Reason: "discussion history search"}
 	}
 	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && hasLocalMachineSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
@@ -59,6 +62,22 @@ func containsAny(value string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+func hasExplicitNetworkSignal(lower string) bool {
+	return containsAny(lower, "联网", "上网", "网上", "网页搜索", "web search", "online search", "internet search")
+}
+
+func hasFreshnessSignal(lower string) bool {
+	return containsAny(lower, "调研", "最新", "当前价格", "今年", "最近版本")
+}
+
+func isTaskHistorySearch(lower string) bool {
+	return containsAny(lower, "任务", "执行记录", "运行记录", "任务结果") && containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里")
+}
+
+func isDiscussionHistorySearch(lower string) bool {
+	return containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史", "记录")
 }
 
 func firstURL(value string) string {

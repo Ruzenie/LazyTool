@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -28,10 +29,12 @@ func TestHeuristicStrongSignals(t *testing.T) {
 		{"找一下我电脑里的 xxx", contract.IntentKindSearch, contract.IntentNameLocalMachineSearch},
 	}
 	for _, tc := range cases {
-		hint := PreClassify(contract.AgentTurnRequest{Message: tc.message})
-		if hint.Kind != tc.kind || hint.Name != tc.name {
-			t.Fatalf("%q hint = %#v, want kind=%s name=%s", tc.message, hint, tc.kind, tc.name)
-		}
+		t.Run(tc.message, func(t *testing.T) {
+			hint := PreClassify(contract.AgentTurnRequest{Message: tc.message})
+			if hint.Kind != tc.kind || hint.Name != tc.name {
+				t.Fatalf("hint = %#v, want kind=%s name=%s", hint, tc.kind, tc.name)
+			}
+		})
 	}
 }
 
@@ -52,10 +55,33 @@ func TestRouterGoldenRoutes(t *testing.T) {
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, tc := range cases {
-		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
-		if route.Kind != tc.kind || route.Name != tc.name {
-			t.Fatalf("%q route = %#v, want kind=%s name=%s", tc.message, route, tc.kind, tc.name)
-		}
+		t.Run(tc.message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
+			if route.Kind != tc.kind || route.Name != tc.name {
+				t.Fatalf("route = %#v, want kind=%s name=%s", route, tc.kind, tc.name)
+			}
+		})
+	}
+}
+
+func TestLocalHistorySignalsBeatActionAndFreshness(t *testing.T) {
+	cases := []struct {
+		message string
+		name    string
+	}{
+		{"查一下任务执行记录", contract.IntentNameTaskHistorySearch},
+		{"查一下任务运行记录", contract.IntentNameTaskHistorySearch},
+		{"查一下我今年的任务结果", contract.IntentNameTaskHistorySearch},
+		{"找今年的讨论记录", contract.IntentNameDiscussionHistorySearch},
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, tc := range cases {
+		t.Run(tc.message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.message})
+			if route.Kind != contract.IntentKindSearch || route.Name != tc.name {
+				t.Fatalf("route = %#v, want search/%s", route, tc.name)
+			}
+		})
 	}
 }
 
@@ -100,14 +126,16 @@ func TestURLQuestionDoesNotStrongRouteToAction(t *testing.T) {
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {
-		hint := PreClassify(contract.AgentTurnRequest{Message: message})
-		if hint.Kind == contract.IntentKindAction && hint.Name == contract.IntentNameOpenURL && hint.Strong {
-			t.Fatalf("%q hint = %#v, want not strong open_url", message, hint)
-		}
-		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
-		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
-			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
-		}
+		t.Run(message, func(t *testing.T) {
+			hint := PreClassify(contract.AgentTurnRequest{Message: message})
+			if hint.Kind == contract.IntentKindAction && hint.Name == contract.IntentNameOpenURL && hint.Strong {
+				t.Fatalf("hint = %#v, want not strong open_url", hint)
+			}
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
 	}
 }
 
@@ -118,10 +146,12 @@ func TestActionQuestionFallsBackToQA(t *testing.T) {
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {
-		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
-		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
-			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
-		}
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
 	}
 }
 
@@ -133,10 +163,12 @@ func TestGenericSearchQuestionFallsBackToQA(t *testing.T) {
 	}
 	r := New(fakeClassifier{ok: false})
 	for _, message := range messages {
-		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
-		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
-			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
-		}
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
 	}
 }
 
@@ -164,10 +196,57 @@ func TestClassifierNameIsCompatibleWithFallbackKind(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		r := New(fakeClassifier{ok: true, decision: tc.route})
-		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
-		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
-			t.Fatalf("%s route = %#v, want qa/general_qa", tc.name, route)
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(fakeClassifier{ok: true, decision: tc.route})
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
+func TestBuildPromptIncludesRecentTruncatedHistoryCurrentMessageAndHint(t *testing.T) {
+	longHistory := strings.Repeat("历", historyItemRuneLimit+5)
+	longMessage := strings.Repeat("问", currentMessageRuneLimit+5)
+	prompt := BuildPrompt(contract.AgentTurnRequest{
+		Message: longMessage,
+		History: []contract.AgentMessage{
+			{Role: "user", Content: "first-history-message"},
+			{Role: "assistant", Content: "second-history-message"},
+			{Role: "user", Content: longHistory},
+			{Role: "assistant", Content: "fourth-history-message"},
+			{Role: "user", Content: "fifth-history-message"},
+		},
+	}, HeuristicHint{
+		Kind:   contract.IntentKindResearch,
+		Name:   contract.IntentNameWebResearch,
+		Reason: "network signal",
+	})
+
+	if strings.Contains(prompt, "first-history-message") {
+		t.Fatalf("prompt included history outside the last 4 messages: %q", prompt)
+	}
+	for _, want := range []string{
+		"assistant: second-history-message",
+		strings.Repeat("历", historyItemRuneLimit),
+		"assistant: fourth-history-message",
+		"user: fifth-history-message",
+		"- heuristic_kind: research",
+		"- heuristic_name: web_research",
+		"- heuristic_reason: network signal",
+		"用户输入: " + strings.Repeat("问", currentMessageRuneLimit),
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q in %q", want, prompt)
+		}
+	}
+	for _, notWant := range []string{
+		strings.Repeat("历", historyItemRuneLimit+1),
+		"用户输入: " + strings.Repeat("问", currentMessageRuneLimit+1),
+	} {
+		if strings.Contains(prompt, notWant) {
+			t.Fatalf("prompt included over-limit content %q in %q", notWant, prompt)
 		}
 	}
 }
