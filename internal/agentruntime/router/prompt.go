@@ -6,6 +6,11 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 )
 
+const (
+	historyItemRuneLimit    = 200
+	currentMessageRuneLimit = 1000
+)
+
 const SystemPrompt = `你是 LazyTool 的意图路由器。只返回 JSON，不要 Markdown，不要解释。
 你只负责分类和 query 改写，不回答用户问题，不调用工具，不声称动作已经执行。
 
@@ -34,9 +39,7 @@ func BuildPrompt(req contract.AgentTurnRequest, hint HeuristicHint) string {
 			if content == "" {
 				continue
 			}
-			if len([]rune(content)) > 200 {
-				content = string([]rune(content)[:200])
-			}
+			content = truncateRunes(content, historyItemRuneLimit)
 			b.WriteString(item.Role)
 			b.WriteString(": ")
 			b.WriteString(content)
@@ -54,6 +57,14 @@ func BuildPrompt(req contract.AgentTurnRequest, hint HeuristicHint) string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\n用户输入: ")
-	b.WriteString(strings.TrimSpace(req.Message))
+	b.WriteString(truncateRunes(strings.TrimSpace(req.Message), currentMessageRuneLimit))
 	return b.String()
+}
+
+func truncateRunes(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
 }

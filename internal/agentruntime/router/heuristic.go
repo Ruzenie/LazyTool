@@ -20,20 +20,21 @@ type HeuristicHint struct {
 }
 
 var urlPattern = regexp.MustCompile(`https?://[^\s]+`)
+var commandLikeKillPattern = regexp.MustCompile(`(?:^|\s)kill\s+(?:-\d+\s+)?\d+(?:\s|$)`)
 
 func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	message := strings.TrimSpace(req.Message)
 	lower := strings.ToLower(message)
-	if firstURL(message) != "" {
+	if urlValue := firstURL(message); urlValue != "" && shouldOpenURL(message, lower, urlValue) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenURL, Tags: []string{contract.TagApp}, Strong: true, Reason: "valid URL"}
 	}
-	if extractPID(lower) > 0 && containsAny(lower, "kill", "终止", "杀死", "结束", "强杀") {
+	if isKillProcessRequest(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameKillProcess, Tags: []string{contract.TagDevice}, Strong: true, Reason: "process id action"}
 	}
 	if containsAny(lower, "联网", "上网", "网上", "网页搜索", "web search", "online search", "internet search", "调研", "最新", "当前价格", "今年", "最近版本") {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
-	if containsAny(lower, "打开", "启动", "运行", "执行", "切到", "open ") {
+	if containsAny(lower, "打开", "启动", "运行", "执行", "切到", "open ") && !looksLikeQuestion(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenApp, Tags: []string{contract.TagApp}, Strong: true, Reason: "explicit action verb"}
 	}
 	if containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演") {
@@ -45,7 +46,7 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史") {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameDiscussionHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagDiscussion, contract.TagHistory, contract.TagLocal}, Reason: "discussion history search"}
 	}
-	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里", "我电脑", "本机") {
+	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && containsAny(lower, "我电脑", "本机", "本地", "文件", "电脑里", "之前", "上次") {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
 	}
 	return HeuristicHint{}
@@ -69,6 +70,37 @@ func firstURL(value string) string {
 		}
 	}
 	return ""
+}
+
+func shouldOpenURL(message, lower, urlValue string) bool {
+	if isEssentiallyURL(message, urlValue) {
+		return true
+	}
+	if looksLikeQuestion(lower) {
+		return false
+	}
+	return containsAny(lower, "打开", "访问", "浏览", "进入", "跳转", "open ", "navigate ", "go to ")
+}
+
+func isEssentiallyURL(message, urlValue string) bool {
+	remainder := strings.Replace(strings.TrimSpace(message), urlValue, "", 1)
+	remainder = strings.TrimSpace(remainder)
+	remainder = strings.Trim(remainder, "，。,.!?！？\"'“”‘’()[]{}<>")
+	return strings.TrimSpace(remainder) == ""
+}
+
+func isKillProcessRequest(lower string) bool {
+	if looksLikeQuestion(lower) || extractPID(lower) == 0 || !containsAny(lower, "kill", "终止", "杀死", "结束", "强杀") {
+		return false
+	}
+	return containsAny(lower, "pid", "进程", "进程号") || commandLikeKillPattern.MatchString(lower)
+}
+
+func looksLikeQuestion(lower string) bool {
+	return containsAny(lower,
+		"?", "？", "什么", "怎么", "如何", "为何", "为什么", "怎么办", "是否", "能不能", "可以吗", "啥意思", "什么意思",
+		"how to ", "what is ", "what does ", "why ", "when ", "where ", "which ",
+	)
 }
 
 func extractPID(value string) int {

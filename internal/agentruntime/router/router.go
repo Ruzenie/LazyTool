@@ -24,6 +24,9 @@ func New(classifier Classifier) Router {
 func (r Router) Route(ctx context.Context, req contract.AgentTurnRequest) contract.AgentRoute {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.ForceKind != "" {
+		if contract.NormalizeKind(string(req.ForceKind)) == "" {
+			return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: req.Message, Reason: "invalid forced kind", Confidence: 0.2}
+		}
 		return routeForForcedKind(req)
 	}
 	hint := PreClassify(req)
@@ -69,11 +72,15 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	}
 	if route.Kind == "" {
 		route.Kind = contract.IntentKindQA
+	} else if normalizedKind := contract.NormalizeKind(string(route.Kind)); normalizedKind == "" {
+		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: route.Query, Reason: "invalid classifier kind", Confidence: route.Confidence}
+	} else {
+		route.Kind = normalizedKind
 	}
 	if route.Name == "" || !contract.KnownIntentName(route.Name) {
 		route.Name = defaultName(route.Kind)
 	}
-	if route.Confidence > 0 && route.Confidence < lowConfidenceThreshold && route.Kind != contract.IntentKindQA {
+	if route.Kind != contract.IntentKindQA && route.Confidence < lowConfidenceThreshold {
 		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: route.Query, Reason: "low confidence non-qa route", Confidence: route.Confidence}
 	}
 	if hint.Scope != "" && route.Scope == "" {

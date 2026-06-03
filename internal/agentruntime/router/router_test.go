@@ -92,3 +92,107 @@ func TestLowConfidenceNonQAFallsBackToQA(t *testing.T) {
 		t.Fatalf("low confidence route = %#v, want qa", route)
 	}
 }
+
+func TestURLQuestionDoesNotStrongRouteToAction(t *testing.T) {
+	messages := []string{
+		"总结 https://example.com",
+		"这个链接讲了什么 https://example.com",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		hint := PreClassify(contract.AgentTurnRequest{Message: message})
+		if hint.Kind == contract.IntentKindAction && hint.Name == contract.IntentNameOpenURL && hint.Strong {
+			t.Fatalf("%q hint = %#v, want not strong open_url", message, hint)
+		}
+		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
+		}
+	}
+}
+
+func TestActionQuestionFallsBackToQA(t *testing.T) {
+	messages := []string{
+		"如何运行测试",
+		"打开失败怎么办",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
+		}
+	}
+}
+
+func TestGenericSearchQuestionFallsBackToQA(t *testing.T) {
+	messages := []string{
+		"查一下 RAG 是什么",
+		"搜索算法是什么",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+		if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+			t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
+		}
+	}
+}
+
+func TestInvalidForceKindIsNotForcedQA(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message:   "agent 如何落地",
+		ForceKind: contract.IntentKind("invalid"),
+	})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("invalid forced route = %#v, want qa/general_qa", route)
+	}
+	if route.Confidence == 1 || route.Reason == "forced by user" {
+		t.Fatalf("invalid forced route = %#v, want distinguishable low-confidence fallback", route)
+	}
+}
+
+func TestZeroConfidenceNonQAFallsBackToQA(t *testing.T) {
+	r := New(fakeClassifier{
+		ok: true,
+		decision: contract.AgentRoute{
+			Kind:  contract.IntentKindResearch,
+			Name:  contract.IntentNameWebResearch,
+			Query: "agent 如何落地",
+		},
+	})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
+	if route.Kind != contract.IntentKindQA {
+		t.Fatalf("zero confidence route = %#v, want qa", route)
+	}
+}
+
+func TestInvalidClassifierKindFallsBackToQA(t *testing.T) {
+	r := New(fakeClassifier{
+		ok: true,
+		decision: contract.AgentRoute{
+			Kind:       contract.IntentKind("invalid"),
+			Name:       contract.IntentNameWebResearch,
+			Query:      "agent 如何落地",
+			Confidence: 0.9,
+		},
+	})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("invalid classifier kind route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestPIDQuestionDoesNotRouteToKillProcess(t *testing.T) {
+	message := "kill -9 是什么意思"
+	hint := PreClassify(contract.AgentTurnRequest{Message: message})
+	if hint.Kind == contract.IntentKindAction && hint.Name == contract.IntentNameKillProcess {
+		t.Fatalf("%q hint = %#v, want not kill_process", message, hint)
+	}
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("%q route = %#v, want qa/general_qa", message, route)
+	}
+}
