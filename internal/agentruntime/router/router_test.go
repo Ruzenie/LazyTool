@@ -88,13 +88,47 @@ func TestLocalHistorySignalsBeatActionAndFreshness(t *testing.T) {
 func TestGenericTaskQueriesDoNotRouteToTaskHistory(t *testing.T) {
 	r := New(fakeClassifier{ok: false})
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "查一下今年有什么任务管理工具"})
-	if route.Kind == contract.IntentKindSearch && route.Name == contract.IntentNameTaskHistorySearch {
-		t.Fatalf("generic task tool route = %#v, want not task_history_search", route)
+	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+		t.Fatalf("generic task tool route = %#v, want qa/general_qa", route)
 	}
 
 	route = r.Route(context.Background(), contract.AgentTurnRequest{Message: "查一下任务怎么运行"})
 	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
 		t.Fatalf("task explanation route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestBroadActionTextFallsBackToQA(t *testing.T) {
+	messages := []string{
+		"解释一下运行机制",
+		"制定执行计划",
+		"open source vector databases",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
+	}
+}
+
+func TestYearOnlyFreshnessFallsBackToQA(t *testing.T) {
+	messages := []string{
+		"今年我的学习计划怎么写",
+		"今年预算怎么规划",
+		"查一下今年有什么任务管理工具",
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, message := range messages {
+		t.Run(message, func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: message})
+			if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
+				t.Fatalf("route = %#v, want qa/general_qa", route)
+			}
+		})
 	}
 }
 
@@ -121,6 +155,25 @@ func TestForceKindOverridesClassifier(t *testing.T) {
 	})
 	if route.Kind != contract.IntentKindResearch || route.Name != contract.IntentNameWebResearch {
 		t.Fatalf("forced route = %#v", route)
+	}
+}
+
+func TestForceKindNormalizesCasingAndWhitespace(t *testing.T) {
+	cases := []contract.IntentKind{
+		contract.IntentKind(" Research "),
+		contract.IntentKind("RESEARCH"),
+	}
+	r := New(fakeClassifier{ok: false})
+	for _, forceKind := range cases {
+		t.Run(string(forceKind), func(t *testing.T) {
+			route := r.Route(context.Background(), contract.AgentTurnRequest{
+				Message:   "agent 如何落地",
+				ForceKind: forceKind,
+			})
+			if route.Kind != contract.IntentKindResearch || route.Name != contract.IntentNameWebResearch {
+				t.Fatalf("forced route = %#v, want research/web_research", route)
+			}
+		})
 	}
 }
 
@@ -355,6 +408,51 @@ func TestClassifierNetworkFieldsMatchNormalizedKind(t *testing.T) {
 			wantName:    contract.IntentNameWebResearch,
 			wantScope:   contract.ScopeNetwork,
 			wantNetwork: true,
+		},
+		{
+			name: "qa clears network fields",
+			decision: contract.AgentRoute{
+				Kind:         contract.IntentKindQA,
+				Name:         contract.IntentNameGeneralQA,
+				Query:        "解释一下 RAG",
+				Scope:        contract.ScopeNetwork,
+				AllowNetwork: true,
+				Confidence:   0.9,
+			},
+			wantKind:    contract.IntentKindQA,
+			wantName:    contract.IntentNameGeneralQA,
+			wantScope:   "",
+			wantNetwork: false,
+		},
+		{
+			name: "action clears network fields",
+			decision: contract.AgentRoute{
+				Kind:         contract.IntentKindAction,
+				Name:         contract.IntentNameOpenApp,
+				Query:        "workflow action",
+				Scope:        contract.ScopeNetwork,
+				AllowNetwork: true,
+				Confidence:   0.9,
+			},
+			wantKind:    contract.IntentKindAction,
+			wantName:    contract.IntentNameOpenApp,
+			wantScope:   "",
+			wantNetwork: false,
+		},
+		{
+			name: "discussion clears network fields",
+			decision: contract.AgentRoute{
+				Kind:         contract.IntentKindDiscussion,
+				Name:         contract.IntentNameStartDiscussionProposal,
+				Query:        "帮我讨论这个方案",
+				Scope:        contract.ScopeNetwork,
+				AllowNetwork: true,
+				Confidence:   0.9,
+			},
+			wantKind:    contract.IntentKindDiscussion,
+			wantName:    contract.IntentNameStartDiscussionProposal,
+			wantScope:   "",
+			wantNetwork: false,
 		},
 	}
 	for _, tc := range cases {

@@ -46,7 +46,7 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if hasFreshnessSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
-	if containsAny(lower, "打开", "启动", "运行", "执行", "切到", "open ") && !looksLikeQuestion(lower) {
+	if isOpenAppCommand(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenApp, Tags: []string{contract.TagApp}, Strong: true, Reason: "explicit action verb"}
 	}
 	if containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演") {
@@ -69,7 +69,7 @@ func hasExplicitNetworkSignal(lower string) bool {
 }
 
 func hasFreshnessSignal(lower string) bool {
-	return containsAny(lower, "调研", "最新", "当前价格", "今年", "最近版本")
+	return containsAny(lower, "调研", "最新版本", "当前价格", "最近版本")
 }
 
 func isTaskHistorySearch(lower string) bool {
@@ -80,6 +80,17 @@ func isTaskHistorySearch(lower string) bool {
 
 func isDiscussionHistorySearch(lower string) bool {
 	return containsAny(lower, "讨论") && containsAny(lower, "找", "搜索", "搜", "查", "最近", "历史", "记录")
+}
+
+func isOpenAppCommand(lower string) bool {
+	if looksLikeQuestion(lower) {
+		return false
+	}
+	if containsAny(lower, "打开", "启动", "切到", "切换到") {
+		return true
+	}
+	trimmed := strings.TrimSpace(lower)
+	return strings.HasPrefix(trimmed, "open ") && !strings.HasPrefix(trimmed, "open source ")
 }
 
 func firstURL(value string) string {

@@ -24,9 +24,11 @@ func New(classifier Classifier) Router {
 func (r Router) Route(ctx context.Context, req contract.AgentTurnRequest) contract.AgentRoute {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.ForceKind != "" {
-		if contract.NormalizeKind(string(req.ForceKind)) == "" {
+		normalizedKind := normalizeRouteKind(req.ForceKind)
+		if normalizedKind == "" {
 			return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: req.Message, Reason: "invalid forced kind", Confidence: 0.2}
 		}
+		req.ForceKind = normalizedKind
 		return routeForForcedKind(req)
 	}
 	hint := PreClassify(req)
@@ -108,6 +110,11 @@ func sanitizeNetworkFields(route *contract.AgentRoute) {
 	case contract.IntentKindResearch:
 		route.Scope = contract.ScopeNetwork
 		route.AllowNetwork = true
+	default:
+		if route.Scope == contract.ScopeNetwork {
+			route.Scope = ""
+		}
+		route.AllowNetwork = false
 	}
 }
 
