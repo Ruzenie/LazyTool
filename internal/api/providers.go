@@ -293,10 +293,8 @@ func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Prov
 	if model == "" {
 		return errString("agent model is required")
 	}
-	s.cfg.Agent = config.AgentConfig{
-		Provider: name,
-		Model:    model,
-	}
+	s.cfg.Agent.Provider = name
+	s.cfg.Agent.Model = model
 	return nil
 }
 
@@ -307,10 +305,8 @@ func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.P
 	if providerName, _, _ := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers); providerName != "" {
 		return
 	}
-	s.cfg.Agent = config.AgentConfig{
-		Provider: name,
-		Model:    strings.TrimSpace(provider.DefaultModel),
-	}
+	s.cfg.Agent.Provider = name
+	s.cfg.Agent.Model = strings.TrimSpace(provider.DefaultModel)
 }
 
 func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
@@ -331,10 +327,8 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 		return false, nil
 	}
 	name := names[0]
-	s.cfg.Agent = config.AgentConfig{
-		Provider: name,
-		Model:    strings.TrimSpace(s.cfg.Providers[name].DefaultModel),
-	}
+	s.cfg.Agent.Provider = name
+	s.cfg.Agent.Model = strings.TrimSpace(s.cfg.Providers[name].DefaultModel)
 	if strings.TrimSpace(s.cfgPath) == "" {
 		return true, nil
 	}

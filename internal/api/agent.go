@@ -98,10 +98,8 @@ func (s *Server) UpdateAgentConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.cfg.Agent = config.AgentConfig{
-		Provider: req.Provider,
-		Model:    req.Model,
-	}
+	s.cfg.Agent.Provider = req.Provider
+	s.cfg.Agent.Model = req.Model
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

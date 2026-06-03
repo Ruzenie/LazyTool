@@ -662,11 +662,51 @@ func TestHeuristicAgentResponseDoesNotNavigateHomeForAmbiguousPrompt(t *testing.
 	}
 }
 
+func TestUpdateAgentConfigPreservesRuntimeSettings(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.deepseek.com",
+					DefaultModel: "deepseek-chat",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent:  agentRuntimeSettingsFixture("", ""),
+			Notify: map[string]config.NotifyConfig{},
+		},
+		cfgPath: cfgPath,
+	}
+	body := bytes.NewBufferString(`{"provider":"deepseek","model":"deepseek-chat"}`)
+	rr := httptest.NewRecorder()
+
+	server.UpdateAgentConfig(rr, httptest.NewRequest(http.MethodPut, "/api/agent/config", body))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if server.cfg.Agent.Provider != "deepseek" {
+		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
+	}
+	if server.cfg.Agent.Model != "deepseek-chat" {
+		t.Fatalf("expected model deepseek-chat, got %q", server.cfg.Agent.Model)
+	}
+	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
+	loaded, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAgentRuntimeSettingsPreserved(t, loaded.Agent)
+}
+
 func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
 	cfgPath := t.TempDir() + "/config.yaml"
 	server := &Server{
 		cfg: &config.Config{
 			Providers: map[string]config.Provider{},
+			Agent:     agentRuntimeSettingsFixture("", ""),
 		},
 		cfgPath: cfgPath,
 	}
@@ -690,6 +730,7 @@ func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
 	if response := agentConfigResponse(server.cfg.Agent, server.cfg.Providers); !response.Ready {
 		t.Fatalf("expected agent config to be ready, got %#v", response)
 	}
+	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
 func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
@@ -704,7 +745,7 @@ func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
 					Protocol:     "openai_chat_completions",
 				},
 			},
-			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o"},
+			Agent: agentRuntimeSettingsFixture("openai", "gpt-4o"),
 		},
 		cfgPath: cfgPath,
 	}
@@ -725,6 +766,7 @@ func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
 	if server.cfg.Agent.Model != "gpt-4o" {
 		t.Fatalf("expected model gpt-4o to remain selected, got %q", server.cfg.Agent.Model)
 	}
+	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
 func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
@@ -739,7 +781,7 @@ func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
 					Protocol:     "openai_chat_completions",
 				},
 			},
-			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-v4-flash"},
+			Agent: agentRuntimeSettingsFixture("deepseek", "deepseek-v4-flash"),
 		},
 		cfgPath: cfgPath,
 	}
@@ -771,6 +813,7 @@ func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
 	if server.cfg.Agent.Model != "deepseek-v4-pro" {
 		t.Fatalf("expected model deepseek-v4-pro, got %q", server.cfg.Agent.Model)
 	}
+	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
 func TestEnsureAgentDefaultFromProvidersRepairsExistingConfig(t *testing.T) {
@@ -785,7 +828,7 @@ func TestEnsureAgentDefaultFromProvidersRepairsExistingConfig(t *testing.T) {
 					Protocol:     "openai_chat_completions",
 				},
 			},
-			Agent: config.AgentConfig{Provider: "ds", Model: "deepseek-v4-flash"},
+			Agent: agentRuntimeSettingsFixture("ds", "deepseek-v4-flash"),
 		},
 		cfgPath: cfgPath,
 	}
@@ -803,6 +846,38 @@ func TestEnsureAgentDefaultFromProvidersRepairsExistingConfig(t *testing.T) {
 	}
 	if server.cfg.Agent.Model != "deepseek-chat" {
 		t.Fatalf("expected model deepseek-chat, got %q", server.cfg.Agent.Model)
+	}
+	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
+}
+
+func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
+	return config.AgentConfig{
+		Provider:                 provider,
+		Model:                    model,
+		RuntimeVersion:           "v2",
+		RuntimeV2Enabled:         true,
+		SmartResearchEscalation:  true,
+		TurnTimeoutSeconds:       101,
+		QATimeoutSeconds:         102,
+		SearchTimeoutSeconds:     103,
+		ResearchTimeoutSeconds:   104,
+		ActionTimeoutSeconds:     105,
+		DiscussionTimeoutSeconds: 106,
+	}
+}
+
+func assertAgentRuntimeSettingsPreserved(t *testing.T, agent config.AgentConfig) {
+	t.Helper()
+	if agent.RuntimeVersion != "v2" ||
+		!agent.RuntimeV2Enabled ||
+		!agent.SmartResearchEscalation ||
+		agent.TurnTimeoutSeconds != 101 ||
+		agent.QATimeoutSeconds != 102 ||
+		agent.SearchTimeoutSeconds != 103 ||
+		agent.ResearchTimeoutSeconds != 104 ||
+		agent.ActionTimeoutSeconds != 105 ||
+		agent.DiscussionTimeoutSeconds != 106 {
+		t.Fatalf("agent runtime settings were not preserved: %#v", agent)
 	}
 }
 

@@ -45,6 +45,24 @@ type AgentConfig struct {
 	ResearchTimeoutSeconds   int    `yaml:"research_timeout_seconds" json:"research_timeout_seconds"`
 	ActionTimeoutSeconds     int    `yaml:"action_timeout_seconds" json:"action_timeout_seconds"`
 	DiscussionTimeoutSeconds int    `yaml:"discussion_timeout_seconds" json:"discussion_timeout_seconds"`
+
+	smartResearchEscalationSet bool
+}
+
+func (agent *AgentConfig) UnmarshalYAML(node *yaml.Node) error {
+	type rawAgentConfig AgentConfig
+	var raw rawAgentConfig
+	if err := node.Decode(&raw); err != nil {
+		return err
+	}
+	*agent = AgentConfig(raw)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == "smart_research_escalation" {
+			agent.smartResearchEscalationSet = true
+			break
+		}
+	}
+	return nil
 }
 
 type DiscussionConfig struct {
@@ -231,6 +249,10 @@ func normalizeAgentConfig(agent *AgentConfig) {
 	agent.RuntimeVersion = strings.TrimSpace(agent.RuntimeVersion)
 	if agent.RuntimeVersion == "" {
 		agent.RuntimeVersion = "v1"
+	}
+	if !agent.smartResearchEscalationSet {
+		agent.SmartResearchEscalation = true
+		agent.smartResearchEscalationSet = true
 	}
 	if agent.TurnTimeoutSeconds <= 0 {
 		agent.TurnTimeoutSeconds = 60

@@ -93,11 +93,16 @@ notify: {}
 	if cfg.Agent.RuntimeVersion != "v1" {
 		t.Fatalf("runtime version = %q, want v1", cfg.Agent.RuntimeVersion)
 	}
-	if cfg.Agent.TurnTimeoutSeconds <= 0 {
-		t.Fatalf("turn timeout should default positive, got %d", cfg.Agent.TurnTimeoutSeconds)
+	if !cfg.Agent.SmartResearchEscalation {
+		t.Fatal("smart research escalation should default true")
 	}
-	if cfg.Agent.SearchTimeoutSeconds <= 0 || cfg.Agent.ResearchTimeoutSeconds <= 0 {
-		t.Fatalf("pipeline timeouts should default positive: %#v", cfg.Agent)
+	if cfg.Agent.TurnTimeoutSeconds != 60 ||
+		cfg.Agent.QATimeoutSeconds != 20 ||
+		cfg.Agent.SearchTimeoutSeconds != 15 ||
+		cfg.Agent.ResearchTimeoutSeconds != 30 ||
+		cfg.Agent.ActionTimeoutSeconds != 10 ||
+		cfg.Agent.DiscussionTimeoutSeconds != 10 {
+		t.Fatalf("runtime timeouts should default to expected values: %#v", cfg.Agent)
 	}
 }
 
@@ -132,8 +137,74 @@ notify: {}
 	if !cfg.Agent.RuntimeV2Enabled {
 		t.Fatal("runtime_v2_enabled should remain true")
 	}
-	if cfg.Agent.TurnTimeoutSeconds <= 0 || cfg.Agent.SearchTimeoutSeconds <= 0 || cfg.Agent.ResearchTimeoutSeconds <= 0 {
+	if !cfg.Agent.SmartResearchEscalation {
+		t.Fatal("smart research escalation should default true")
+	}
+	if cfg.Agent.TurnTimeoutSeconds != 60 ||
+		cfg.Agent.QATimeoutSeconds != 20 ||
+		cfg.Agent.SearchTimeoutSeconds != 15 ||
+		cfg.Agent.ResearchTimeoutSeconds != 30 ||
+		cfg.Agent.ActionTimeoutSeconds != 10 ||
+		cfg.Agent.DiscussionTimeoutSeconds != 10 {
 		t.Fatalf("timeouts should be normalized to defaults: %#v", cfg.Agent)
+	}
+}
+
+func TestLoadConfigPreservesExplicitSmartResearchEscalationFalse(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: ./data
+providers: {}
+agent:
+  provider: ""
+  model: ""
+  smart_research_escalation: false
+notify: {}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agent.SmartResearchEscalation {
+		t.Fatal("explicit smart_research_escalation false should remain false")
+	}
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Agent.SmartResearchEscalation {
+		t.Fatal("explicit smart_research_escalation false should survive save/load")
+	}
+}
+
+func TestSaveConfigDefaultsSmartResearchEscalationForZeroAgent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &Config{
+		Server:    ServerConfig{Port: 8080, DataDir: "./data"},
+		Providers: map[string]Provider{},
+		Notify:    map[string]NotifyConfig{},
+	}
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded.Agent.SmartResearchEscalation {
+		t.Fatal("programmatic zero agent should save with smart research escalation default true")
 	}
 }
 
