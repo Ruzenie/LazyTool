@@ -1,0 +1,101 @@
+package router
+
+import (
+	"context"
+	"strings"
+
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+)
+
+const lowConfidenceThreshold = 0.45
+
+type Classifier interface {
+	Classify(context.Context, contract.AgentTurnRequest, HeuristicHint) (contract.AgentRoute, bool)
+}
+
+type Router struct {
+	classifier Classifier
+}
+
+func New(classifier Classifier) Router {
+	return Router{classifier: classifier}
+}
+
+func (r Router) Route(ctx context.Context, req contract.AgentTurnRequest) contract.AgentRoute {
+	req.Message = strings.TrimSpace(req.Message)
+	if req.ForceKind != "" {
+		return routeForForcedKind(req)
+	}
+	hint := PreClassify(req)
+	if hint.Strong {
+		return routeFromHint(req, hint)
+	}
+	if r.classifier != nil {
+		if route, ok := r.classifier.Classify(ctx, req, hint); ok {
+			return normalizeRoute(req, route, hint)
+		}
+	}
+	if hint.Kind != "" {
+		return routeFromHint(req, hint)
+	}
+	return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: req.Message, Reason: "fallback to qa", Confidence: 0.5}
+}
+
+func routeForForcedKind(req contract.AgentTurnRequest) contract.AgentRoute {
+	query := strings.TrimSpace(req.Message)
+	switch req.ForceKind {
+	case contract.IntentKindResearch:
+		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "forced by user"}
+	case contract.IntentKindSearch:
+		return contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: query, Scope: contract.ScopeLocal, Confidence: 1, Reason: "forced by user"}
+	case contract.IntentKindAction:
+		return contract.AgentRoute{Kind: contract.IntentKindAction, Name: contract.IntentNameRunWorkflow, Query: query, Confidence: 1, Reason: "forced by user"}
+	case contract.IntentKindDiscussion:
+		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "forced by user"}
+	default:
+		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: query, Confidence: 1, Reason: "forced by user"}
+	}
+}
+
+func routeFromHint(req contract.AgentTurnRequest, hint HeuristicHint) contract.AgentRoute {
+	query := strings.TrimSpace(req.Message)
+	return contract.AgentRoute{Kind: hint.Kind, Name: hint.Name, Query: query, Reason: hint.Reason, Scope: hint.Scope, Tags: hint.Tags, AllowNetwork: hint.AllowNetwork, Confidence: 0.9}
+}
+
+func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hint HeuristicHint) contract.AgentRoute {
+	route.Query = strings.TrimSpace(route.Query)
+	if route.Query == "" {
+		route.Query = strings.TrimSpace(req.Message)
+	}
+	if route.Kind == "" {
+		route.Kind = contract.IntentKindQA
+	}
+	if route.Name == "" || !contract.KnownIntentName(route.Name) {
+		route.Name = defaultName(route.Kind)
+	}
+	if route.Confidence > 0 && route.Confidence < lowConfidenceThreshold && route.Kind != contract.IntentKindQA {
+		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: route.Query, Reason: "low confidence non-qa route", Confidence: route.Confidence}
+	}
+	if hint.Scope != "" && route.Scope == "" {
+		route.Scope = hint.Scope
+	}
+	if hint.AllowNetwork {
+		route.AllowNetwork = true
+	}
+	return route
+}
+
+func defaultName(kind contract.IntentKind) string {
+	switch kind {
+	case contract.IntentKindSearch:
+		return contract.IntentNameLocalMachineSearch
+	case contract.IntentKindResearch:
+		return contract.IntentNameWebResearch
+	case contract.IntentKindAction:
+		return contract.IntentNameRunWorkflow
+	case contract.IntentKindDiscussion:
+		return contract.IntentNameStartDiscussionProposal
+	default:
+		return contract.IntentNameGeneralQA
+	}
+}
