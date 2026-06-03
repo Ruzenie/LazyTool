@@ -98,6 +98,14 @@ func TestGenericTaskQueriesDoNotRouteToTaskHistory(t *testing.T) {
 	}
 }
 
+func TestLocalMachineSearchBeatsFreshness(t *testing.T) {
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "找一下我电脑里今年的预算文件"})
+	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch {
+		t.Fatalf("local freshness route = %#v, want search/local_machine_search", route)
+	}
+}
+
 func TestForceKindOverridesClassifier(t *testing.T) {
 	r := New(fakeClassifier{
 		ok: true,
@@ -242,13 +250,13 @@ func TestBuildPromptIncludesRecentTruncatedHistoryCurrentMessageAndHint(t *testi
 	}
 	for _, want := range []string{
 		"assistant: second-history-message",
-		strings.Repeat("历", historyItemRuneLimit),
+		strings.Repeat("历", historyItemRuneLimit) + "[truncated]",
 		"assistant: fourth-history-message",
 		"user: fifth-history-message",
 		"- heuristic_kind: research",
 		"- heuristic_name: web_research",
 		"- heuristic_reason: network signal",
-		"用户输入: " + strings.Repeat("问", currentMessageRuneLimit),
+		"用户输入: " + strings.Repeat("问", currentMessageRuneLimit) + "[truncated]",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q in %q", want, prompt)
@@ -306,6 +314,98 @@ func TestInvalidClassifierKindFallsBackToQA(t *testing.T) {
 	route := r.Route(context.Background(), contract.AgentTurnRequest{Message: "agent 如何落地"})
 	if route.Kind != contract.IntentKindQA || route.Name != contract.IntentNameGeneralQA {
 		t.Fatalf("invalid classifier kind route = %#v, want qa/general_qa", route)
+	}
+}
+
+func TestClassifierNetworkFieldsMatchNormalizedKind(t *testing.T) {
+	cases := []struct {
+		name        string
+		decision    contract.AgentRoute
+		wantKind    contract.IntentKind
+		wantName    string
+		wantScope   string
+		wantNetwork bool
+	}{
+		{
+			name: "search cannot keep network fields",
+			decision: contract.AgentRoute{
+				Kind:         contract.IntentKindSearch,
+				Name:         contract.IntentNameLocalMachineSearch,
+				Query:        "预算文件",
+				Scope:        contract.ScopeNetwork,
+				AllowNetwork: true,
+				Confidence:   0.9,
+			},
+			wantKind:    contract.IntentKindSearch,
+			wantName:    contract.IntentNameLocalMachineSearch,
+			wantScope:   contract.ScopeLocal,
+			wantNetwork: false,
+		},
+		{
+			name: "research enforces network fields",
+			decision: contract.AgentRoute{
+				Kind:         contract.IntentKindResearch,
+				Name:         contract.IntentNameWebResearch,
+				Query:        "agent latest",
+				Scope:        contract.ScopeLocal,
+				AllowNetwork: false,
+				Confidence:   0.9,
+			},
+			wantKind:    contract.IntentKindResearch,
+			wantName:    contract.IntentNameWebResearch,
+			wantScope:   contract.ScopeNetwork,
+			wantNetwork: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(fakeClassifier{ok: true, decision: tc.decision})
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.decision.Query})
+			if route.Kind != tc.wantKind || route.Name != tc.wantName || route.Scope != tc.wantScope || route.AllowNetwork != tc.wantNetwork {
+				t.Fatalf("route = %#v, want kind=%s name=%s scope=%s allow_network=%t", route, tc.wantKind, tc.wantName, tc.wantScope, tc.wantNetwork)
+			}
+		})
+	}
+}
+
+func TestClassifierKindNormalizesCasingAndWhitespace(t *testing.T) {
+	cases := []struct {
+		name     string
+		decision contract.AgentRoute
+		wantKind contract.IntentKind
+		wantName string
+	}{
+		{
+			name: "research whitespace",
+			decision: contract.AgentRoute{
+				Kind:       contract.IntentKind(" Research "),
+				Name:       contract.IntentNameWebResearch,
+				Query:      "agent latest",
+				Confidence: 0.9,
+			},
+			wantKind: contract.IntentKindResearch,
+			wantName: contract.IntentNameWebResearch,
+		},
+		{
+			name: "search uppercase",
+			decision: contract.AgentRoute{
+				Kind:       contract.IntentKind("SEARCH"),
+				Name:       contract.IntentNameLocalMachineSearch,
+				Query:      "预算文件",
+				Confidence: 0.9,
+			},
+			wantKind: contract.IntentKindSearch,
+			wantName: contract.IntentNameLocalMachineSearch,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(fakeClassifier{ok: true, decision: tc.decision})
+			route := r.Route(context.Background(), contract.AgentTurnRequest{Message: tc.decision.Query})
+			if route.Kind != tc.wantKind || route.Name != tc.wantName {
+				t.Fatalf("route = %#v, want kind=%s name=%s", route, tc.wantKind, tc.wantName)
+			}
+		})
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 const (
 	historyItemRuneLimit    = 200
 	currentMessageRuneLimit = 1000
+	truncationMarker        = "[truncated]"
 )
 
 const SystemPrompt = `你是 LazyTool 的意图路由器。只返回 JSON，不要 Markdown，不要解释。
@@ -66,5 +67,5 @@ func truncateRunes(value string, limit int) string {
 	if len(runes) <= limit {
 		return value
 	}
-	return string(runes[:limit])
+	return string(runes[:limit]) + truncationMarker
 }

@@ -72,7 +72,7 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	}
 	if route.Kind == "" {
 		route.Kind = contract.IntentKindQA
-	} else if normalizedKind := contract.NormalizeKind(string(route.Kind)); normalizedKind == "" {
+	} else if normalizedKind := normalizeRouteKind(route.Kind); normalizedKind == "" {
 		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: route.Query, Reason: "invalid classifier kind", Confidence: route.Confidence}
 	} else {
 		route.Kind = normalizedKind
@@ -92,7 +92,23 @@ func normalizeRoute(req contract.AgentTurnRequest, route contract.AgentRoute, hi
 	if hint.AllowNetwork {
 		route.AllowNetwork = true
 	}
+	sanitizeNetworkFields(&route)
 	return route
+}
+
+func normalizeRouteKind(kind contract.IntentKind) contract.IntentKind {
+	return contract.NormalizeKind(strings.ToLower(strings.TrimSpace(string(kind))))
+}
+
+func sanitizeNetworkFields(route *contract.AgentRoute) {
+	switch route.Kind {
+	case contract.IntentKindSearch:
+		route.Scope = contract.ScopeLocal
+		route.AllowNetwork = false
+	case contract.IntentKindResearch:
+		route.Scope = contract.ScopeNetwork
+		route.AllowNetwork = true
+	}
 }
 
 func defaultName(kind contract.IntentKind) string {

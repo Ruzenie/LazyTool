@@ -40,6 +40,9 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if isDiscussionHistorySearch(lower) {
 		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameDiscussionHistorySearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagDiscussion, contract.TagHistory, contract.TagLocal}, Reason: "discussion history search"}
 	}
+	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && hasLocalMachineSignal(lower) {
+		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
+	}
 	if hasFreshnessSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
@@ -48,9 +51,6 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	}
 	if containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演") {
 		return HeuristicHint{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Tags: []string{contract.TagDiscussion}, Reason: "discussion wording"}
-	}
-	if containsAny(lower, "找", "搜索", "搜", "查", "在哪", "哪里") && hasLocalMachineSignal(lower) {
-		return HeuristicHint{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Scope: contract.ScopeLocal, Tags: []string{contract.TagLocal, contract.TagFile}, Reason: "local search wording"}
 	}
 	return HeuristicHint{}
 }
