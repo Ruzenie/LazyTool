@@ -7,6 +7,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
 func TestShouldEscalateToResearchForExplicitSupplementControl(t *testing.T) {
@@ -77,11 +78,11 @@ func TestShouldEscalateToResearchBlocksLocalSearchRoutes(t *testing.T) {
 }
 
 func TestAgentTurnQASmartEscalationStartsResearchRun(t *testing.T) {
-	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
 		cfg:          &config.Config{},
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
 		},
 	}

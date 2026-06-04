@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -39,7 +40,7 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 		},
 	}
-	server.researchRunner = func(ctx context.Context, runID string, req ResearchRunCreateRequest) {}
+	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
 	body, _ := json.Marshal(AgentChatRequest{
 		SessionID: "session-1",
@@ -79,7 +80,7 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 		},
 	}
-	server.researchRunner = func(ctx context.Context, runID string, req ResearchRunCreateRequest) {}
+	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
 	body, _ := json.Marshal(AgentChatRequest{
 		SessionID: "session-1",
@@ -109,7 +110,7 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 
 func TestAgentChatNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
 	server := &Server{researchRuns: NewResearchRunStore()}
-	server.researchRunner = func(ctx context.Context, runID string, req ResearchRunCreateRequest) {}
+	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
 	body, _ := json.Marshal(AgentChatRequest{
 		SessionID: "session-1",
@@ -191,7 +192,7 @@ func TestAgentChatKeepsRecentLocalDiscussionSearchOutOfResearch(t *testing.T) {
 
 func TestResearchRunStoreEventsAreAppendOnlyAndOrdered(t *testing.T) {
 	store := NewResearchRunStore()
-	run := store.Create(ResearchRunCreateRequest{SessionID: "s1", Query: "test"})
+	run := store.Create(researchrun.CreateRequest{SessionID: "s1", Query: "test"})
 	first := store.Append(run.ID, "research.started", map[string]any{"query": "test"})
 	second := store.Append(run.ID, "research.done", map[string]any{"summary": "done"})
 
@@ -235,11 +236,11 @@ func TestRunResearchCompletesWithAcceptedAndRejectedEvidence(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 2,
 			MaxFetches:       2,
@@ -251,7 +252,7 @@ func TestRunResearchCompletesWithAcceptedAndRejectedEvidence(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		t.Fatalf("status=%s summary=%s", got.Status, got.Summary)
 	}
 	if got.Stats.AcceptedEvidenceCount != 1 || got.Stats.RejectedEvidenceCount != 1 {
@@ -370,11 +371,11 @@ func TestRunResearchAppliesCitationPolicyBeforeDone(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture evidence"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture evidence"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture evidence",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 1,
 			MaxFetches:       1,
@@ -419,7 +420,7 @@ func TestRunResearchAppliesCitationPolicyBeforeDone(t *testing.T) {
 }
 
 func TestResearchBudgetClipsAllVisibleBudgetFields(t *testing.T) {
-	budget := defaultResearchBudget(&ResearchBudget{
+	budget := defaultResearchBudget(&researchrun.Budget{
 		MaxQueries:       99,
 		MaxSearchResults: 99,
 		MaxFetches:       99,
@@ -439,7 +440,7 @@ func TestResearchBudgetClipsAllVisibleBudgetFields(t *testing.T) {
 
 func TestResearchPlannerAddsAcademicAndGitHubSourceQueries(t *testing.T) {
 	server := &Server{}
-	plan := server.planResearch(context.Background(), "deep research agent 论文 GitHub 开源实现", ResearchBudget{MaxQueries: 4})
+	plan := server.planResearch(context.Background(), "deep research agent 论文 GitHub 开源实现", researchrun.Budget{MaxQueries: 4})
 
 	if len(plan.Queries) != 4 {
 		t.Fatalf("query count=%d queries=%#v", len(plan.Queries), plan.Queries)
@@ -485,7 +486,7 @@ func TestResearchPlannerUsesStructuredLLMPlanWithSourceHints(t *testing.T) {
 		},
 	}
 
-	plan := server.planResearch(context.Background(), "帮我对比 AI 搜索产品的过程可见体验", ResearchBudget{MaxQueries: 3})
+	plan := server.planResearch(context.Background(), "帮我对比 AI 搜索产品的过程可见体验", researchrun.Budget{MaxQueries: 3})
 
 	if plan.Goal != "调研 AI 搜索过程可见体验" {
 		t.Fatalf("goal should come from LLM plan, got %#v", plan)
@@ -515,7 +516,7 @@ func TestResearchPlannerUsesStructuredLLMPlanWithSourceHints(t *testing.T) {
 
 func TestResearchPlannerClipsSpecializedQueriesByBudget(t *testing.T) {
 	server := &Server{}
-	plan := server.planResearch(context.Background(), "autonomous research agent paper github", ResearchBudget{MaxQueries: 2})
+	plan := server.planResearch(context.Background(), "autonomous research agent paper github", researchrun.Budget{MaxQueries: 2})
 
 	if len(plan.Queries) != 2 {
 		t.Fatalf("query count should respect budget, got %#v", plan.Queries)
@@ -554,11 +555,11 @@ func TestRunResearchEnforcesProviderQuota(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "provider quota research paper github"})
+	run := store.Create(researchrun.CreateRequest{Query: "provider quota research paper github"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "provider quota research paper github",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       4,
 			MaxSearchResults: 4,
 			MaxFetches:       1,
@@ -624,11 +625,11 @@ func TestRunResearchFetchesWithBoundedConcurrency(t *testing.T) {
 			}, nil
 		}),
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "bounded concurrency research pipeline"})
+	run := store.Create(researchrun.CreateRequest{Query: "bounded concurrency research pipeline"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "bounded concurrency research pipeline",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 4,
 			MaxFetches:       4,
@@ -641,7 +642,7 @@ func TestRunResearchFetchesWithBoundedConcurrency(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		t.Fatalf("status=%s summary=%s", got.Status, got.Summary)
 	}
 	if got.Stats.FetchCount != 4 {
@@ -689,11 +690,11 @@ func TestResearchRunEndToEndLocalAcceptance(t *testing.T) {
 			}, nil
 		}),
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "network research pipeline citations verification"})
+	run := store.Create(researchrun.CreateRequest{Query: "network research pipeline citations verification"})
 
-	researchServer.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	researchServer.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "network research pipeline citations verification",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 3,
 			MaxFetches:       3,
@@ -705,7 +706,7 @@ func TestResearchRunEndToEndLocalAcceptance(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		t.Fatalf("status=%s summary=%s", got.Status, got.Summary)
 	}
 	if got.Stats.QueryCount != 1 || got.Stats.SearchResultCount != 3 || got.Stats.FetchCount != 3 || got.Stats.AcceptedEvidenceCount != 2 || got.Stats.RejectedEvidenceCount != 1 {
@@ -794,13 +795,13 @@ func TestResearchRunRealWebAcceptance(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: query})
+	run := store.Create(researchrun.CreateRequest{Query: query})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	server.runResearch(ctx, run.ID, ResearchRunCreateRequest{
+	server.runResearch(ctx, run.ID, researchrun.CreateRequest{
 		Query: query,
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 3,
 			MaxFetches:       2,
@@ -812,7 +813,7 @@ func TestResearchRunRealWebAcceptance(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		events, _ := store.Events(run.ID)
 		t.Fatalf("real web research did not complete: status=%s summary=%s events=%#v", got.Status, got.Summary, eventTypes(events))
 	}
@@ -822,9 +823,9 @@ func TestResearchRunRealWebAcceptance(t *testing.T) {
 
 func TestCancelledResearchRunEmitsDetailedSummaryAndStats(t *testing.T) {
 	store := NewResearchRunStore()
-	run := store.Create(ResearchRunCreateRequest{Query: "test"})
-	store.Update(run.ID, func(run *ResearchRun) {
-		run.Stats = ResearchRunStats{
+	run := store.Create(researchrun.CreateRequest{Query: "test"})
+	store.Update(run.ID, func(run *researchrun.Run) {
+		run.Stats = researchrun.Stats{
 			QueryCount:            2,
 			SearchResultCount:     5,
 			FetchCount:            3,
@@ -840,7 +841,7 @@ func TestCancelledResearchRunEmitsDetailedSummaryAndStats(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCancelled {
+	if got.Status != researchrun.StatusCancelled {
 		t.Fatalf("status=%s", got.Status)
 	}
 	if got.Summary != "已取消联网研究：已搜索 2 组 query，读取 3 个网页，采纳 1 个来源，拒绝 2 个。" {
@@ -888,11 +889,11 @@ func TestRunResearchEmitsSkippedEventsForInvalidAndDuplicateResults(t *testing.T
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 3,
 			MaxFetches:       1,
@@ -934,11 +935,11 @@ func TestRunResearchCarriesDetectedLanguageThroughEventsAndEvidence(t *testing.T
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "联网研究方案"})
+	run := store.Create(researchrun.CreateRequest{Query: "联网研究方案"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "联网研究方案",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 1,
 			MaxFetches:       1,
@@ -1080,11 +1081,11 @@ func TestRunResearchUsesConfiguredSourcePolicy(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 2,
 			MaxFetches:       2,
@@ -1096,7 +1097,7 @@ func TestRunResearchUsesConfiguredSourcePolicy(t *testing.T) {
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		t.Fatalf("status=%s summary=%s", got.Status, got.Summary)
 	}
 	events, _ := store.Events(run.ID)
@@ -1277,11 +1278,11 @@ func TestRunResearchRejectsLowQualityEvidenceWithVisibleQualityFields(t *testing
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 2,
 			MaxFetches:       2,
@@ -1293,7 +1294,7 @@ func TestRunResearchRejectsLowQualityEvidenceWithVisibleQualityFields(t *testing
 	if !ok {
 		t.Fatal("run missing")
 	}
-	if got.Status != ResearchStatusCompleted {
+	if got.Status != researchrun.StatusCompleted {
 		t.Fatalf("status=%s summary=%s", got.Status, got.Summary)
 	}
 	events, _ := store.Events(run.ID)
@@ -1360,11 +1361,11 @@ func TestRunResearchRejectsNearDuplicateEvidenceWithVisibleSimilarity(t *testing
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "deep research architecture"})
+	run := store.Create(researchrun.CreateRequest{Query: "deep research architecture"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "deep research architecture",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 2,
 			MaxFetches:       2,
@@ -1552,11 +1553,11 @@ func TestRunResearchForcesConflictNoticeIntoFinalAnswer(t *testing.T) {
 			},
 		},
 	}
-	run := store.Create(ResearchRunCreateRequest{Query: "browser rendering dynamic research pages"})
+	run := store.Create(researchrun.CreateRequest{Query: "browser rendering dynamic research pages"})
 
-	server.runResearch(context.Background(), run.ID, ResearchRunCreateRequest{
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
 		Query: "browser rendering dynamic research pages",
-		BudgetHint: &ResearchBudget{
+		BudgetHint: &researchrun.Budget{
 			MaxQueries:       1,
 			MaxSearchResults: 2,
 			MaxFetches:       2,
@@ -1588,7 +1589,7 @@ func TestRunResearchForcesConflictNoticeIntoFinalAnswer(t *testing.T) {
 
 func TestRetryResearchSynthesisReusesAcceptedEvidenceWithoutFetching(t *testing.T) {
 	store := NewResearchRunStore()
-	run := store.Create(ResearchRunCreateRequest{Query: "retry synthesis research"})
+	run := store.Create(researchrun.CreateRequest{Query: "retry synthesis research"})
 	evidence := []ResearchEvidence{
 		{
 			ID:           "ev-1",
@@ -1604,9 +1605,9 @@ func TestRetryResearchSynthesisReusesAcceptedEvidenceWithoutFetching(t *testing.
 			Content:      strings.Repeat("retry synthesis research evidence citations verification ", 10),
 		},
 	}
-	store.Update(run.ID, func(run *ResearchRun) {
-		run.Status = ResearchStatusError
-		run.Stats = ResearchRunStats{
+	store.Update(run.ID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusError
+		run.Stats = researchrun.Stats{
 			QueryCount:            1,
 			SearchResultCount:     1,
 			FetchCount:            1,
@@ -1618,7 +1619,7 @@ func TestRetryResearchSynthesisReusesAcceptedEvidenceWithoutFetching(t *testing.
 		"answer":   "旧答案",
 		"summary":  "旧 summary",
 		"evidence": evidence,
-		"stats":    researchStatsPayload(ResearchRunStats{QueryCount: 1, SearchResultCount: 1, FetchCount: 1, AcceptedEvidenceCount: 1}),
+		"stats":    researchStatsPayload(researchrun.Stats{QueryCount: 1, SearchResultCount: 1, FetchCount: 1, AcceptedEvidenceCount: 1}),
 	})
 	server := &Server{
 		researchRuns: store,
@@ -1648,11 +1649,11 @@ func TestRetryResearchSynthesisReusesAcceptedEvidenceWithoutFetching(t *testing.
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response ResearchSynthesisRetryResponse
+	var response researchrun.SynthesisRetryResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.RunID != run.ID || response.Status != ResearchStatusCompleted {
+	if response.RunID != run.ID || response.Status != researchrun.StatusCompleted {
 		t.Fatalf("bad retry response: %#v", response)
 	}
 	if got := eventTypes(response.Events); !equalStringSlicesForTest(got, []string{"research.synthesis.started", "research.answer.delta", "research.verification.done", "research.done"}) {
@@ -1670,7 +1671,7 @@ func TestRetryResearchSynthesisReusesAcceptedEvidenceWithoutFetching(t *testing.
 		}
 	}
 	got, ok := store.Get(run.ID)
-	if !ok || got.Status != ResearchStatusCompleted || got.Stats.FetchCount != 1 || got.Stats.QueryCount != 1 {
+	if !ok || got.Status != researchrun.StatusCompleted || got.Stats.FetchCount != 1 || got.Stats.QueryCount != 1 {
 		t.Fatalf("retry should preserve existing run stats and complete run: ok=%v run=%#v", ok, got)
 	}
 }
@@ -1679,7 +1680,7 @@ func TestResearchRunEventsEndpointStreamsExistingEvents(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{researchRuns: store}
 	router := server.Router()
-	run := store.Create(ResearchRunCreateRequest{Query: "test"})
+	run := store.Create(researchrun.CreateRequest{Query: "test"})
 	store.Append(run.ID, "research.started", map[string]any{"query": "test"})
 	store.Append(run.ID, "research.done", map[string]any{"summary": "done"})
 
@@ -1692,7 +1693,7 @@ func TestResearchRunEventsEndpointStreamsExistingEvents(t *testing.T) {
 	var types []string
 	scanner := bufio.NewScanner(rec.Body)
 	for scanner.Scan() {
-		var event ResearchEvent
+		var event researchrun.Event
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			t.Fatalf("invalid event line %q: %v", scanner.Text(), err)
 		}
@@ -1712,7 +1713,7 @@ func TestResearchRunEventsEndpointKeepsTerminalEvents(t *testing.T) {
 			store := NewResearchRunStore()
 			server := &Server{researchRuns: store}
 			router := server.Router()
-			run := store.Create(ResearchRunCreateRequest{Query: "test"})
+			run := store.Create(researchrun.CreateRequest{Query: "test"})
 			store.Append(run.ID, "research.started", map[string]any{"query": "test"})
 			store.Append(run.ID, terminal, map[string]any{"summary": terminal})
 
@@ -1724,7 +1725,7 @@ func TestResearchRunEventsEndpointKeepsTerminalEvents(t *testing.T) {
 			var types []string
 			scanner := bufio.NewScanner(rec.Body)
 			for scanner.Scan() {
-				var event ResearchEvent
+				var event researchrun.Event
 				if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 					t.Fatalf("invalid event line %q: %v", scanner.Text(), err)
 				}
@@ -1744,7 +1745,7 @@ func TestCancelResearchRunEndpointCallsCancel(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{researchRuns: store}
 	router := server.Router()
-	run := store.Create(ResearchRunCreateRequest{Query: "test"})
+	run := store.Create(researchrun.CreateRequest{Query: "test"})
 	var called atomic.Bool
 	store.SetCancel(run.ID, func() { called.Store(true) })
 
@@ -2492,7 +2493,7 @@ func (f fakeBrowserRenderer) Render(ctx context.Context, rawURL string) (rendere
 	return f.page, nil
 }
 
-func hasResearchEvent(events []ResearchEvent, eventType string) bool {
+func hasResearchEvent(events []researchrun.Event, eventType string) bool {
 	for _, event := range events {
 		if event.Type == eventType {
 			return true
@@ -2501,7 +2502,7 @@ func hasResearchEvent(events []ResearchEvent, eventType string) bool {
 	return false
 }
 
-func hasResearchEventPayload(events []ResearchEvent, eventType, key string, value any) bool {
+func hasResearchEventPayload(events []researchrun.Event, eventType, key string, value any) bool {
 	for _, event := range events {
 		if event.Type == eventType && event.Payload[key] == value {
 			return true
@@ -2519,7 +2520,7 @@ func hasResearchPlanQuery(queries []ResearchPlanQuery, textPart, sourceHint stri
 	return false
 }
 
-func eventTypes(events []ResearchEvent) []string {
+func eventTypes(events []researchrun.Event) []string {
 	types := make([]string, 0, len(events))
 	for _, event := range events {
 		types = append(types, event.Type)
@@ -2527,7 +2528,7 @@ func eventTypes(events []ResearchEvent) []string {
 	return types
 }
 
-func requireResearchEventsInOrder(t *testing.T, events []ResearchEvent, expected ...string) {
+func requireResearchEventsInOrder(t *testing.T, events []researchrun.Event, expected ...string) {
 	t.Helper()
 	next := 0
 	for _, event := range events {

@@ -14,14 +14,15 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
 func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
-	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
 		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
 		},
 	}
@@ -43,7 +44,7 @@ func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
 			}
 		case "research.run.created":
 			createdRunID, _ = event.Payload["research_run_id"].(string)
-			if event.Payload["status"] != string(ResearchStatusQueued) {
+			if event.Payload["status"] != string(researchrun.StatusQueued) {
 				t.Fatalf("research.run.created payload = %#v", event.Payload)
 			}
 		case contract.EventTurnCompleted:
@@ -80,11 +81,11 @@ func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
 }
 
 func TestAgentTurnResearchSanitizesLocalReferencesFromNetworkQuery(t *testing.T) {
-	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
 		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
 		},
 	}
@@ -107,11 +108,11 @@ func TestAgentTurnResearchSanitizesLocalReferencesFromNetworkQuery(t *testing.T)
 }
 
 func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
-	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
 		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
 		},
 	}
@@ -129,11 +130,11 @@ func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
 }
 
 func TestAgentTurnResearchSupplementControlRecordsUserOverride(t *testing.T) {
-	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
 		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
 		},
 	}
@@ -166,7 +167,7 @@ func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing
 	called := false
 	handler := handlers.NewResearchHandler(&Server{
 		researchRuns: store,
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			called = true
 		},
 	})
@@ -240,7 +241,7 @@ func agentTurnResearchTraceMode(trace []contract.TraceItem, mode string) bool {
 	return false
 }
 
-func receiveAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRunCreateRequest) ResearchRunCreateRequest {
+func receiveAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan researchrun.CreateRequest) researchrun.CreateRequest {
 	t.Helper()
 	select {
 	case req := <-calls:
@@ -248,10 +249,10 @@ func receiveAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRu
 	case <-time.After(time.Second):
 		t.Fatal("research runner was not called")
 	}
-	return ResearchRunCreateRequest{}
+	return researchrun.CreateRequest{}
 }
 
-func assertNoExtraAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRunCreateRequest) {
+func assertNoExtraAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan researchrun.CreateRequest) {
 	t.Helper()
 	select {
 	case req := <-calls:

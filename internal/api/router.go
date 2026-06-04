@@ -19,6 +19,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/tools"
 )
@@ -42,7 +43,7 @@ type Server struct {
 	researchRuns            *ResearchRunStore
 	researchCache           *ResearchTTLCache
 	researchCacheMu         sync.Mutex
-	researchRunner          func(context.Context, string, ResearchRunCreateRequest)
+	researchRunner          func(context.Context, string, researchrun.CreateRequest)
 	researchProvider        webSearchProvider
 	researchFetcher         webFetcherClient
 	researchRenderer        browserRenderClient

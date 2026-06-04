@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -107,7 +108,7 @@ func newRoutingTestServer(t *testing.T, routerJSON string) *Server {
 	return &Server{
 		searchStore:  searchStore,
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 		},
 		llmClient: &discussionMockLLM{responses: []string{routerJSON}},
 		cfg: &config.Config{
@@ -130,7 +131,7 @@ func TestAgentSearchStreamRoutesResearchIntent(t *testing.T) {
 func TestAgentSearchStreamNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
 	server := &Server{
 		researchRuns: NewResearchRunStore(),
-		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 		},
 	}
 	response := streamDoneResponse(t, server, `{

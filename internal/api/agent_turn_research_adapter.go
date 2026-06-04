@@ -6,13 +6,14 @@ import (
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
 func (s *Server) StartResearchRun(ctx context.Context, req handlers.ResearchRunStartRequest) (handlers.ResearchRunRef, error) {
 	if err := ctx.Err(); err != nil {
 		return handlers.ResearchRunRef{}, err
 	}
-	runReq := ResearchRunCreateRequest{
+	runReq := researchrun.CreateRequest{
 		SessionID: strings.TrimSpace(req.SessionID),
 		Query:     strings.TrimSpace(req.Query),
 		History:   agentTurnContractHistory(req.History),

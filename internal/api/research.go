@@ -27,29 +27,11 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
-type ResearchRunStatus = researchrun.Status
-
-const (
-	ResearchStatusQueued    = researchrun.StatusQueued
-	ResearchStatusRunning   = researchrun.StatusRunning
-	ResearchStatusCompleted = researchrun.StatusCompleted
-	ResearchStatusCancelled = researchrun.StatusCancelled
-	ResearchStatusError     = researchrun.StatusError
-)
-
-type ResearchRun = researchrun.Run
-type ResearchRunStats = researchrun.Stats
-type ResearchBudget = researchrun.Budget
-type ResearchEvent = researchrun.Event
-type ResearchRunCreateRequest = researchrun.CreateRequest
-type ResearchRunCreateResponse = researchrun.CreateResponse
-type ResearchSynthesisRetryResponse = researchrun.SynthesisRetryResponse
-
 type ResearchPlan struct {
 	Goal      string              `json:"goal"`
 	Questions []string            `json:"questions"`
 	Queries   []ResearchPlanQuery `json:"queries"`
-	Budget    ResearchBudget      `json:"budget"`
+	Budget    researchrun.Budget  `json:"budget"`
 }
 
 type ResearchPlanQuery struct {
@@ -133,8 +115,8 @@ type ResearchRunStore struct {
 }
 
 type researchRunState struct {
-	run      ResearchRun
-	events   []ResearchEvent
+	run      researchrun.Run
+	events   []researchrun.Event
 	done     chan struct{}
 	cancel   context.CancelFunc
 	cancelMu sync.Mutex
@@ -144,20 +126,20 @@ func NewResearchRunStore() *ResearchRunStore {
 	return &ResearchRunStore{runs: map[string]*researchRunState{}}
 }
 
-func (s *ResearchRunStore) Create(req ResearchRunCreateRequest) ResearchRun {
+func (s *ResearchRunStore) Create(req researchrun.CreateRequest) researchrun.Run {
 	now := time.Now().UTC()
-	run := ResearchRun{
+	run := researchrun.Run{
 		ID:        "research-run-" + uuid.NewString(),
 		SessionID: strings.TrimSpace(req.SessionID),
 		MessageID: strings.TrimSpace(req.MessageID),
 		Query:     strings.TrimSpace(req.Query),
-		Status:    ResearchStatusQueued,
+		Status:    researchrun.StatusQueued,
 		Mode:      "network_research",
 		StartedAt: now,
 	}
 	state := &researchRunState{
 		run:    run,
-		events: []ResearchEvent{},
+		events: []researchrun.Event{},
 		done:   make(chan struct{}),
 	}
 	s.mu.Lock()
@@ -190,28 +172,28 @@ func (s *ResearchRunStore) Cancel(runID string) bool {
 	return true
 }
 
-func (s *ResearchRunStore) Get(runID string) (ResearchRun, bool) {
+func (s *ResearchRunStore) Get(runID string) (researchrun.Run, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.runs[runID]
 	if !ok {
-		return ResearchRun{}, false
+		return researchrun.Run{}, false
 	}
 	return state.run, true
 }
 
-func (s *ResearchRunStore) Events(runID string) ([]ResearchEvent, bool) {
+func (s *ResearchRunStore) Events(runID string) ([]researchrun.Event, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.runs[runID]
 	if !ok {
 		return nil, false
 	}
-	events := append([]ResearchEvent(nil), state.events...)
+	events := append([]researchrun.Event(nil), state.events...)
 	return events, true
 }
 
-func (s *ResearchRunStore) Wait(runID string, after uint64, ctx context.Context) ([]ResearchEvent, bool) {
+func (s *ResearchRunStore) Wait(runID string, after uint64, ctx context.Context) ([]researchrun.Event, bool) {
 	state := s.state(runID)
 	if state == nil {
 		return nil, false
@@ -235,14 +217,14 @@ func (s *ResearchRunStore) Wait(runID string, after uint64, ctx context.Context)
 	}
 }
 
-func (s *ResearchRunStore) EventsAfter(runID string, after uint64) ([]ResearchEvent, bool) {
+func (s *ResearchRunStore) EventsAfter(runID string, after uint64) ([]researchrun.Event, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	state, ok := s.runs[runID]
 	if !ok {
 		return nil, false
 	}
-	out := []ResearchEvent{}
+	out := []researchrun.Event{}
 	for _, event := range state.events {
 		if event.Sequence > after {
 			out = append(out, event)
@@ -251,8 +233,8 @@ func (s *ResearchRunStore) EventsAfter(runID string, after uint64) ([]ResearchEv
 	return out, true
 }
 
-func (s *ResearchRunStore) Append(runID, eventType string, payload map[string]any) ResearchEvent {
-	event := ResearchEvent{
+func (s *ResearchRunStore) Append(runID, eventType string, payload map[string]any) researchrun.Event {
+	event := researchrun.Event{
 		ID:        "evt-" + uuid.NewString(),
 		RunID:     runID,
 		Type:      eventType,
@@ -268,7 +250,7 @@ func (s *ResearchRunStore) Append(runID, eventType string, payload map[string]an
 	return event
 }
 
-func (s *ResearchRunStore) Update(runID string, update func(*ResearchRun)) {
+func (s *ResearchRunStore) Update(runID string, update func(*researchrun.Run)) {
 	s.mu.Lock()
 	if state, ok := s.runs[runID]; ok {
 		update(&state.run)
@@ -1204,24 +1186,24 @@ func robotsPathMatches(path, pattern string) bool {
 	return re.MatchString(path)
 }
 
-func (s *Server) CreateResearchRun(ctx context.Context, req ResearchRunCreateRequest) (ResearchRunCreateResponse, error) {
+func (s *Server) CreateResearchRun(ctx context.Context, req researchrun.CreateRequest) (researchrun.CreateResponse, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" {
-		return ResearchRunCreateResponse{}, errString("query is required")
+		return researchrun.CreateResponse{}, errString("query is required")
 	}
 	run := s.ensureResearchStore().Create(req)
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.researchRuns.SetCancel(run.ID, cancel)
 	go s.runResearchAsync(runCtx, run.ID, req)
 	_ = ctx
-	return ResearchRunCreateResponse{RunID: run.ID, Status: run.Status}, nil
+	return researchrun.CreateResponse{RunID: run.ID, Status: run.Status}, nil
 }
 
-func (s *Server) GetResearchRun(runID string) (ResearchRun, bool) {
+func (s *Server) GetResearchRun(runID string) (researchrun.Run, bool) {
 	return s.ensureResearchStore().Get(runID)
 }
 
-func (s *Server) WaitResearchRunEvents(ctx context.Context, runID string, after uint64) ([]ResearchEvent, bool) {
+func (s *Server) WaitResearchRunEvents(ctx context.Context, runID string, after uint64) ([]researchrun.Event, bool) {
 	return s.ensureResearchStore().Wait(runID, after, ctx)
 }
 
@@ -1229,18 +1211,18 @@ func (s *Server) CancelResearchRun(runID string) bool {
 	return s.ensureResearchStore().Cancel(runID)
 }
 
-func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (ResearchSynthesisRetryResponse, error) {
+func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (researchrun.SynthesisRetryResponse, error) {
 	store := s.ensureResearchStore()
 	run, ok := store.Get(runID)
 	if !ok {
-		return ResearchSynthesisRetryResponse{}, errString("research run not found")
+		return researchrun.SynthesisRetryResponse{}, errString("research run not found")
 	}
 	evidence := researchEvidenceForSynthesisRetry(store, runID)
 	if len(evidence) == 0 {
-		return ResearchSynthesisRetryResponse{}, errString("no accepted evidence for synthesis retry")
+		return researchrun.SynthesisRetryResponse{}, errString("no accepted evidence for synthesis retry")
 	}
 	conflictReport := checkResearchConflicts(evidence)
-	created := []ResearchEvent{}
+	created := []researchrun.Event{}
 	emit := func(eventType string, payload map[string]any) {
 		created = append(created, store.Append(runID, eventType, payload))
 	}
@@ -1268,8 +1250,8 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (Rese
 	})
 	completed := time.Now().UTC()
 	summary := completedResearchSummary(run.Stats)
-	store.Update(runID, func(run *ResearchRun) {
-		run.Status = ResearchStatusCompleted
+	store.Update(runID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusCompleted
 		run.CompletedAt = &completed
 		run.Summary = summary
 	})
@@ -1280,9 +1262,9 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (Rese
 		"stats":    researchStatsPayload(run.Stats),
 		"retry":    true,
 	})
-	return ResearchSynthesisRetryResponse{
+	return researchrun.SynthesisRetryResponse{
 		RunID:  runID,
-		Status: ResearchStatusCompleted,
+		Status: researchrun.StatusCompleted,
 		Events: created,
 	}, nil
 }
@@ -1295,7 +1277,7 @@ func (s *Server) ensureResearchStore() *ResearchRunStore {
 }
 
 func (s *Server) startAgentResearchResponse(ctx context.Context, req AgentChatRequest) AgentChatResponse {
-	runReq := ResearchRunCreateRequest{
+	runReq := researchrun.CreateRequest{
 		SessionID: strings.TrimSpace(req.SessionID),
 		Query:     strings.TrimSpace(req.Message),
 		History:   req.History,
@@ -1317,7 +1299,7 @@ func (s *Server) startAgentResearchResponse(ctx context.Context, req AgentChatRe
 	return response
 }
 
-func (s *Server) runResearchAsync(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+func (s *Server) runResearchAsync(ctx context.Context, runID string, req researchrun.CreateRequest) {
 	if s.researchRunner != nil {
 		s.researchRunner(ctx, runID, req)
 		return
@@ -1325,11 +1307,11 @@ func (s *Server) runResearchAsync(ctx context.Context, runID string, req Researc
 	s.runResearch(ctx, runID, req)
 }
 
-func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.CreateRequest) {
 	store := s.ensureResearchStore()
 	now := time.Now().UTC()
-	store.Update(runID, func(run *ResearchRun) {
-		run.Status = ResearchStatusRunning
+	store.Update(runID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusRunning
 		run.StartedAt = now
 	})
 	defer store.Finish(runID)
@@ -1341,8 +1323,8 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 		completed := time.Now().UTC()
 		stats := currentResearchRunStats(store, runID)
 		summary := "联网研究失败：" + err.Error()
-		store.Update(runID, func(run *ResearchRun) {
-			run.Status = ResearchStatusError
+		store.Update(runID, func(run *researchrun.Run) {
+			run.Status = researchrun.StatusError
 			run.CompletedAt = &completed
 			run.Summary = summary
 		})
@@ -1437,7 +1419,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 			"result_count": accepted,
 		})
 	}
-	store.Update(runID, func(run *ResearchRun) {
+	store.Update(runID, func(run *researchrun.Run) {
 		run.Stats.QueryCount = providerCalls
 		run.Stats.SearchResultCount = len(results)
 	})
@@ -1454,7 +1436,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 	seenContentSignatures := []map[string]bool{}
 	acceptedDomainCounts := map[string]int{}
 	updateEvidenceStats := func() {
-		store.Update(runID, func(run *ResearchRun) {
+		store.Update(runID, func(run *researchrun.Run) {
 			run.Stats.FetchCount = fetchAttempts
 			run.Stats.AcceptedEvidenceCount = len(acceptedEvidence)
 			run.Stats.RejectedEvidenceCount = rejected
@@ -1638,7 +1620,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 	for i := range acceptedEvidence {
 		acceptedEvidence[i].CitationID = i + 1
 	}
-	store.Update(runID, func(run *ResearchRun) {
+	store.Update(runID, func(run *researchrun.Run) {
 		run.Stats.AcceptedEvidenceCount = len(acceptedEvidence)
 		run.Stats.RejectedEvidenceCount = rejected
 	})
@@ -1679,7 +1661,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 		"notes":                   verificationReport.Notes,
 	})
 	completed := time.Now().UTC()
-	finalStats := ResearchRunStats{
+	finalStats := researchrun.Stats{
 		QueryCount:            providerCalls,
 		SearchResultCount:     len(results),
 		FetchCount:            fetchAttempts,
@@ -1687,8 +1669,8 @@ func (s *Server) runResearch(ctx context.Context, runID string, req ResearchRunC
 		RejectedEvidenceCount: rejected,
 	}
 	summary := completedResearchSummary(finalStats)
-	store.Update(runID, func(run *ResearchRun) {
-		run.Status = ResearchStatusCompleted
+	store.Update(runID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusCompleted
 		run.CompletedAt = &completed
 		run.Summary = summary
 		run.Stats = finalStats
@@ -1705,8 +1687,8 @@ func cancelledResearchRun(store *ResearchRunStore, runID string, emit func(strin
 	completed := time.Now().UTC()
 	stats := currentResearchRunStats(store, runID)
 	summary := cancelledResearchSummary(stats)
-	store.Update(runID, func(run *ResearchRun) {
-		run.Status = ResearchStatusCancelled
+	store.Update(runID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusCancelled
 		run.CompletedAt = &completed
 		run.Summary = summary
 	})
@@ -1806,15 +1788,15 @@ func cloneResearchEvidenceWithCitationIDs(evidence []ResearchEvidence) []Researc
 	return out
 }
 
-func currentResearchRunStats(store *ResearchRunStore, runID string) ResearchRunStats {
+func currentResearchRunStats(store *ResearchRunStore, runID string) researchrun.Stats {
 	run, ok := store.Get(runID)
 	if !ok {
-		return ResearchRunStats{}
+		return researchrun.Stats{}
 	}
 	return run.Stats
 }
 
-func researchStatsPayload(stats ResearchRunStats) map[string]any {
+func researchStatsPayload(stats researchrun.Stats) map[string]any {
 	return map[string]any{
 		"query_count":             stats.QueryCount,
 		"search_result_count":     stats.SearchResultCount,
@@ -1824,7 +1806,7 @@ func researchStatsPayload(stats ResearchRunStats) map[string]any {
 	}
 }
 
-func completedResearchSummary(stats ResearchRunStats) string {
+func completedResearchSummary(stats researchrun.Stats) string {
 	return fmt.Sprintf(
 		"已完成联网研究：搜索 %d 组 query，发现 %d 条候选，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。",
 		stats.QueryCount,
@@ -1835,7 +1817,7 @@ func completedResearchSummary(stats ResearchRunStats) string {
 	)
 }
 
-func cancelledResearchSummary(stats ResearchRunStats) string {
+func cancelledResearchSummary(stats researchrun.Stats) string {
 	if stats.QueryCount == 0 && stats.FetchCount == 0 && stats.AcceptedEvidenceCount == 0 && stats.RejectedEvidenceCount == 0 {
 		return "已取消联网研究。"
 	}
@@ -1848,8 +1830,8 @@ func cancelledResearchSummary(stats ResearchRunStats) string {
 	)
 }
 
-func defaultResearchBudget(hint *ResearchBudget) ResearchBudget {
-	budget := ResearchBudget{
+func defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
+	budget := researchrun.Budget{
 		MaxQueries:       4,
 		MaxSearchResults: 8,
 		MaxFetches:       5,
@@ -1886,7 +1868,7 @@ func defaultResearchBudget(hint *ResearchBudget) ResearchBudget {
 	return budget
 }
 
-func (s *Server) planResearch(ctx context.Context, query string, budget ResearchBudget) ResearchPlan {
+func (s *Server) planResearch(ctx context.Context, query string, budget researchrun.Budget) ResearchPlan {
 	goal := query
 	questions := []string{query}
 	queries := deterministicResearchQueries(query)
