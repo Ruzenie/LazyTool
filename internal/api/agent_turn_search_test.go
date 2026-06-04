@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/search"
@@ -484,7 +485,7 @@ func TestAgentTurnSearchCompositeKeepsIndexedHitWhenProviderFillsLimit(t *testin
 			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
 		}
 	}
-	if len(result.Evidence) != agentTurnSearchLimit {
+	if len(result.Evidence) != handlers.LocalSearchLimit {
 		t.Fatalf("evidence len = %d evidence = %#v", len(result.Evidence), result.Evidence)
 	}
 	titles := make([]string, 0, len(result.Evidence))

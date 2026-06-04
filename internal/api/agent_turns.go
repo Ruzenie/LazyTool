@@ -14,7 +14,7 @@ func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest
 	reg := pipeline.NewRegistry()
 	handler := agentTurnLegacyHandler{s: s}
 	reg.Register(contract.IntentKindQA, handler)
-	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
+	reg.Register(contract.IntentKindSearch, handlers.NewSearchHandler(s))
 	reg.Register(contract.IntentKindResearch, handlers.NewResearchHandler(s))
 	reg.Register(contract.IntentKindAction, handlers.NewActionHandler(s))
 	reg.Register(contract.IntentKindDiscussion, handlers.NewDiscussionHandler(s))
