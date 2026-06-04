@@ -49,6 +49,7 @@ const (
 	CategoryLark     Category = "lark"
 	CategoryShortcut Category = "shortcut"
 	CategorySystem   Category = "system"
+	CategorySearch   Category = "search"
 )
 
 type Caller struct {

@@ -118,8 +118,10 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	)
 	toolRegistry := tools.NewRegistry()
 	if err := tools.RegisterDefaults(toolRegistry, tools.DefaultExecutors{
-		Command: tools.AutomationAdapterExecutor{Adapter: commandAdapter},
-		DevTask: tools.AutomationAdapterExecutor{Adapter: devTaskAdapter},
+		Command:     tools.AutomationAdapterExecutor{Adapter: commandAdapter},
+		DevTask:     tools.AutomationAdapterExecutor{Adapter: devTaskAdapter},
+		LocalSearch: serverLocalSearchProvider{s: s},
+		WebResearch: serverWebResearchProvider{s: s},
 	}); err != nil {
 		panic(err)
 	}

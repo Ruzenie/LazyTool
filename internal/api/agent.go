@@ -65,7 +65,6 @@ func (s *Server) RunAgentChat(ctx context.Context, req agentapi.ChatRequest) (ag
 // (/api/agent/chat) and streaming (/api/agent/search-stream) endpoints call
 // this so they can never diverge.
 func (s *Server) dispatchAgentMessage(ctx context.Context, req agentapi.ChatRequest, onSearchStep func(step agentapi.SearchStep)) agentapi.ChatResponse {
-	knowledge := s.safeAgentKnowledge()
 	routeMessage, forceSearchRoute := resolveAgentFollowupMessage(req)
 	researchMessage, forceResearchRoute := resolveAgentResearchFollowupMessage(req)
 	if forceResearchRoute {
@@ -82,57 +81,22 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req agentapi.ChatRequ
 		// the model when the underlying topic itself is answerable from memory.
 		route.Intent = AgentIntentResearch
 		route.Query = routeMessage
+		route.AllowNetwork = true
 	}
 	if forceSearchRoute {
 		// A follow-up that resolves a prior search disambiguation stays in search.
 		route.Intent = AgentIntentSearch
 		route.Query = routeMessage
 	}
-	switch route.Intent {
-	case AgentIntentResearch:
-		researchReq := req
-		if query := route.SearchQuery(); query != "" {
-			researchReq.Message = query
-		}
-		return s.startAgentResearchResponse(ctx, researchReq)
-	case AgentIntentAction:
-		if response, ok := s.localProcessControlResponse(req.Message); ok {
-			response.Knowledge = knowledge
-			response.SearchPerformed = false
-			response.Pipeline = string(AgentIntentAction)
-			response.Memory = memoryForAgentResponse(req, response)
-			return response
-		}
-		response := heuristicAgentResponse(req.Message)
-		response.Actions = ensureAgentIntentActions(req.Message, response.Actions)
-		response.Knowledge = knowledge
-		response.SearchPerformed = false
-		response.Pipeline = string(AgentIntentAction)
-		response.Memory = memoryForAgentResponse(req, response)
-		return response
-	case AgentIntentSearch:
-		if response, ok := s.agentSearchResponseForRouteWithStep(route, onSearchStep); ok {
-			response.Pipeline = string(AgentIntentSearch)
-			response.Memory = memoryForAgentResponse(req, response)
-			return response
-		}
-	}
 
-	qaReq := req
-	if query := route.SearchQuery(); query != "" {
-		qaReq.Message = query
+	// Dispatch through the pipeline registry. Adding a pipeline means registering
+	// it (one new pipeline_<name>.go file) — no edits here. The search pipeline
+	// already falls back to qa internally when it produces no usable response, so
+	// an unregistered/empty intent also lands on qa below.
+	if pipeline, found := lookupAgentPipeline(route.Intent); found {
+		return pipeline.Handle(s, ctx, route, req, onSearchStep)
 	}
-	response, ok := s.llmAgentQAResponse(ctx, qaReq, knowledge)
-	if !ok {
-		response = agentapi.ChatResponse{Message: "我暂时无法生成回答，请稍后再试。", Actions: []agentapi.Action{}}
-	} else {
-		response.Actions = []agentapi.Action{}
-	}
-	response.Knowledge = knowledge
-	response.SearchPerformed = false
-	response.Pipeline = string(AgentIntentQA)
-	response.Memory = memoryForAgentResponse(req, response)
-	return response
+	return s.runAgentQAPipeline(ctx, route, req)
 }
 
 func resolveAgentFollowupMessage(req agentapi.ChatRequest) (string, bool) {

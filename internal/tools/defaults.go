@@ -11,6 +11,13 @@ import (
 type DefaultExecutors struct {
 	Command Executor
 	DevTask Executor
+
+	// LocalSearch and WebResearch are optional capability providers. When nil,
+	// the corresponding builtin search tools degrade gracefully (return a
+	// "capability unavailable" error at execute time) but still register, so the
+	// tool catalog is stable. They are injected by internal/api at wiring time.
+	LocalSearch LocalSearchProvider
+	WebResearch WebResearchProvider
 }
 
 type AutomationAdapterExecutor struct {
@@ -66,4 +73,26 @@ func stringFingerprint(field string) FingerprintFunc {
 func stringInput(input map[string]any, field string) string {
 	value, _ := input[field].(string)
 	return strings.TrimSpace(value)
+}
+
+// intInput coerces a numeric JSON field to int. JSON numbers decode as float64,
+// but callers may also pass int or a numeric string, so handle all three.
+func intInput(input map[string]any, field string) int {
+	switch v := input[field].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case string:
+		n := 0
+		_, err := fmt.Sscanf(strings.TrimSpace(v), "%d", &n)
+		if err != nil {
+			return 0
+		}
+		return n
+	default:
+		return 0
+	}
 }
