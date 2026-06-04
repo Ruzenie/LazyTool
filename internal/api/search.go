@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -16,30 +14,6 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
-
-type SearchAnswerRequest struct {
-	Query string       `json:"query"`
-	Hits  []search.Hit `json:"hits"`
-}
-
-type SearchAnswerResponse struct {
-	Answer    string           `json:"answer"`
-	Citations []SearchCitation `json:"citations"`
-}
-
-type SearchCitation struct {
-	CitationID string `json:"citation_id"`
-	Title      string `json:"title"`
-	URI        string `json:"uri"`
-	Snippet    string `json:"snippet"`
-}
-
-type searchFeedbackRequest struct {
-	QueryLogID string `json:"query_log_id"`
-	CitationID string `json:"citation_id"`
-	Rating     string `json:"rating"`
-	Note       string `json:"note"`
-}
 
 func (s *Server) searchService() *search.Store {
 	return s.searchStore
@@ -185,23 +159,12 @@ func (s *Server) IndexSearchSourceSnapshot(ctx context.Context, sourceID string)
 	return total, nil
 }
 
-func (s *Server) SearchQuery(w http.ResponseWriter, r *http.Request) {
+func (s *Server) QuerySearch(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
+		return search.QueryResponse{}, errString("search store is not configured")
 	}
-	var req search.QueryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	response, err := s.querySearch(r.Context(), store, req)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, response)
+	return s.querySearch(ctx, store, req)
 }
 
 type querySearchOptions struct {
@@ -406,62 +369,41 @@ func compactSearchQueries(values []string) []string {
 	return out
 }
 
-func (s *Server) SearchAnswer(w http.ResponseWriter, r *http.Request) {
-	var req SearchAnswerRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
+func (s *Server) BuildSearchAnswer(query string, hits []search.Hit) search.AnswerResponse {
+	return searchAnswerResponse(query, hits)
+}
+
+func (s *Server) RecordSearchFeedback(feedback search.Feedback) (search.Feedback, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.Feedback{}, errString("search store is not configured")
 	}
-	if len(req.Hits) == 0 {
-		writeJSON(w, http.StatusOK, SearchAnswerResponse{
+	if strings.TrimSpace(feedback.QueryLogID) == "" || strings.TrimSpace(feedback.Rating) == "" {
+		return search.Feedback{}, errString("query_log_id and rating are required")
+	}
+	return store.RecordFeedback(feedback)
+}
+
+func searchAnswerResponse(query string, hits []search.Hit) search.AnswerResponse {
+	if len(hits) == 0 {
+		return search.AnswerResponse{
 			Answer:    "没有找到足够证据，无法可靠回答这个问题。",
-			Citations: []SearchCitation{},
-		})
-		return
+			Citations: []search.Citation{},
+		}
 	}
-	citations := make([]SearchCitation, 0, len(req.Hits))
-	for _, hit := range req.Hits {
-		citations = append(citations, SearchCitation{
+	citations := make([]search.Citation, 0, len(hits))
+	for _, hit := range hits {
+		citations = append(citations, search.Citation{
 			CitationID: hit.CitationID,
 			Title:      hit.Title,
 			URI:        hit.URI,
 			Snippet:    hit.Snippet,
 		})
 	}
-	answer := groundedAnswer(req.Query, citations)
-	writeJSON(w, http.StatusOK, SearchAnswerResponse{
-		Answer:    answer,
+	return search.AnswerResponse{
+		Answer:    groundedAnswer(query, citations),
 		Citations: citations,
-	})
-}
-
-func (s *Server) SearchFeedback(w http.ResponseWriter, r *http.Request) {
-	store := s.searchService()
-	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
 	}
-	var req searchFeedbackRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	feedback := search.Feedback{
-		QueryLogID: req.QueryLogID,
-		CitationID: req.CitationID,
-		Rating:     req.Rating,
-		Note:       req.Note,
-	}
-	if strings.TrimSpace(feedback.QueryLogID) == "" || strings.TrimSpace(feedback.Rating) == "" {
-		http.Error(w, "query_log_id and rating are required", http.StatusBadRequest)
-		return
-	}
-	recorded, err := store.RecordFeedback(feedback)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"id": recorded.ID, "status": "recorded"})
 }
 
 func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, source search.Source) (search.IndexResult, error) {
@@ -695,7 +637,7 @@ func appContentHash(content string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func groundedAnswer(query string, citations []SearchCitation) string {
+func groundedAnswer(query string, citations []search.Citation) string {
 	if len(citations) == 0 {
 		return "没有找到足够证据，无法可靠回答这个问题。"
 	}

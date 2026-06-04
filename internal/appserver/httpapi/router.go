@@ -24,9 +24,7 @@ type Handlers interface {
 	CancelResearchRun(http.ResponseWriter, *http.Request)
 	RetryResearchSynthesis(http.ResponseWriter, *http.Request)
 	SearchAdminBackend
-	SearchQuery(http.ResponseWriter, *http.Request)
-	SearchAnswer(http.ResponseWriter, *http.Request)
-	SearchFeedback(http.ResponseWriter, *http.Request)
+	SearchBackend
 	AgentSessionsBackend
 	ProvidersBackend
 	WebSocketBackend
@@ -67,9 +65,9 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Delete("/api/search/sources/{id}", DeleteSearchSourceHandler(h))
 	r.Post("/api/search/index", IndexSearchSourceHandler(h))
 	r.Get("/api/search/status", SearchStatusHandler(h))
-	r.Post("/api/search/query", h.SearchQuery)
-	r.Post("/api/search/answer", h.SearchAnswer)
-	r.Post("/api/search/feedback", h.SearchFeedback)
+	r.Post("/api/search/query", SearchQueryHandler(h))
+	r.Post("/api/search/answer", SearchAnswerHandler(h))
+	r.Post("/api/search/feedback", SearchFeedbackHandler(h))
 	r.Get("/api/agent-commands", ListAgentCommandsHandler())
 	r.Get("/api/agent-sessions", ListAgentSessionsHandler(h))
 	r.Post("/api/agent-sessions", StartAgentSessionHandler(h))

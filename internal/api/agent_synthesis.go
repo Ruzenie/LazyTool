@@ -20,7 +20,7 @@ import (
 // When deep is true, it additionally reads the real file bodies behind each
 // citation (sandboxed) and feeds focused excerpts to the LLM, so the answer can
 // explain what a module/file actually does — not just where it lives.
-func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citations []SearchCitation, deep bool, onStep func(agentSearchStep)) string {
+func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citations []search.Citation, deep bool, onStep func(agentSearchStep)) string {
 	if len(citations) == 0 {
 		return groundedAnswer(query, citations)
 	}
@@ -66,7 +66,7 @@ func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citat
 // In standard mode it uses the index snippet. In deep mode it additionally
 // reads the real file body (sandboxed, secret-safe) for file:// citations so
 // the model has genuine content to summarize, not just a path-ish snippet.
-func (s *Server) buildSynthesisEvidence(citations []SearchCitation, deep bool, onStep func(agentSearchStep)) string {
+func (s *Server) buildSynthesisEvidence(citations []search.Citation, deep bool, onStep func(agentSearchStep)) string {
 	var sandbox *search.FSSandbox
 	if deep {
 		sandbox = s.searchSandboxRoots()
@@ -97,7 +97,7 @@ func (s *Server) buildSynthesisEvidence(citations []SearchCitation, deep bool, o
 //     model can explain what the module does.
 //
 // Returns "" when nothing readable resolves.
-func readCitationBody(sandbox *search.FSSandbox, c SearchCitation, onStep func(agentSearchStep)) string {
+func readCitationBody(sandbox *search.FSSandbox, c search.Citation, onStep func(agentSearchStep)) string {
 	parsed, err := url.Parse(c.URI)
 	if err != nil {
 		return ""
@@ -189,4 +189,3 @@ func indentLines(text, prefix string) string {
 	}
 	return strings.Join(lines, "\n")
 }
-

@@ -83,23 +83,40 @@ type QueryResponse struct {
 	LatencyMS      int64          `json:"latency_ms"`
 }
 
+type AnswerRequest struct {
+	Query string `json:"query"`
+	Hits  []Hit  `json:"hits"`
+}
+
+type AnswerResponse struct {
+	Answer    string     `json:"answer"`
+	Citations []Citation `json:"citations"`
+}
+
+type Citation struct {
+	CitationID string `json:"citation_id"`
+	Title      string `json:"title"`
+	URI        string `json:"uri"`
+	Snippet    string `json:"snippet"`
+}
+
 type Hit struct {
-	CitationID   string    `json:"citation_id" db:"citation_id"`
-	SourceID     string    `json:"source_id" db:"source_id"`
-	SourceType   string    `json:"source_type,omitempty" db:"source_type"`
-	SourceTitle  string    `json:"source_title,omitempty" db:"source_title"`
-	DocumentID   string    `json:"document_id" db:"document_id"`
-	ChunkID      string    `json:"chunk_id" db:"chunk_id"`
-	Title        string    `json:"title" db:"title"`
-	URI          string    `json:"uri" db:"uri"`
-	Kind         string    `json:"kind,omitempty" db:"kind"`
-	RelativePath string    `json:"relative_path,omitempty" db:"relative_path"`
-	ParentPath   string    `json:"parent_path,omitempty" db:"parent_path"`
-	FileName     string    `json:"file_name,omitempty" db:"file_name"`
-	Extension    string    `json:"extension,omitempty" db:"extension"`
-	Heading      string    `json:"heading,omitempty" db:"heading"`
-	Snippet      string    `json:"snippet" db:"snippet"`
-	Score        float64   `json:"score" db:"score"`
+	CitationID   string  `json:"citation_id" db:"citation_id"`
+	SourceID     string  `json:"source_id" db:"source_id"`
+	SourceType   string  `json:"source_type,omitempty" db:"source_type"`
+	SourceTitle  string  `json:"source_title,omitempty" db:"source_title"`
+	DocumentID   string  `json:"document_id" db:"document_id"`
+	ChunkID      string  `json:"chunk_id" db:"chunk_id"`
+	Title        string  `json:"title" db:"title"`
+	URI          string  `json:"uri" db:"uri"`
+	Kind         string  `json:"kind,omitempty" db:"kind"`
+	RelativePath string  `json:"relative_path,omitempty" db:"relative_path"`
+	ParentPath   string  `json:"parent_path,omitempty" db:"parent_path"`
+	FileName     string  `json:"file_name,omitempty" db:"file_name"`
+	Extension    string  `json:"extension,omitempty" db:"extension"`
+	Heading      string  `json:"heading,omitempty" db:"heading"`
+	Snippet      string  `json:"snippet" db:"snippet"`
+	Score        float64 `json:"score" db:"score"`
 	// Ordinal is the chunk position within its document: 0 is the path/name
 	// chunk, >0 are body-content chunks. Used by ranking to ensure path/name
 	// matches outrank body-only matches. Not part of the public payload.

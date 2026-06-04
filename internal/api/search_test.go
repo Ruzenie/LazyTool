@@ -578,7 +578,7 @@ func TestSearchAnswerGroundsResponseInHits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answer status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	var response SearchAnswerResponse
+	var response search.AnswerResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -602,7 +602,7 @@ func TestSearchAnswerRejectsUnsupportedClaimWithoutHits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answer status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	var response SearchAnswerResponse
+	var response search.AnswerResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}

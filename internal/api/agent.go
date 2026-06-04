@@ -400,10 +400,10 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 	if len(hits) == 0 {
 		return agentSearchNoEvidenceResponse(), true
 	}
-	citations := make([]SearchCitation, 0, len(hits))
+	citations := make([]search.Citation, 0, len(hits))
 	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
 	for _, hit := range hits {
-		citations = append(citations, SearchCitation{
+		citations = append(citations, search.Citation{
 			CitationID: hit.CitationID,
 			Title:      hit.Title,
 			URI:        hit.URI,

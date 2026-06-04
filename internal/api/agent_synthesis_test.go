@@ -28,7 +28,7 @@ func TestSynthesizeSearchAnswerUsesLLM(t *testing.T) {
 		responses: []string{"你的搜索模块在 internal/search [1]，入口是 store.go [2]。"},
 	}
 	server := newSynthesisTestServer(llm)
-	citations := []SearchCitation{
+	citations := []search.Citation{
 		{CitationID: "a", Title: "internal/search", Snippet: "search package"},
 		{CitationID: "b", Title: "internal/search/store.go", Snippet: "func Query"},
 	}
@@ -49,7 +49,7 @@ func TestSynthesizeSearchAnswerUsesLLM(t *testing.T) {
 
 func TestSynthesizeSearchAnswerFallsBackWithoutLLM(t *testing.T) {
 	server := &Server{}
-	citations := []SearchCitation{{CitationID: "a", Title: "internal/search", Snippet: "x"}}
+	citations := []search.Citation{{CitationID: "a", Title: "internal/search", Snippet: "x"}}
 
 	answer := server.synthesizeSearchAnswer(context.Background(), "搜索模块在哪", citations, false, nil)
 
@@ -79,7 +79,7 @@ func TestSynthesizeDeepReadsFileBody(t *testing.T) {
 	server := newSynthesisTestServer(llm)
 	server.searchStore = searchStore
 
-	citations := []SearchCitation{
+	citations := []search.Citation{
 		{CitationID: "a", Title: "store.go", URI: "file://" + filepath.Join(root, "store.go"), Snippet: "store.go"},
 	}
 
@@ -125,7 +125,7 @@ func TestSynthesizeDeepReadsProjectStructureDir(t *testing.T) {
 	server := newSynthesisTestServer(llm)
 	server.searchStore = searchStore
 
-	citations := []SearchCitation{
+	citations := []search.Citation{
 		{CitationID: "a", Title: "项目目录 zzmodprobe/engine", URI: "lazytool://project-structure/zzmodprobe/engine", Snippet: "zzmodprobe/engine"},
 	}
 
