@@ -47,7 +47,7 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	handler := agentTurnLegacyHandler{s: s}
 	reg.Register(contract.IntentKindQA, handler)
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
-	reg.Register(contract.IntentKindResearch, handler)
+	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
 	reg.Register(contract.IntentKindAction, handler)
 	reg.Register(contract.IntentKindDiscussion, handler)
 	rt := agentruntime.New(agentruntime.RuntimeOptions{

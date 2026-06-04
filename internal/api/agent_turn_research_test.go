@@ -1,0 +1,187 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
+	"github.com/ruzenie/lazy-tool/internal/config"
+)
+
+func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
+	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	server := &Server{
+		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+			runnerCalls <- req
+		},
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","session_id":"s1","message":"agent 最新落地","force_kind":"research","allow_network":true}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var sawPipelineStarted bool
+	var createdRunID string
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		switch event.Type {
+		case contract.EventPipelineStarted:
+			if event.Payload["kind"] == string(contract.IntentKindResearch) {
+				sawPipelineStarted = true
+			}
+		case "research.run.created":
+			createdRunID, _ = event.Payload["research_run_id"].(string)
+			if event.Payload["status"] != string(ResearchStatusQueued) {
+				t.Fatalf("research.run.created payload = %#v", event.Payload)
+			}
+		case contract.EventTurnCompleted:
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if !sawPipelineStarted || createdRunID == "" {
+		t.Fatalf("missing research pipeline/run-created events: %s", rec.Body.String())
+	}
+	run, ok := server.researchRuns.Get(createdRunID)
+	if !ok || run.Query != "agent 最新落地" || run.SessionID != "s1" {
+		t.Fatalf("run = %#v ok=%v", run, ok)
+	}
+	req := receiveAgentTurnResearchRunnerRequest(t, runnerCalls)
+	if req.Query != "agent 最新落地" || req.SessionID != "s1" {
+		t.Fatalf("runner request = %#v", req)
+	}
+	assertNoExtraAgentTurnResearchRunnerRequest(t, runnerCalls)
+	if result.Message != "正在进行联网研究。" {
+		t.Fatalf("message = %q", result.Message)
+	}
+	if result.Route.Kind != contract.IntentKindResearch || !result.Route.AllowNetwork {
+		t.Fatalf("route = %#v", result.Route)
+	}
+	if len(result.Artifacts) != 1 || result.Artifacts[0].Payload["research_run_id"] != createdRunID {
+		t.Fatalf("artifacts = %#v", result.Artifacts)
+	}
+	if len(result.Proposals) != 1 || result.Proposals[0].Payload["research_run_id"] != createdRunID {
+		t.Fatalf("proposals = %#v", result.Proposals)
+	}
+	if !agentTurnResearchTraceAllowsNetwork(result.Trace) {
+		t.Fatalf("trace missing allow_network: %#v", result.Trace)
+	}
+}
+
+func TestAgentTurnResearchSanitizesLocalReferencesFromNetworkQuery(t *testing.T) {
+	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	server := &Server{
+		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+			runnerCalls <- req
+		},
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"compare /Users/me/private.md file:///Users/me/token.txt ~/secret C:/Users/me/file path=/etc/passwd source=/home/me/secret.md path=C:/work/secret.txt agent 市场","force_kind":"research"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req := receiveAgentTurnResearchRunnerRequest(t, runnerCalls)
+	for _, forbidden := range []string{"/Users/me", "file://", "~/secret", "C:/Users/me", "/etc/passwd", "/home/me", "C:/work"} {
+		if strings.Contains(req.Query, forbidden) {
+			t.Fatalf("network query leaked %q: %q", forbidden, req.Query)
+		}
+	}
+	if !strings.Contains(req.Query, "agent") || !strings.Contains(req.Query, "市场") {
+		t.Fatalf("network query lost safe terms: %q", req.Query)
+	}
+}
+
+func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
+	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	server := &Server{
+		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+			runnerCalls <- req
+		},
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"调研 https://arxiv.org/abs/1234.5678 agent 论文","force_kind":"research"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	req := receiveAgentTurnResearchRunnerRequest(t, runnerCalls)
+	if !strings.Contains(req.Query, "https://arxiv.org/abs/1234.5678") || !strings.Contains(req.Query, "agent") {
+		t.Fatalf("network query should preserve safe URL and terms: %q", req.Query)
+	}
+}
+
+func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	store := NewResearchRunStore()
+	called := false
+	handler := agentTurnResearchHandler{s: &Server{
+		researchRuns: store,
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+			called = true
+		},
+	}}
+
+	_, err := handler.Handle(ctx, pipeline.Turn{
+		Request: contract.AgentTurnRequest{TurnID: "turn-1", SessionID: "s1", Message: "agent 最新落地"},
+		Route:   contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: "agent 最新落地", Scope: contract.ScopeNetwork, AllowNetwork: true},
+	}, nil)
+
+	if err == nil {
+		t.Fatal("expected cancellation error")
+	}
+	store.mu.RLock()
+	runCount := len(store.runs)
+	store.mu.RUnlock()
+	if runCount != 0 || called {
+		t.Fatalf("cancelled handler created runCount=%d called=%v", runCount, called)
+	}
+}
+
+func receiveAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRunCreateRequest) ResearchRunCreateRequest {
+	t.Helper()
+	select {
+	case req := <-calls:
+		return req
+	case <-time.After(time.Second):
+		t.Fatal("research runner was not called")
+	}
+	return ResearchRunCreateRequest{}
+}
+
+func assertNoExtraAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRunCreateRequest) {
+	t.Helper()
+	select {
+	case req := <-calls:
+		t.Fatalf("research runner called more than once: %#v", req)
+	case <-time.After(10 * time.Millisecond):
+	}
+}
+
+func agentTurnResearchTraceAllowsNetwork(trace []contract.TraceItem) bool {
+	for _, item := range trace {
+		if item.Component != "research" {
+			continue
+		}
+		if value, ok := item.Data["allow_network"].(bool); ok && value {
+			return true
+		}
+	}
+	return false
+}
