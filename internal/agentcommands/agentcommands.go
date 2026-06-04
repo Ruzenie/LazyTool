@@ -1,10 +1,8 @@
-package api
+package agentcommands
 
 import (
 	"bufio"
 	"context"
-	"encoding/json"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +11,7 @@ import (
 	"time"
 )
 
-type AgentCommandSuggestion struct {
+type Suggestion struct {
 	Command     string `json:"command"`
 	InsertText  string `json:"insert_text"`
 	Title       string `json:"title"`
@@ -22,15 +20,7 @@ type AgentCommandSuggestion struct {
 	Executor    string `json:"executor"`
 }
 
-func (s *Server) ListAgentCommands(w http.ResponseWriter, r *http.Request) {
-	executor := normalizeAgentExecutor(r.URL.Query().Get("executor"))
-	workdir := strings.TrimSpace(r.URL.Query().Get("workdir"))
-	suggestions := discoverAgentCommands(executor, workdir)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(suggestions)
-}
-
-func normalizeAgentExecutor(executor string) string {
+func NormalizeExecutor(executor string) string {
 	switch strings.TrimSpace(executor) {
 	case "claude", "claude-code":
 		return "claude-code"
@@ -41,9 +31,10 @@ func normalizeAgentExecutor(executor string) string {
 	}
 }
 
-func discoverAgentCommands(executor, workdir string) []AgentCommandSuggestion {
-	seen := map[string]AgentCommandSuggestion{}
-	add := func(suggestion AgentCommandSuggestion) {
+func Discover(executor, workdir string) []Suggestion {
+	executor = NormalizeExecutor(executor)
+	seen := map[string]Suggestion{}
+	add := func(suggestion Suggestion) {
 		suggestion.Command = normalizeSlashCommand(suggestion.Command)
 		if suggestion.Command == "" {
 			return
@@ -76,11 +67,11 @@ func discoverAgentCommands(executor, workdir string) []AgentCommandSuggestion {
 	for _, suggestion := range nativeHelpCommands(executor) {
 		add(suggestion)
 	}
-	for _, suggestion := range fileBackedAgentCommands(executor, workdir) {
+	for _, suggestion := range fileBackedCommands(executor, workdir) {
 		add(suggestion)
 	}
 
-	items := make([]AgentCommandSuggestion, 0, len(seen))
+	items := make([]Suggestion, 0, len(seen))
 	for _, suggestion := range seen {
 		items = append(items, suggestion)
 	}
@@ -90,7 +81,7 @@ func discoverAgentCommands(executor, workdir string) []AgentCommandSuggestion {
 	return items
 }
 
-func nativeHelpCommands(executor string) []AgentCommandSuggestion {
+func nativeHelpCommands(executor string) []Suggestion {
 	binary := "codex"
 	if executor == "claude-code" {
 		binary = "claude"
@@ -103,11 +94,11 @@ func nativeHelpCommands(executor string) []AgentCommandSuggestion {
 	if err != nil && len(output) == 0 {
 		return nil
 	}
-	return parseNativeHelpCommands(executor, string(output))
+	return ParseNativeHelpCommands(executor, string(output))
 }
 
-func parseNativeHelpCommands(executor, helpText string) []AgentCommandSuggestion {
-	var suggestions []AgentCommandSuggestion
+func ParseNativeHelpCommands(executor, helpText string) []Suggestion {
+	var suggestions []Suggestion
 	scanner := bufio.NewScanner(strings.NewReader(helpText))
 	inCommands := false
 	for scanner.Scan() {
@@ -123,7 +114,7 @@ func parseNativeHelpCommands(executor, helpText string) []AgentCommandSuggestion
 		if inCommands {
 			command, description := parseHelpCommandLine(line)
 			if command != "" {
-				suggestions = append(suggestions, AgentCommandSuggestion{
+				suggestions = append(suggestions, Suggestion{
 					Command:     "/" + command,
 					Title:       "/" + command,
 					Description: description,
@@ -132,7 +123,7 @@ func parseNativeHelpCommands(executor, helpText string) []AgentCommandSuggestion
 			}
 		}
 		if strings.Contains(line, "--resume") {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/resume",
 				Title:       "/resume",
 				Description: "Resume a native session",
@@ -140,7 +131,7 @@ func parseNativeHelpCommands(executor, helpText string) []AgentCommandSuggestion
 			})
 		}
 		if strings.Contains(line, "--continue") {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/continue",
 				Title:       "/continue",
 				Description: "Continue the most recent native session",
@@ -188,15 +179,15 @@ func isValidHelpCommandName(name string) bool {
 	return true
 }
 
-func fileBackedAgentCommands(executor, workdir string) []AgentCommandSuggestion {
+func fileBackedCommands(executor, workdir string) []Suggestion {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
-	var suggestions []AgentCommandSuggestion
+	var suggestions []Suggestion
 	if executor == "codex" {
 		if fileExists(filepath.Join(home, ".codex", "session_index.jsonl")) || fileExists(filepath.Join(home, ".codex", "history.jsonl")) {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/resume",
 				Title:       "/resume",
 				Description: "Detected from Codex session history",
@@ -204,7 +195,7 @@ func fileBackedAgentCommands(executor, workdir string) []AgentCommandSuggestion 
 			})
 		}
 		if hasAnyFile(filepath.Join(home, ".codex", "plugins")) {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/plugin",
 				Title:       "/plugin",
 				Description: "Detected from Codex plugin cache",
@@ -214,7 +205,7 @@ func fileBackedAgentCommands(executor, workdir string) []AgentCommandSuggestion 
 	}
 	if executor == "claude-code" {
 		if hasAnyFile(filepath.Join(home, ".claude", "transcripts")) || hasAnyFile(filepath.Join(home, ".claude", "projects")) {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/resume",
 				Title:       "/resume",
 				Description: "Detected from Claude transcript history",
@@ -222,7 +213,7 @@ func fileBackedAgentCommands(executor, workdir string) []AgentCommandSuggestion 
 			})
 		}
 		if fileExists(filepath.Join(home, ".claude", "plugins", "installed_plugins.json")) {
-			suggestions = append(suggestions, AgentCommandSuggestion{
+			suggestions = append(suggestions, Suggestion{
 				Command:     "/plugin",
 				Title:       "/plugin",
 				Description: "Detected from Claude plugin registry",
@@ -284,12 +275,12 @@ func nestedCommandDirectories(root string) []string {
 	return dirs
 }
 
-func commandsFromDirectory(dir, executor string) []AgentCommandSuggestion {
+func commandsFromDirectory(dir, executor string) []Suggestion {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	var suggestions []AgentCommandSuggestion
+	var suggestions []Suggestion
 	for _, entry := range entries {
 		if entry.IsDir() || strings.HasPrefix(entry.Name(), "_") || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
@@ -297,7 +288,7 @@ func commandsFromDirectory(dir, executor string) []AgentCommandSuggestion {
 		path := filepath.Join(dir, entry.Name())
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		title, description := markdownCommandSummary(path, name)
-		suggestions = append(suggestions, AgentCommandSuggestion{
+		suggestions = append(suggestions, Suggestion{
 			Command:     "/" + name,
 			Title:       title,
 			Description: description,

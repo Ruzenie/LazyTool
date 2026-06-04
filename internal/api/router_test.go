@@ -24,6 +24,7 @@ func TestRouterRegistersCriticalAPIRoutes(t *testing.T) {
 		{method: "GET", path: "/api/discussions"},
 		{method: "POST", path: "/api/discussions"},
 		{method: "POST", path: "/api/search/query"},
+		{method: "GET", path: "/api/agent-commands"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
