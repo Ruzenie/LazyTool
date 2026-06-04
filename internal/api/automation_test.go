@@ -185,7 +185,7 @@ func TestListTasksReturnsEmptyArray(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	rec := httptest.NewRecorder()
-	server.ListTasks(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -212,7 +212,7 @@ func TestListTasksReturnsSwiftTaskRecordShape(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	rec := httptest.NewRecorder()
-	server.ListTasks(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
