@@ -679,13 +679,9 @@ func TestUpdateAgentConfigPreservesRuntimeSettings(t *testing.T) {
 		},
 		cfgPath: cfgPath,
 	}
-	body := bytes.NewBufferString(`{"provider":"deepseek","model":"deepseek-chat"}`)
-	rr := httptest.NewRecorder()
-
-	server.UpdateAgentConfig(rr, httptest.NewRequest(http.MethodPut, "/api/agent/config", body))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	_, _, _, err := server.UpdateAgentConfigSelection("deepseek", "deepseek-chat")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if server.cfg.Agent.Provider != "deepseek" {
 		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
@@ -729,13 +725,9 @@ notify: {}
 		t.Fatal("fixture should load explicit smart_research_escalation false")
 	}
 	server := &Server{cfg: loaded, cfgPath: cfgPath}
-	body := bytes.NewBufferString(`{"provider":"deepseek","model":"deepseek-chat"}`)
-	rr := httptest.NewRecorder()
-
-	server.UpdateAgentConfig(rr, httptest.NewRequest(http.MethodPut, "/api/agent/config", body))
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
+	_, _, _, err = server.UpdateAgentConfigSelection("deepseek", "deepseek-chat")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if server.cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("YAML-loaded smart_research_escalation false should survive agent config update")

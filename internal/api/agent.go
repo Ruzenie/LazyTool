@@ -22,11 +22,6 @@ type AgentChatRequest struct {
 	Memory    AgentSessionMemory `json:"memory,omitempty"`
 }
 
-type AgentConfigRequest struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-}
-
 type AgentConfigResponse struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
@@ -63,48 +58,37 @@ type AgentChatResponse struct {
 	Memory          AgentSessionMemory    `json:"memory,omitempty"`
 }
 
-func (s *Server) GetAgentConfig(w http.ResponseWriter, r *http.Request) {
+func (s *Server) AgentConfigSelection() (string, string, bool) {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
-	writeJSON(w, http.StatusOK, agentConfigResponse(s.cfg.Agent, s.cfg.Providers))
+	response := agentConfigResponse(s.cfg.Agent, s.cfg.Providers)
+	return response.Provider, response.Model, response.Ready
 }
 
-func (s *Server) UpdateAgentConfig(w http.ResponseWriter, r *http.Request) {
-	var req AgentConfigRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-
-	req.Provider = strings.TrimSpace(req.Provider)
-	req.Model = strings.TrimSpace(req.Model)
-
+func (s *Server) UpdateAgentConfigSelection(provider, model string) (string, string, bool, error) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 
-	if req.Provider != "" {
-		provider, ok := s.cfg.Providers[req.Provider]
+	if provider != "" {
+		selected, ok := s.cfg.Providers[provider]
 		if !ok {
-			http.Error(w, "agent provider not found", http.StatusBadRequest)
-			return
+			return "", "", false, errString("agent provider not found")
 		}
-		if strings.TrimSpace(provider.APIKey) == "" {
-			http.Error(w, "agent provider has no API key", http.StatusBadRequest)
-			return
+		if strings.TrimSpace(selected.APIKey) == "" {
+			return "", "", false, errString("agent provider has no API key")
 		}
-		if req.Model == "" {
-			http.Error(w, "agent model is required", http.StatusBadRequest)
-			return
+		if model == "" {
+			return "", "", false, errString("agent model is required")
 		}
 	}
 
-	s.cfg.Agent.Provider = req.Provider
-	s.cfg.Agent.Model = req.Model
+	s.cfg.Agent.Provider = provider
+	s.cfg.Agent.Model = model
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return "", "", false, err
 	}
-	writeJSON(w, http.StatusOK, agentConfigResponse(s.cfg.Agent, s.cfg.Providers))
+	response := agentConfigResponse(s.cfg.Agent, s.cfg.Providers)
+	return response.Provider, response.Model, response.Ready, nil
 }
 
 func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
