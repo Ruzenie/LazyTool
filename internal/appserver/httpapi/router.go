@@ -24,15 +24,10 @@ type Handlers interface {
 	ProvidersBackend
 	WebSocketBackend
 	AgentCatalogBackend
-	ListDiscussionSessions(http.ResponseWriter, *http.Request)
+	DiscussionSessionsBackend
 	StartDiscussion(http.ResponseWriter, *http.Request)
 	StreamDiscussion(http.ResponseWriter, *http.Request)
 	CreateDiscussionArtifact(http.ResponseWriter, *http.Request)
-	GetDiscussionSession(http.ResponseWriter, *http.Request)
-	DeleteDiscussionSession(http.ResponseWriter, *http.Request)
-	PostDiscussionMessage(http.ResponseWriter, *http.Request)
-	PostDiscussionStageAction(http.ResponseWriter, *http.Request)
-	StreamDiscussionSession(http.ResponseWriter, *http.Request)
 }
 
 func NewRouter(h Handlers) *chi.Mux {
@@ -100,15 +95,15 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Put("/api/custom-agents/{id}", UpdateCustomAgentHandler(h))
 	r.Delete("/api/custom-agents/{id}", DeleteCustomAgentHandler(h))
 	r.Get("/api/discussion-presets", ListDiscussionPresetsHandler())
-	r.Get("/api/discussions", h.ListDiscussionSessions)
+	r.Get("/api/discussions", ListDiscussionSessionsHandler(h))
 	r.Post("/api/discussions", h.StartDiscussion)
 	r.Post("/api/discussions/stream", h.StreamDiscussion)
 	r.Post("/api/discussions/artifacts", h.CreateDiscussionArtifact)
-	r.Get("/api/discussions/{id}", h.GetDiscussionSession)
-	r.Delete("/api/discussions/{id}", h.DeleteDiscussionSession)
-	r.Post("/api/discussions/{id}/messages", h.PostDiscussionMessage)
-	r.Post("/api/discussions/{id}/stage-actions", h.PostDiscussionStageAction)
-	r.Post("/api/discussions/{id}/stream", h.StreamDiscussionSession)
+	r.Get("/api/discussions/{id}", GetDiscussionSessionHandler(h))
+	r.Delete("/api/discussions/{id}", DeleteDiscussionSessionHandler(h))
+	r.Post("/api/discussions/{id}/messages", PostDiscussionMessageHandler(h))
+	r.Post("/api/discussions/{id}/stage-actions", PostDiscussionStageActionHandler(h))
+	r.Post("/api/discussions/{id}/stream", StreamDiscussionSessionHandler(h))
 
 	return r
 }

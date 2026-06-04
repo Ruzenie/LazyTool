@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/agent"
 	"github.com/ruzenie/lazy-tool/internal/agentcatalog"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -104,33 +103,10 @@ type DiscussionArtifactResponse struct {
 	AgentName    string         `json:"agent_name"`
 }
 
-type DiscussionMessageRequest struct {
-	Content string `json:"content"`
-	Mode    string `json:"mode"`
-}
-
-type DiscussionMessageResponse struct {
-	SessionID       string   `json:"session_id"`
-	MessageID       string   `json:"message_id"`
-	Classification  string   `json:"classification"`
-	Confidence      float64  `json:"confidence"`
-	TargetAgentIDs  []string `json:"target_agent_ids"`
-	SuggestedAction string   `json:"suggested_action"`
-	Reason          string   `json:"reason"`
-}
-
-type DiscussionStageActionRequest struct {
-	Action          string `json:"action"`
-	ClientRequestID string `json:"client_request_id"`
-}
-
-type DiscussionStageActionResponse struct {
-	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id"`
-	Stage     string `json:"stage"`
-	Status    string `json:"status"`
-	StreamURL string `json:"stream_url"`
-}
+type DiscussionMessageRequest = discussion.MessageRequest
+type DiscussionMessageResponse = discussion.MessageResponse
+type DiscussionStageActionRequest = discussion.StageActionRequest
+type DiscussionStageActionResponse = discussion.StageActionResponse
 
 func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 	var req StartDiscussionRequest
@@ -349,50 +325,34 @@ func (s *Server) createDiscussionSession(ctx context.Context, req StartDiscussio
 	return session, nil
 }
 
-func (s *Server) ListDiscussionSessions(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.discussionStore().List())
+func (s *Server) ListDiscussionSessions() []discussion.DiscussionSession {
+	return s.discussionStore().List()
 }
 
-func (s *Server) GetDiscussionSession(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	session, ok := s.discussionStore().Get(id)
-	if !ok {
-		http.Error(w, "discussion session not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, session)
+func (s *Server) GetDiscussionSession(id string) (discussion.DiscussionSession, bool) {
+	return s.discussionStore().Get(id)
 }
 
-func (s *Server) DeleteDiscussionSession(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(chi.URLParam(r, "id"))
+func (s *Server) DeleteDiscussionSession(id string) (bool, error) {
+	id = strings.TrimSpace(id)
 	if id == "" {
-		http.Error(w, "discussion session id is required", http.StatusBadRequest)
-		return
+		return false, errString("discussion session id is required")
 	}
 	if !s.discussionStore().Delete(id) {
-		http.Error(w, "discussion session not found", http.StatusNotFound)
-		return
+		return false, nil
 	}
 	s.deleteSearchDocument(search.SourceApp, "lazytool://discussions/"+id)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "id": id})
+	return true, nil
 }
 
-func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
-	var req DiscussionMessageRequest
-	if err := decodeDiscussionBody(w, r, &req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
+func (s *Server) PostDiscussionMessage(id string, req DiscussionMessageRequest) (DiscussionMessageResponse, bool, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
-		http.Error(w, "content is required", http.StatusBadRequest)
-		return
+		return DiscussionMessageResponse{}, true, errString("content is required")
 	}
-	id := chi.URLParam(r, "id")
 	session, ok := s.discussionStore().Get(id)
 	if !ok {
-		http.Error(w, "discussion session not found", http.StatusNotFound)
-		return
+		return DiscussionMessageResponse{}, false, nil
 	}
 	classification := classifyDiscussionMessage(req.Mode, content, session)
 	var messageID string
@@ -415,10 +375,9 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		http.Error(w, err.Error(), statusForStageActionError(err))
-		return
+		return DiscussionMessageResponse{}, true, err
 	}
-	writeJSON(w, http.StatusOK, DiscussionMessageResponse{
+	return DiscussionMessageResponse{
 		SessionID:       id,
 		MessageID:       messageID,
 		Classification:  classification.Type,
@@ -426,71 +385,15 @@ func (s *Server) PostDiscussionMessage(w http.ResponseWriter, r *http.Request) {
 		TargetAgentIDs:  classification.TargetAgentIDs,
 		SuggestedAction: classification.SuggestedAction,
 		Reason:          classification.Reason,
-	})
+	}, true, nil
 }
 
-func (s *Server) PostDiscussionStageAction(w http.ResponseWriter, r *http.Request) {
-	var req DiscussionStageActionRequest
-	if err := decodeDiscussionBody(w, r, &req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	resp, ok, err := s.runDiscussionStageAction(chi.URLParam(r, "id"), req)
-	if err != nil {
-		http.Error(w, err.Error(), statusForStageActionError(err))
-		return
-	}
-	if !ok {
-		http.Error(w, "discussion session not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, resp)
+func (s *Server) PostDiscussionStageAction(id string, req DiscussionStageActionRequest) (DiscussionStageActionResponse, bool, error) {
+	return s.runDiscussionStageAction(id, req)
 }
 
-func (s *Server) StreamDiscussionSession(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	session, ok := s.discussionStore().Get(id)
-	if !ok {
-		http.Error(w, "discussion session not found", http.StatusNotFound)
-		return
-	}
-	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
-	if runID == "" {
-		runID = session.ActiveRunID
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	encoder := json.NewEncoder(w)
-	flusher, _ := w.(http.Flusher)
-	sent := 0
-	deadline := time.NewTimer(10 * time.Minute)
-	defer deadline.Stop()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		events := s.discussionStore().GetRun(id, runID)
-		for sent < len(events) {
-			event := events[sent]
-			if err := encoder.Encode(event); err != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-			sent++
-			if event.Type == "final" || event.Type == "error" {
-				return
-			}
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-deadline.C:
-			return
-		case <-ticker.C:
-		}
-	}
+func (s *Server) DiscussionRunEvents(id, runID string) []discussion.DiscussionRunEvent {
+	return s.discussionStore().GetRun(id, runID)
 }
 
 func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request) {
