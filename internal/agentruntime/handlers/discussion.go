@@ -1,4 +1,4 @@
-package api
+package handlers
 
 import (
 	"context"
@@ -7,20 +7,36 @@ import (
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
 
 const (
-	agentTurnDiscussionProposalType        = "discussion.start"
-	agentTurnDiscussionSessionArtifactType = "discussion.session"
-	agentTurnDiscussionConfirmedEvent      = "discussion.user_confirmed"
-	agentTurnDiscussionSessionEvent        = "discussion.session.created"
+	discussionProposalType        = "discussion.start"
+	discussionSessionArtifactType = "discussion.session"
+	discussionConfirmedEvent      = "discussion.user_confirmed"
+	discussionSessionEvent        = "discussion.session.created"
 )
 
-type agentTurnDiscussionHandler struct {
-	s *Server
+type DiscussionSessionStartRequest struct {
+	Topic     string
+	PresetID  string
+	AgentIDs  []string
+	MaxRounds int
 }
 
-func (h agentTurnDiscussionHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+type DiscussionSessionStarter interface {
+	StartDiscussionSession(context.Context, DiscussionSessionStartRequest) (discussion.DiscussionSession, error)
+}
+
+type DiscussionHandler struct {
+	starter DiscussionSessionStarter
+}
+
+func NewDiscussionHandler(starter DiscussionSessionStarter) DiscussionHandler {
+	return DiscussionHandler{starter: starter}
+}
+
+func (h DiscussionHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	if emit != nil {
 		emit(contract.EventPipelineStarted, map[string]any{"kind": string(contract.IntentKindDiscussion), "handler": "discussion_confirmation"})
 	}
@@ -33,12 +49,12 @@ func (h agentTurnDiscussionHandler) Handle(ctx context.Context, turn pipeline.Tu
 	return h.createProposal(ctx, turn, emit)
 }
 
-func (h agentTurnDiscussionHandler) createProposal(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+func (h DiscussionHandler) createProposal(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	if err := ctx.Err(); err != nil {
 		return contract.AgentTurnResult{}, err
 	}
 	params := contract.DiscussionProposalParams{
-		ProposalID: agentTurnDiscussionProposalID(turn.Request.TurnID),
+		ProposalID: discussionProposalID(turn.Request.TurnID),
 		Topic:      strings.TrimSpace(turn.Route.Query),
 		Status:     contract.DiscussionProposalCreated,
 	}
@@ -50,7 +66,7 @@ func (h agentTurnDiscussionHandler) createProposal(ctx context.Context, turn pip
 		}, nil
 	}
 	proposal := contract.AgentProposal{
-		Type:    agentTurnDiscussionProposalType,
+		Type:    discussionProposalType,
 		ID:      params.ProposalID,
 		Title:   "开始讨论",
 		Payload: params.ToMap(),
@@ -70,7 +86,7 @@ func (h agentTurnDiscussionHandler) createProposal(ctx context.Context, turn pip
 	}, nil
 }
 
-func (h agentTurnDiscussionHandler) startDiscussion(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+func (h DiscussionHandler) startDiscussion(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	params := discussionStartParamsForTurn(turn)
 	if err := ctx.Err(); err != nil {
 		return contract.AgentTurnResult{}, err
@@ -82,23 +98,20 @@ func (h agentTurnDiscussionHandler) startDiscussion(ctx context.Context, turn pi
 			Data:      map[string]any{"error": err.Error()},
 		}}), nil
 	}
-	if h.s == nil {
-		return discussionStartErrorResult("discussion_start_failed", errString("server is not configured"), params, []contract.TraceItem{{
+	if h.starter == nil {
+		return discussionStartErrorResult("discussion_start_failed", discussionErrorString("server is not configured"), params, []contract.TraceItem{{
 			Component: "discussion",
 			Message:   "discussion server missing",
 		}}), nil
 	}
 	if emit != nil {
-		emit(agentTurnDiscussionConfirmedEvent, map[string]any{"params": confirmedDiscussionStartPayload(params)})
+		emit(discussionConfirmedEvent, map[string]any{"params": confirmedDiscussionStartPayload(params)})
 	}
-	startImmediately := false
-	session, err := h.s.createDiscussionSession(ctx, StartDiscussionRequest{
-		Topic:            params.Topic,
-		PresetID:         params.PresetID,
-		AgentIDs:         params.AgentIDs,
-		MaxRounds:        params.MaxRounds,
-		StageMode:        "guided",
-		StartImmediately: &startImmediately,
+	session, err := h.starter.StartDiscussionSession(ctx, DiscussionSessionStartRequest{
+		Topic:     params.Topic,
+		PresetID:  params.PresetID,
+		AgentIDs:  params.AgentIDs,
+		MaxRounds: params.MaxRounds,
 	})
 	if err != nil {
 		return discussionStartErrorResult("discussion_start_failed", err, params, []contract.TraceItem{
@@ -113,13 +126,13 @@ func (h agentTurnDiscussionHandler) startDiscussion(ctx context.Context, turn pi
 	payload["session_status"] = string(session.Status)
 	payload["stream_url"] = session.StreamURL
 	artifact := contract.AgentArtifact{
-		Type:    agentTurnDiscussionSessionArtifactType,
+		Type:    discussionSessionArtifactType,
 		ID:      session.ID,
 		Title:   session.Topic,
 		Payload: payload,
 	}
 	if emit != nil {
-		emit(agentTurnDiscussionSessionEvent, map[string]any{"artifact": artifact})
+		emit(discussionSessionEvent, map[string]any{"artifact": artifact})
 		emit(contract.EventArtifactCreated, map[string]any{"artifact": artifact})
 	}
 	return contract.AgentTurnResult{
@@ -134,7 +147,7 @@ func (h agentTurnDiscussionHandler) startDiscussion(ctx context.Context, turn pi
 
 func discussionStartParamsForTurn(turn pipeline.Turn) contract.DiscussionStartParams {
 	params := contract.DiscussionStartParams{
-		ProposalID: firstNonEmptyDiscussionValue(discussionTurnParam(turn, "proposal_id"), agentTurnDiscussionProposalIDFromRoute(turn)),
+		ProposalID: firstNonEmptyDiscussionValue(discussionTurnParam(turn, "proposal_id"), discussionProposalIDFromRoute(turn)),
 		Topic:      firstNonEmptyDiscussionValue(discussionTurnParam(turn, "topic"), turn.Route.Query, previousDiscussionRouteQuery(turn), turn.Request.Message),
 		PresetID:   discussionTurnParam(turn, "preset_id"),
 		AgentIDs:   discussionTurnStringSliceParam(turn, "agent_ids"),
@@ -145,7 +158,7 @@ func discussionStartParamsForTurn(turn pipeline.Turn) contract.DiscussionStartPa
 
 func discussionStartErrorResult(code string, err error, params contract.DiscussionStartParams, trace []contract.TraceItem) contract.AgentTurnResult {
 	if err == nil {
-		err = errString("discussion start failed")
+		err = discussionErrorString("discussion start failed")
 	}
 	result := contract.AgentTurnResult{
 		Message: "无法开始讨论。",
@@ -159,7 +172,7 @@ func discussionStartErrorResult(code string, err error, params contract.Discussi
 			Status:     contract.DiscussionProposalCreated,
 		}.ToMap()
 		result.Proposals = []contract.AgentProposal{{
-			Type:    agentTurnDiscussionProposalType,
+			Type:    discussionProposalType,
 			ID:      strings.TrimSpace(params.ProposalID),
 			Title:   "开始讨论",
 			Payload: proposalPayload,
@@ -175,36 +188,48 @@ func confirmedDiscussionStartPayload(params contract.DiscussionStartParams) map[
 }
 
 func discussionTurnParam(turn pipeline.Turn, key string) string {
-	if value := stringMapValue(turn.Route.Params, key); value != "" {
+	if value := discussionStringMapValue(turn.Route.Params, key); value != "" {
 		return value
 	}
 	if turn.Request.Context != nil {
-		return stringMapValue(turn.Request.Context.Params, key)
+		return discussionStringMapValue(turn.Request.Context.Params, key)
 	}
 	return ""
 }
 
 func discussionTurnIntParam(turn pipeline.Turn, key string) int {
-	if value := intMapValue(turn.Route.Params, key); value > 0 {
+	if value := discussionIntMapValue(turn.Route.Params, key); value > 0 {
 		return value
 	}
 	if turn.Request.Context != nil {
-		return intMapValue(turn.Request.Context.Params, key)
+		return discussionIntMapValue(turn.Request.Context.Params, key)
 	}
 	return 0
 }
 
 func discussionTurnStringSliceParam(turn pipeline.Turn, key string) []string {
-	if values := stringSliceMapValue(turn.Route.Params, key); len(values) > 0 {
+	if values := discussionStringSliceMapValue(turn.Route.Params, key); len(values) > 0 {
 		return values
 	}
 	if turn.Request.Context != nil {
-		return stringSliceMapValue(turn.Request.Context.Params, key)
+		return discussionStringSliceMapValue(turn.Request.Context.Params, key)
 	}
 	return nil
 }
 
-func intMapValue(raw map[string]any, key string) int {
+func discussionStringMapValue(raw map[string]any, key string) string {
+	value, ok := raw[key]
+	if !ok || value == nil {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+func discussionIntMapValue(raw map[string]any, key string) int {
 	value, ok := raw[key]
 	if !ok || value == nil {
 		return 0
@@ -236,14 +261,14 @@ func intMapValue(raw map[string]any, key string) int {
 	return 0
 }
 
-func stringSliceMapValue(raw map[string]any, key string) []string {
+func discussionStringSliceMapValue(raw map[string]any, key string) []string {
 	value, ok := raw[key]
 	if !ok || value == nil {
 		return nil
 	}
 	switch typed := value.(type) {
 	case []string:
-		return trimmedNonEmptyStrings(typed)
+		return trimmedNonEmptyDiscussionStrings(typed)
 	case []any:
 		values := make([]string, 0, len(typed))
 		for _, item := range typed {
@@ -252,7 +277,7 @@ func stringSliceMapValue(raw map[string]any, key string) []string {
 				values = append(values, text)
 			}
 		}
-		return trimmedNonEmptyStrings(values)
+		return trimmedNonEmptyDiscussionStrings(values)
 	default:
 		return nil
 	}
@@ -262,7 +287,7 @@ type jsonNumber interface {
 	Int64() (int64, error)
 }
 
-func trimmedNonEmptyStrings(values []string) []string {
+func trimmedNonEmptyDiscussionStrings(values []string) []string {
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if trimmed := strings.TrimSpace(value); trimmed != "" {
@@ -283,18 +308,18 @@ func previousDiscussionRouteQuery(turn pipeline.Turn) string {
 	return strings.TrimSpace(route.Query)
 }
 
-func agentTurnDiscussionProposalIDFromRoute(turn pipeline.Turn) string {
+func discussionProposalIDFromRoute(turn pipeline.Turn) string {
 	if turn.Request.Context == nil || turn.Request.Context.PreviousRoute == nil {
 		return ""
 	}
-	value := stringMapValue(turn.Request.Context.PreviousRoute.Params, "proposal_id")
+	value := discussionStringMapValue(turn.Request.Context.PreviousRoute.Params, "proposal_id")
 	if value != "" {
 		return value
 	}
 	return ""
 }
 
-func agentTurnDiscussionProposalID(turnID string) string {
+func discussionProposalID(turnID string) string {
 	turnID = strings.TrimSpace(turnID)
 	if turnID == "" {
 		return "discussion-proposal"
@@ -309,4 +334,10 @@ func firstNonEmptyDiscussionValue(values ...string) string {
 		}
 	}
 	return ""
+}
+
+type discussionErrorString string
+
+func (e discussionErrorString) Error() string {
+	return string(e)
 }

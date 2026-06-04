@@ -17,7 +17,7 @@ func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
 	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
 	reg.Register(contract.IntentKindAction, handlers.NewActionHandler(s))
-	reg.Register(contract.IntentKindDiscussion, agentTurnDiscussionHandler{s: s})
+	reg.Register(contract.IntentKindDiscussion, handlers.NewDiscussionHandler(s))
 	rt := agentruntime.New(agentruntime.RuntimeOptions{
 		Router:   agrouter.New(nil),
 		Registry: reg,

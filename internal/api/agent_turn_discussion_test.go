@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -246,7 +247,7 @@ func TestAgentTurnDiscussionCancelledBeforeConfirmationCreatesNoSession(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := agentTurnDiscussionHandler{s: server}.Handle(ctx, pipeline.Turn{
+	_, err := handlers.NewDiscussionHandler(server).Handle(ctx, pipeline.Turn{
 		Request: contract.AgentTurnRequest{
 			TurnID:        "turn-discussion-cancelled",
 			Message:       "Agent 落地方案",
