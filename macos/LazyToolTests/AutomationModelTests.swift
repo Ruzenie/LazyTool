@@ -68,6 +68,29 @@ import Testing
     #expect(preview.parameters.isEmpty)
 }
 
+@Test func automationPreviewBuildsFromV2ActionPayload() throws {
+    let now = Date(timeIntervalSince1970: 1_801_288_800)
+    let preview = try #require(AutomationPreview(actionPayload: [
+        "preview_id": "preview-action-1",
+        "capability": "macos.open_app",
+        "target": "飞书",
+        "device_id": "local-mac",
+        "risk": "low",
+        "summary": "将打开或切换到 飞书",
+        "requires_confirmation": "true",
+        "allow_whitelist": "true",
+        "whitelisted": "false"
+    ], now: now))
+
+    #expect(preview.id == "preview-action-1")
+    #expect(preview.action == "macos.open_app")
+    #expect(preview.target == "飞书")
+    #expect(preview.requiresConfirmation)
+    #expect(preview.allowWhitelist)
+    #expect(preview.createdAt == now)
+    #expect(preview.expiresAt > now)
+}
+
 @Test func automationReceiptDecodesError() throws {
     let json = """
     {

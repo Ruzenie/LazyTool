@@ -421,6 +421,20 @@ public final class AppState {
             let canRetryPreview = current.status == .failed && current.preview == nil && current.receipt == nil
             guard canRetryPreview || current.status == .cancelled else { return }
         }
+        if let preview = action.automationPreview {
+            agentVM.setAutomationState(
+                AppAgentAutomationState(
+                    status: .ready,
+                    preview: preview,
+                    receipt: nil,
+                    error: nil,
+                    rememberForLowRisk: false
+                ),
+                messageID: messageID,
+                action: action
+            )
+            return
+        }
         agentVM.setAutomationState(
             AppAgentAutomationState(
                 status: .previewing,

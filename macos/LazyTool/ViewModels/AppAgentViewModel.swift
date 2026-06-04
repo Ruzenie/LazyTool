@@ -352,6 +352,7 @@ public final class AppAgentViewModel {
         self.sessions = Self.loadPersistedSessions(from: persistence.sessionsURL)
         self.actionDecisions = Self.loadPersistedActionDecisions(from: persistence.actionDecisionsURL)
         self.selectedSessionID = nil
+        seedAutomationPreviewStatesFromSessions()
     }
 
     public var selectedSession: AppAgentSession? {
@@ -385,6 +386,10 @@ public final class AppAgentViewModel {
         let messageIDs = Set(sessions[index].messages.map { $0.id.uuidString })
         sessions.remove(at: index)
         actionDecisions = actionDecisions.filter { key, _ in
+            guard let messageID = key.split(separator: "|").first else { return true }
+            return !messageIDs.contains(String(messageID))
+        }
+        automationStates = automationStates.filter { key, _ in
             guard let messageID = key.split(separator: "|").first else { return true }
             return !messageIDs.contains(String(messageID))
         }
@@ -511,6 +516,10 @@ public final class AppAgentViewModel {
         sessions[sessionIndex].messages.remove(at: messageIndex)
         sessions[sessionIndex].updatedAt = Date()
         actionDecisions = actionDecisions.filter { key, _ in
+            guard let actionMessageID = key.split(separator: "|").first else { return true }
+            return String(actionMessageID) != messageID.uuidString
+        }
+        automationStates = automationStates.filter { key, _ in
             guard let actionMessageID = key.split(separator: "|").first else { return true }
             return String(actionMessageID) != messageID.uuidString
         }
@@ -684,6 +693,7 @@ public final class AppAgentViewModel {
             searchQuery: response.searchPerformed ? effectiveSearchQuery : nil
         )
         if appendMessage(assistantMessage, toSessionID: sessionID) {
+            seedAutomationPreviewStates(messageID: assistantMessage.id, actions: assistantMessage.actions)
             Task {
                 await revealAssistantMessage(
                     sessionID: sessionID,
@@ -1185,6 +1195,29 @@ public final class AppAgentViewModel {
 
     private func actionDecisionKey(messageID: UUID, action: AppAgentAction) -> String {
         "\(messageID.uuidString)|\(action.id)"
+    }
+
+    private func seedAutomationPreviewStatesFromSessions() {
+        for session in sessions {
+            for message in session.messages {
+                seedAutomationPreviewStates(messageID: message.id, actions: message.actions)
+            }
+        }
+    }
+
+    private func seedAutomationPreviewStates(messageID: UUID, actions: [AppAgentAction]) {
+        for action in actions where action.type == "automation_request" {
+            guard let preview = action.automationPreview else { continue }
+            let key = actionDecisionKey(messageID: messageID, action: action)
+            guard automationStates[key] == nil else { continue }
+            automationStates[key] = AppAgentAutomationState(
+                status: .ready,
+                preview: preview,
+                receipt: nil,
+                error: nil,
+                rememberForLowRisk: false
+            )
+        }
     }
 
     private static func sessionTitle(from prompt: String) -> String {

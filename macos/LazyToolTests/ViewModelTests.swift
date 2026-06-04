@@ -486,6 +486,54 @@ struct AppAgentSearchUITests {
         }
     }
 
+    @Test("agent turn action proposal exposes preview id")
+    func agentTurnActionProposalExposesPreviewID() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-action-1-000006",
+          "turn_id":"turn-action-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:05Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-action-1",
+              "message":"请确认是否执行这个操作。",
+              "route":{
+                "kind":"action",
+                "name":"open_app",
+                "query":"打开飞书"
+              },
+              "proposals":[{
+                "type":"action.execute",
+                "id":"turn-action-1-action-execute",
+                "title":"确认执行",
+                "payload":{
+                  "preview_id":"preview-action-1",
+                  "capability":"macos.open_app",
+                  "target":"飞书",
+                  "risk":"low",
+                  "requires_confirmation":true,
+                  "summary":"将打开或切换到 飞书",
+                  "device_id":"local-mac"
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let proposal = try #require(event.payload?.result?.proposals.first)
+
+        #expect(proposal.actionPreviewID == "preview-action-1")
+        #expect(proposal.automationAction?.type == "automation_request")
+        #expect(proposal.automationAction?.payload["preview_id"] == "preview-action-1")
+        #expect(proposal.automationAction?.payload["capability"] == "macos.open_app")
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
@@ -1321,6 +1369,65 @@ struct AppAgentViewModelTests {
         let choices = try #require(memory["last_search_choices"] as? [[String: Any]])
         let updatedAt = try #require(choices.first?["updated_at"])
         #expect(updatedAt is String)
+    }
+
+    @MainActor
+    @Test("send stores v2 action preview state without preview request")
+    func sendStoresV2ActionPreviewStateWithoutPreviewRequest() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/search-stream"] = """
+        {"type":"done","response":{"message":"请确认是否执行这个操作。","actions":[{"type":"automation_request","payload":{"preview_id":"preview-action-1","capability":"macos.open_app","target":"飞书","device_id":"local-mac","risk":"low","summary":"将打开或切换到 飞书","requires_confirmation":"true"}}],"knowledge":[],"search_performed":false,"pipeline":"action"}}
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        let response = await vm.send("打开飞书")
+
+        #expect(response?.pipeline == "action")
+        let assistant = try #require(vm.sessions.first?.messages.last)
+        let action = try #require(assistant.actions.first)
+        let state = try #require(vm.automationState(messageID: assistant.id, action: action))
+        #expect(state.status == .ready)
+        #expect(state.preview?.id == "preview-action-1")
+        #expect(state.preview?.action == "macos.open_app")
+        #expect(recorder.requests["/api/automation/preview"] == nil)
+    }
+
+    @MainActor
+    @Test("executeAutomation sends confirmed true with preview id")
+    func executeAutomationSendsConfirmedTrueWithPreviewID() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/automation/execute"] = """
+        {
+          "receipt":{
+            "id":"automation-1",
+            "preview_id":"preview-action-1",
+            "status":"success",
+            "action":"macos.open_app",
+            "target":"飞书",
+            "device_id":"local-mac",
+            "summary":"已打开飞书",
+            "duration_ms":12,
+            "risk":"low",
+            "created_at":"2026-06-04T12:00:06Z"
+          }
+        }
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        let receipt = try await client.executeAutomation(previewID: "preview-action-1", rememberForLowRisk: true)
+
+        #expect(receipt.previewID == "preview-action-1")
+        let body = try #require(recorder.requests["/api/automation/execute"])
+        #expect(body["preview_id"] as? String == "preview-action-1")
+        #expect(body["confirmed"] as? Bool == true)
+        #expect(body["remember_for_low_risk"] as? Bool == true)
     }
 
     @MainActor

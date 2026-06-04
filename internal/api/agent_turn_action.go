@@ -178,6 +178,17 @@ func actionPreviewPayload(preview automation.Preview) map[string]any {
 	}.ToMap()
 	payload["summary"] = preview.Summary
 	payload["device_id"] = preview.DeviceID
+	payload["allow_whitelist"] = preview.AllowWhitelist
+	payload["whitelisted"] = preview.Whitelisted
+	payload["created_at"] = preview.CreatedAt
+	payload["expires_at"] = preview.ExpiresAt
+	if len(preview.Permissions) > 0 {
+		permissions := make([]string, 0, len(preview.Permissions))
+		for _, permission := range preview.Permissions {
+			permissions = append(permissions, string(permission))
+		}
+		payload["permissions"] = permissions
+	}
 	payload["execute"] = contract.ActionExecuteParams{PreviewID: preview.ID, Confirmed: true}.ToMap()
 	return payload
 }

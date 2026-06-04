@@ -1420,6 +1420,62 @@ public struct AutomationPreview: Decodable, Equatable, Identifiable {
         case expiresAt = "expires_at"
     }
 
+    public init(
+        id: String,
+        action: String,
+        target: String? = nil,
+        deviceID: String = "local-mac",
+        risk: String = "low",
+        permissions: [String] = [],
+        summary: String,
+        parameters: [String: String] = [:],
+        requiresConfirmation: Bool = true,
+        allowWhitelist: Bool = false,
+        whitelisted: Bool = false,
+        createdAt: Date = Date(),
+        expiresAt: Date? = nil
+    ) {
+        self.id = id
+        self.action = action
+        self.target = target
+        self.deviceID = deviceID
+        self.risk = risk
+        self.permissions = permissions
+        self.summary = summary
+        self.parameters = parameters
+        self.requiresConfirmation = requiresConfirmation
+        self.allowWhitelist = allowWhitelist
+        self.whitelisted = whitelisted
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt ?? createdAt.addingTimeInterval(10 * 60)
+    }
+
+    public init?(actionPayload payload: [String: String], now: Date = Date()) {
+        guard let id = Self.trimmed(payload["preview_id"] ?? payload["id"]),
+              let action = Self.trimmed(payload["capability"] ?? payload["action"]) else {
+            return nil
+        }
+        let target = Self.trimmed(payload["target"])
+        let summary = Self.trimmed(payload["summary"])
+            ?? [action, target].compactMap { $0 }.joined(separator: " ")
+        let createdAt = Self.date(payload["created_at"]) ?? now
+        self.init(
+            id: id,
+            action: action,
+            target: target,
+            deviceID: Self.trimmed(payload["device_id"]) ?? "local-mac",
+            risk: Self.trimmed(payload["risk"]) ?? "low",
+            permissions: Self.permissions(payload["permissions"]),
+            summary: summary,
+            parameters: Self.parameters(from: payload),
+            requiresConfirmation: Self.bool(payload["requires_confirmation"]) ?? true,
+            allowWhitelist: Self.bool(payload["allow_whitelist"]) ?? false,
+            whitelisted: Self.bool(payload["whitelisted"]) ?? false,
+            createdAt: createdAt,
+            expiresAt: Self.date(payload["expires_at"])
+        )
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
@@ -1435,6 +1491,135 @@ public struct AutomationPreview: Decodable, Equatable, Identifiable {
         whitelisted = try container.decode(Bool.self, forKey: .whitelisted)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         expiresAt = try container.decode(Date.self, forKey: .expiresAt)
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static func bool(_ value: String?) -> Bool? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "1", "yes", "y": return true
+        case "false", "0", "no", "n": return false
+        default: return nil
+        }
+    }
+
+    private static func date(_ value: String?) -> Date? {
+        guard let value = trimmed(value) else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: value) {
+            return date
+        }
+        return ISO8601DateFormatter().date(from: value)
+    }
+
+    private static func permissions(_ value: String?) -> [String] {
+        guard let value = trimmed(value) else { return [] }
+        return value
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func parameters(from payload: [String: String]) -> [String: String] {
+        let reserved: Set<String> = [
+            "preview_id", "id", "capability", "action", "target", "device_id",
+            "risk", "summary", "requires_confirmation", "allow_whitelist",
+            "whitelisted", "created_at", "expires_at", "permissions"
+        ]
+        return payload.reduce(into: [:]) { result, item in
+            guard !reserved.contains(item.key),
+                  let value = trimmed(item.value) else { return }
+            result[item.key] = value
+        }
+    }
+}
+
+public extension AppAgentAction {
+    var automationPreviewID: String? {
+        AutomationPreview(actionPayload: payload)?.id
+    }
+
+    var automationPreview: AutomationPreview? {
+        AutomationPreview(actionPayload: payload)
+    }
+}
+
+public extension AgentTurnProposal {
+    var actionPreviewID: String? {
+        guard type == "action.execute" else { return nil }
+        return payload.stringValue(for: "preview_id")
+    }
+
+    var automationAction: AppAgentAction? {
+        guard type == "action.execute",
+              actionPreviewID != nil else { return nil }
+        let stringPayload = payload.agentActionStringPayload()
+        return AppAgentAction(
+            type: "automation_request",
+            target: stringPayload["target"],
+            payload: stringPayload
+        )
+    }
+}
+
+public extension AgentTurnResult {
+    var automationActions: [AppAgentAction] {
+        proposals.compactMap(\.automationAction)
+    }
+
+    var appAgentResponse: AppAgentResponse {
+        AppAgentResponse(
+            message: message,
+            actions: automationActions,
+            knowledge: [],
+            provider: nil,
+            searchPerformed: !evidence.isEmpty,
+            pipeline: route.kind,
+            memory: AppAgentMemory(lastPipeline: route.kind)
+        )
+    }
+}
+
+private extension Dictionary where Key == String, Value == JSONValue {
+    func stringValue(for key: String) -> String? {
+        guard let value = self[key]?.stringPayloadValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    func agentActionStringPayload() -> [String: String] {
+        reduce(into: [:]) { result, item in
+            if let value = item.value.stringPayloadValue,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result[item.key] = value
+            }
+        }
+    }
+}
+
+private extension JSONValue {
+    var stringPayloadValue: String? {
+        switch self {
+        case let .string(value):
+            return value
+        case let .number(value):
+            if value.rounded() == value {
+                return String(Int(value))
+            }
+            return String(value)
+        case let .bool(value):
+            return value ? "true" : "false"
+        case let .array(values):
+            let parts = values.compactMap(\.stringPayloadValue)
+            return parts.count == values.count ? parts.joined(separator: ",") : nil
+        default:
+            return nil
+        }
     }
 }
 

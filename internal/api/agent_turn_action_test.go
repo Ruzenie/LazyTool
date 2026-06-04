@@ -66,6 +66,9 @@ func TestAgentTurnActionOpenAppReturnsPreviewAndDoesNotExecute(t *testing.T) {
 	if previewID == "" || result.Proposals[0].Payload["capability"] != "macos.open_app" || result.Proposals[0].Payload["requires_confirmation"] != true {
 		t.Fatalf("proposal payload = %#v", result.Proposals[0].Payload)
 	}
+	if result.Proposals[0].Payload["allow_whitelist"] != true || result.Proposals[0].Payload["whitelisted"] != false {
+		t.Fatalf("proposal whitelist payload = %#v", result.Proposals[0].Payload)
+	}
 	if len(result.Artifacts) != 1 || result.Artifacts[0].Payload["preview_id"] != previewID {
 		t.Fatalf("artifacts = %#v", result.Artifacts)
 	}
