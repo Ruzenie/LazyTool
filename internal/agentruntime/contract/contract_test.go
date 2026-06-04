@@ -107,6 +107,56 @@ func TestActionRiskParamsToMap(t *testing.T) {
 	}
 }
 
+func TestDiscussionProposalParamsToMapAndValidate(t *testing.T) {
+	params := DiscussionProposalParams{
+		ProposalID: "proposal-1",
+		Topic:      "Agent 落地方案",
+		Status:     DiscussionProposalCreated,
+	}
+	if err := params.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw := params.ToMap()
+	if raw["proposal_id"] != "proposal-1" || raw["topic"] != "Agent 落地方案" || raw["status"] != string(DiscussionProposalCreated) {
+		t.Fatalf("raw = %#v", raw)
+	}
+}
+
+func TestDiscussionStartParamsToMapAndValidate(t *testing.T) {
+	params := DiscussionStartParams{
+		ProposalID: "proposal-1",
+		Topic:      "Agent 落地方案",
+		PresetID:   "architecture",
+		AgentIDs:   []string{"local-env", "security"},
+		MaxRounds:  3,
+	}
+	if err := params.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw := params.ToMap()
+	if raw["proposal_id"] != "proposal-1" ||
+		raw["topic"] != "Agent 落地方案" ||
+		raw["preset_id"] != "architecture" ||
+		raw["max_rounds"] != 3 {
+		t.Fatalf("raw = %#v", raw)
+	}
+	agentIDs, ok := raw["agent_ids"].([]string)
+	if !ok || len(agentIDs) != 2 || agentIDs[0] != "local-env" || agentIDs[1] != "security" {
+		t.Fatalf("agent ids = %#v", raw["agent_ids"])
+	}
+}
+
+func TestDiscussionStartParamsRejectsBlankTopic(t *testing.T) {
+	params := DiscussionStartParams{ProposalID: "proposal-1", Topic: "   "}
+	err := params.Validate()
+	if err == nil {
+		t.Fatal("expected blank topic error")
+	}
+	if err.Error() != "topic is required" {
+		t.Fatalf("error = %q", err.Error())
+	}
+}
+
 func TestDecodeActionParamsNilInput(t *testing.T) {
 	decoded, err := DecodeActionParams(nil)
 	if err != nil {

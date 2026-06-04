@@ -51,6 +51,30 @@ type DiscussionParams struct {
 	MaxRounds int      `json:"max_rounds,omitempty"`
 }
 
+type DiscussionProposalStatus string
+
+const (
+	DiscussionProposalCreated DiscussionProposalStatus = "proposal_created"
+	DiscussionUserConfirmed   DiscussionProposalStatus = "user_confirmed"
+	DiscussionSessionCreated  DiscussionProposalStatus = "session_created"
+	DiscussionRunning         DiscussionProposalStatus = "running"
+	DiscussionCompleted       DiscussionProposalStatus = "completed"
+)
+
+type DiscussionProposalParams struct {
+	ProposalID string                   `json:"proposal_id,omitempty"`
+	Topic      string                   `json:"topic,omitempty"`
+	Status     DiscussionProposalStatus `json:"status,omitempty"`
+}
+
+type DiscussionStartParams struct {
+	ProposalID string   `json:"proposal_id,omitempty"`
+	Topic      string   `json:"topic,omitempty"`
+	PresetID   string   `json:"preset_id,omitempty"`
+	AgentIDs   []string `json:"agent_ids,omitempty"`
+	MaxRounds  int      `json:"max_rounds,omitempty"`
+}
+
 type ResearchParams struct {
 	SourceHint    string         `json:"source_hint,omitempty"`
 	FreshnessHint string         `json:"freshness_hint,omitempty"`
@@ -254,6 +278,72 @@ func (p ActionRiskParams) ToMap() map[string]any {
 		out["reason"] = value
 	}
 	out["requires_confirmation"] = p.RequiresConfirmation
+	return out
+}
+
+func (p DiscussionProposalParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.ProposalID); value != "" {
+		out["proposal_id"] = value
+	}
+	if value := strings.TrimSpace(p.Topic); value != "" {
+		out["topic"] = value
+	}
+	status := p.Status
+	if status == "" {
+		status = DiscussionProposalCreated
+	}
+	out["status"] = string(status)
+	return out
+}
+
+func (p DiscussionProposalParams) Validate() error {
+	if strings.TrimSpace(p.ProposalID) == "" {
+		return fmt.Errorf("proposal_id is required")
+	}
+	if strings.TrimSpace(p.Topic) == "" {
+		return fmt.Errorf("topic is required")
+	}
+	return nil
+}
+
+func (p DiscussionStartParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.ProposalID); value != "" {
+		out["proposal_id"] = value
+	}
+	if value := strings.TrimSpace(p.Topic); value != "" {
+		out["topic"] = value
+	}
+	if value := strings.TrimSpace(p.PresetID); value != "" {
+		out["preset_id"] = value
+	}
+	if values := trimmedDiscussionStrings(p.AgentIDs); len(values) > 0 {
+		out["agent_ids"] = values
+	}
+	if p.MaxRounds > 0 {
+		out["max_rounds"] = p.MaxRounds
+	}
+	return out
+}
+
+func (p DiscussionStartParams) Validate() error {
+	if strings.TrimSpace(p.ProposalID) == "" {
+		return fmt.Errorf("proposal_id is required")
+	}
+	if strings.TrimSpace(p.Topic) == "" {
+		return fmt.Errorf("topic is required")
+	}
+	return nil
+}
+
+func trimmedDiscussionStrings(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
 	return out
 }
 
