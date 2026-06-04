@@ -126,6 +126,37 @@ func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
 	}
 }
 
+func TestAgentTurnResearchSupplementControlRecordsUserOverride(t *testing.T) {
+	runnerCalls := make(chan ResearchRunCreateRequest, 1)
+	server := &Server{
+		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		researchRuns: NewResearchRunStore(),
+		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
+			runnerCalls <- req
+		},
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"补充联网资料","control_action":"supplement_with_research"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = receiveAgentTurnResearchRunnerRequest(t, runnerCalls)
+
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if result.Route.Kind != contract.IntentKindResearch || len(result.Artifacts) != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	if !agentTurnResearchTraceMode(result.Trace, string(contract.ResearchEscalationUserOverride)) {
+		t.Fatalf("trace missing user override: %#v", result.Trace)
+	}
+}
+
 func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -152,6 +183,18 @@ func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing
 	if runCount != 0 || called {
 		t.Fatalf("cancelled handler created runCount=%d called=%v", runCount, called)
 	}
+}
+
+func agentTurnResearchTraceMode(trace []contract.TraceItem, mode string) bool {
+	for _, item := range trace {
+		if item.Component != "research" {
+			continue
+		}
+		if value, ok := item.Data["mode"].(string); ok && value == mode {
+			return true
+		}
+	}
+	return false
 }
 
 func receiveAgentTurnResearchRunnerRequest(t *testing.T, calls <-chan ResearchRunCreateRequest) ResearchRunCreateRequest {

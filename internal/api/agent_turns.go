@@ -80,9 +80,11 @@ type agentTurnLegacyHandler struct {
 }
 
 func (h agentTurnLegacyHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
-	emit(contract.EventPipelineStarted, map[string]any{"kind": string(turn.Route.Kind)})
 	switch turn.Route.Kind {
 	case contract.IntentKindDiscussion:
+		if emit != nil {
+			emit(contract.EventPipelineStarted, map[string]any{"kind": string(turn.Route.Kind)})
+		}
 		proposalID := turn.Request.TurnID + "-discussion-proposal"
 		if proposalID == "-discussion-proposal" {
 			proposalID = "discussion-proposal"
@@ -96,13 +98,31 @@ func (h agentTurnLegacyHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 				"status": "proposal_created",
 			},
 		}
-		emit(contract.EventDiscussionProposal, map[string]any{"proposal": proposal})
+		if emit != nil {
+			emit(contract.EventDiscussionProposal, map[string]any{"proposal": proposal})
+		}
 		return contract.AgentTurnResult{
 			Message:   "我可以为这个主题创建一个讨论室，确认后开始多角色推演。",
 			Proposals: []contract.AgentProposal{proposal},
 			Trace:     []contract.TraceItem{{Component: "discussion", Message: "discussion requires user confirmation"}},
 		}, nil
+	case contract.IntentKindQA:
+		if h.s != nil {
+			if ok, escalation := shouldEscalateToResearch(turn.Route, nil, h.s.cfg, turn.Request); ok {
+				researchRoute := turn.Route
+				researchRoute.Kind = contract.IntentKindResearch
+				researchRoute.Name = contract.IntentNameWebResearch
+				researchRoute.Scope = contract.ScopeNetwork
+				researchRoute.AllowNetwork = true
+				researchRoute.Reason = escalation.Reason
+				return agentTurnResearchHandler{s: h.s}.Handle(ctx, pipeline.Turn{Request: turn.Request, Route: researchRoute}, emit)
+			}
+		}
+		fallthrough
 	default:
+		if emit != nil {
+			emit(contract.EventPipelineStarted, map[string]any{"kind": string(turn.Route.Kind)})
+		}
 		return contract.AgentTurnResult{
 			Message: "v2 agent runtime foundation is active. This pipeline will be migrated in the next implementation phase.",
 			Trace:   []contract.TraceItem{{Component: "pipeline", Message: "foundation handler used", Data: map[string]any{"kind": string(turn.Route.Kind)}}},
