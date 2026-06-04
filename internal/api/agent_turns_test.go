@@ -95,6 +95,15 @@ func TestAgentTurnStreamRejectsBlankMessage(t *testing.T) {
 	}
 }
 
+func TestAgentTurnStreamRejectsBlankMessageWithUnknownControlAction(t *testing.T) {
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{"protocol_version":"v2","message":"","control_action":"unknown"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestAgentTurnStreamRejectsUnsupportedProtocolVersion(t *testing.T) {
 	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
 	rec := httptest.NewRecorder()

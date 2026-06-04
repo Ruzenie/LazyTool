@@ -30,7 +30,8 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Message = strings.TrimSpace(req.Message)
-	if req.Message == "" {
+	req.ControlAction = strings.TrimSpace(req.ControlAction)
+	if req.Message == "" && !agentTurnControlAllowsBlankMessage(req.ControlAction) {
 		http.Error(w, "message is required", http.StatusBadRequest)
 		return
 	}
@@ -49,7 +50,7 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
 	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
 	reg.Register(contract.IntentKindAction, agentTurnActionHandler{s: s})
-	reg.Register(contract.IntentKindDiscussion, handler)
+	reg.Register(contract.IntentKindDiscussion, agentTurnDiscussionHandler{s: s})
 	rt := agentruntime.New(agentruntime.RuntimeOptions{
 		Router:   agrouter.New(nil),
 		Registry: reg,
@@ -75,37 +76,25 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func agentTurnControlAllowsBlankMessage(controlAction string) bool {
+	switch strings.TrimSpace(controlAction) {
+	case contract.ControlContinueLocalSearch,
+		contract.ControlSupplementWithResearch,
+		contract.ControlStartDiscussion,
+		contract.ControlRetryPipeline,
+		contract.ControlSelectSearchTarget:
+		return true
+	default:
+		return false
+	}
+}
+
 type agentTurnLegacyHandler struct {
 	s *Server
 }
 
 func (h agentTurnLegacyHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	switch turn.Route.Kind {
-	case contract.IntentKindDiscussion:
-		if emit != nil {
-			emit(contract.EventPipelineStarted, map[string]any{"kind": string(turn.Route.Kind)})
-		}
-		proposalID := turn.Request.TurnID + "-discussion-proposal"
-		if proposalID == "-discussion-proposal" {
-			proposalID = "discussion-proposal"
-		}
-		proposal := contract.AgentProposal{
-			Type:  "discussion.start",
-			ID:    proposalID,
-			Title: "开始讨论",
-			Payload: map[string]any{
-				"topic":  turn.Route.Query,
-				"status": "proposal_created",
-			},
-		}
-		if emit != nil {
-			emit(contract.EventDiscussionProposal, map[string]any{"proposal": proposal})
-		}
-		return contract.AgentTurnResult{
-			Message:   "我可以为这个主题创建一个讨论室，确认后开始多角色推演。",
-			Proposals: []contract.AgentProposal{proposal},
-			Trace:     []contract.TraceItem{{Component: "discussion", Message: "discussion requires user confirmation"}},
-		}, nil
 	case contract.IntentKindQA:
 		if h.s != nil {
 			if ok, escalation := shouldEscalateToResearch(turn.Route, nil, h.s.cfg, turn.Request); ok {

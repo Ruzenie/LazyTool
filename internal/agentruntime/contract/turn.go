@@ -22,7 +22,7 @@ const (
 	EventSearchStep         = "search.step"
 	EventResearchEvent      = "research.event"
 	EventActionPreview      = "action.preview"
-	EventDiscussionProposal = "discussion.proposal"
+	EventDiscussionProposal = "discussion.proposal.created"
 	EventArtifactCreated    = "artifact.created"
 	EventProposalCreated    = "proposal.created"
 	EventPipelineCompleted  = "pipeline.completed"

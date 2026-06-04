@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -268,28 +269,40 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) CreateDiscussionSession(w http.ResponseWriter, r *http.Request, req StartDiscussionRequest) {
+	session, err := s.createDiscussionSession(r.Context(), req)
+	if err != nil {
+		http.Error(w, err.Error(), statusForCreateDiscussionSessionError(err))
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, session)
+}
+
+func (s *Server) createDiscussionSession(ctx context.Context, req StartDiscussionRequest) (discussion.DiscussionSession, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return discussion.DiscussionSession{}, err
+	}
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" {
-		http.Error(w, "topic is required", http.StatusBadRequest)
-		return
+		return discussion.DiscussionSession{}, errString("topic is required")
 	}
 
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		http.Error(w, "no LLM providers configured", http.StatusServiceUnavailable)
-		return
+		return discussion.DiscussionSession{}, errString("no LLM providers configured")
 	}
 
 	participants, err := s.resolveDiscussionParticipants(req, llmClient)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return discussion.DiscussionSession{}, err
 	}
 	if len(participants) == 0 {
-		http.Error(w, "discussion participants are required", http.StatusBadRequest)
-		return
+		return discussion.DiscussionSession{}, errString("discussion participants are required")
 	}
 
 	now := time.Now().UTC()
@@ -313,22 +326,26 @@ func (s *Server) CreateDiscussionSession(w http.ResponseWriter, r *http.Request,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
+	if err := ctx.Err(); err != nil {
+		return discussion.DiscussionSession{}, err
+	}
 	session = s.discussionStore().Save(session)
 
 	if req.StartImmediately != nil && *req.StartImmediately {
+		if err := ctx.Err(); err != nil {
+			return discussion.DiscussionSession{}, err
+		}
 		resp, ok, err := s.runDiscussionStageAction(session.ID, DiscussionStageActionRequest{Action: "run_round"})
 		if err != nil {
-			http.Error(w, err.Error(), statusForStageActionError(err))
-			return
+			return discussion.DiscussionSession{}, err
 		}
 		if !ok {
-			http.Error(w, "failed to start discussion", http.StatusInternalServerError)
-			return
+			return discussion.DiscussionSession{}, errString("failed to start discussion")
 		}
 		session, _ = s.discussionStore().Get(resp.SessionID)
 	}
 
-	writeJSON(w, http.StatusCreated, session)
+	return session, nil
 }
 
 func (s *Server) ListDiscussionSessions(w http.ResponseWriter, r *http.Request) {
@@ -1828,6 +1845,23 @@ func statusForStageActionError(err error) int {
 	}
 	if strings.Contains(message, "running") {
 		return http.StatusConflict
+	}
+	return http.StatusBadRequest
+}
+
+func statusForCreateDiscussionSessionError(err error) int {
+	if err == nil {
+		return http.StatusCreated
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusRequestTimeout
+	}
+	message := err.Error()
+	if strings.Contains(message, "no LLM providers configured") || strings.Contains(message, "no available LLM provider/model configured") {
+		return http.StatusServiceUnavailable
+	}
+	if strings.Contains(message, "failed to start discussion") {
+		return http.StatusInternalServerError
 	}
 	return http.StatusBadRequest
 }
