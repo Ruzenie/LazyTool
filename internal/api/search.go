@@ -11,31 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
-
-type searchSourceRequest struct {
-	Type    search.SourceType `json:"type"`
-	Title   string            `json:"title"`
-	Path    string            `json:"path"`
-	Enabled bool              `json:"enabled"`
-}
-
-type searchIndexRequest struct {
-	SourceID string `json:"source_id"`
-}
-
-type SearchConfigResponse struct {
-	DeepSearchEnabled     bool   `json:"deep_search_enabled"`
-	EmbeddingProvider     string `json:"embedding_provider"`
-	EmbeddingModel        string `json:"embedding_model"`
-	RerankEnabled         bool   `json:"rerank_enabled"`
-	QueryExpansionEnabled bool   `json:"query_expansion_enabled"`
-}
 
 type SearchAnswerRequest struct {
 	Query string       `json:"query"`
@@ -65,46 +45,31 @@ func (s *Server) searchService() *search.Store {
 	return s.searchStore
 }
 
-func (s *Server) GetSearchConfig(w http.ResponseWriter, r *http.Request) {
+func (s *Server) SearchConfigSnapshot() config.SearchConfig {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	if s.cfg == nil {
-		writeJSON(w, http.StatusOK, searchConfigResponse(config.SearchConfig{}))
-		return
+		return config.SearchConfig{}
 	}
-	writeJSON(w, http.StatusOK, searchConfigResponse(s.cfg.Search))
+	return s.cfg.Search
 }
 
-func (s *Server) UpdateSearchConfig(w http.ResponseWriter, r *http.Request) {
-	var req config.SearchConfig
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	req.EmbeddingProvider = strings.TrimSpace(req.EmbeddingProvider)
-	req.EmbeddingModel = strings.TrimSpace(req.EmbeddingModel)
-	if !req.DeepSearchEnabled {
-		req.RerankEnabled = false
-	}
+func (s *Server) UpdateSearchConfigSnapshot(req config.SearchConfig) (config.SearchConfig, error) {
 	if s.cfg == nil || s.cfgPath == "" {
-		http.Error(w, "config is not writable", http.StatusInternalServerError)
-		return
+		return config.SearchConfig{}, errString("config is not writable")
 	}
 	if req.DeepSearchEnabled && req.EmbeddingProvider != "" {
 		s.cfgMu.RLock()
 		provider, ok := s.cfg.Providers[req.EmbeddingProvider]
 		s.cfgMu.RUnlock()
 		if !ok {
-			http.Error(w, "embedding provider not found", http.StatusBadRequest)
-			return
+			return config.SearchConfig{}, errString("embedding provider not found")
 		}
 		if strings.TrimSpace(provider.APIKey) == "" {
-			http.Error(w, "embedding provider has no API key", http.StatusBadRequest)
-			return
+			return config.SearchConfig{}, errString("embedding provider has no API key")
 		}
 		if req.EmbeddingModel == "" {
-			http.Error(w, "embedding model is required", http.StatusBadRequest)
-			return
+			return config.SearchConfig{}, errString("embedding model is required")
 		}
 	}
 
@@ -112,10 +77,9 @@ func (s *Server) UpdateSearchConfig(w http.ResponseWriter, r *http.Request) {
 	defer s.cfgMu.Unlock()
 	s.cfg.Search = req
 	if err := config.Save(s.cfgPath, s.cfg); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return config.SearchConfig{}, err
 	}
-	writeJSON(w, http.StatusOK, searchConfigResponse(s.cfg.Search))
+	return s.cfg.Search, nil
 }
 
 func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Source, error) {
@@ -133,130 +97,68 @@ func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Sourc
 	return source, store.UpsertSource(source)
 }
 
-func searchConfigResponse(cfg config.SearchConfig) SearchConfigResponse {
-	if !cfg.DeepSearchEnabled {
-		cfg.RerankEnabled = false
-	}
-	return SearchConfigResponse{
-		DeepSearchEnabled:     cfg.DeepSearchEnabled,
-		EmbeddingProvider:     strings.TrimSpace(cfg.EmbeddingProvider),
-		EmbeddingModel:        strings.TrimSpace(cfg.EmbeddingModel),
-		RerankEnabled:         cfg.RerankEnabled,
-		QueryExpansionEnabled: cfg.QueryExpansionEnabled,
-	}
-}
-
-func (s *Server) ListSearchSources(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ListSearchSourceSnapshots() ([]search.Source, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
+		return nil, errString("search store is not configured")
 	}
 	if _, err := s.ensureDefaultAppSearchSource(store); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
 	sources, err := store.ListSources()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
-	writeJSON(w, http.StatusOK, sources)
+	return sources, nil
 }
 
-func (s *Server) CreateSearchSource(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateSearchSourceSnapshot(source search.Source) (search.Source, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
-	}
-	var req searchSourceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	source := sourceFromRequest("", req)
-	if source.Type == "" || strings.TrimSpace(source.Title) == "" {
-		http.Error(w, "source type and title are required", http.StatusBadRequest)
-		return
-	}
-	if source.Type == search.SourceFolder && strings.TrimSpace(source.Path) == "" {
-		http.Error(w, "folder path is required", http.StatusBadRequest)
-		return
+		return search.Source{}, errString("search store is not configured")
 	}
 	if err := store.UpsertSource(source); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return search.Source{}, err
 	}
-	writeJSON(w, http.StatusOK, source)
+	return source, nil
 }
 
-func (s *Server) UpdateSearchSource(w http.ResponseWriter, r *http.Request) {
+func (s *Server) UpdateSearchSourceSnapshot(source search.Source) (search.Source, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
-	}
-	var req searchSourceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	source := sourceFromRequest(chi.URLParam(r, "id"), req)
-	if source.ID == "" {
-		http.Error(w, "source id is required", http.StatusBadRequest)
-		return
+		return search.Source{}, errString("search store is not configured")
 	}
 	if err := store.UpsertSource(source); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return search.Source{}, err
 	}
-	writeJSON(w, http.StatusOK, source)
+	return source, nil
 }
 
-func (s *Server) DeleteSearchSource(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteSearchSourceSnapshot(id string) (bool, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
+		return false, errString("search store is not configured")
 	}
-	deleted, err := store.DeleteSource(chi.URLParam(r, "id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if !deleted {
-		http.Error(w, "source not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	return store.DeleteSource(id)
 }
 
-func (s *Server) IndexSearchSource(w http.ResponseWriter, r *http.Request) {
+func (s *Server) IndexSearchSourceSnapshot(ctx context.Context, sourceID string) (search.IndexResult, error) {
 	store := s.searchService()
 	if store == nil {
-		http.Error(w, "search store is not configured", http.StatusInternalServerError)
-		return
-	}
-	var req searchIndexRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
+		return search.IndexResult{}, errString("search store is not configured")
 	}
 	sources, err := store.ListSources()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return search.IndexResult{}, err
 	}
 	var selected []search.Source
 	for _, source := range sources {
-		if req.SourceID == "" || source.ID == req.SourceID {
+		if sourceID == "" || source.ID == sourceID {
 			selected = append(selected, source)
 		}
 	}
 	if len(selected) == 0 {
-		http.Error(w, "source not found", http.StatusNotFound)
-		return
+		return search.IndexResult{}, errString("source not found")
 	}
 	total := search.IndexResult{}
 	indexer := search.NewFolderIndexer(store)
@@ -267,25 +169,20 @@ func (s *Server) IndexSearchSource(w http.ResponseWriter, r *http.Request) {
 		var result search.IndexResult
 		switch source.Type {
 		case search.SourceFolder:
-			result, err = indexer.Index(r.Context(), source)
+			result, err = indexer.Index(ctx, source)
 		case search.SourceApp:
-			result, err = s.indexAppSearchSource(r.Context(), store, source)
+			result, err = s.indexAppSearchSource(ctx, store, source)
 		default:
 			continue
 		}
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return search.IndexResult{}, err
 		}
 		total.IndexedDocuments += result.IndexedDocuments
 		total.SkippedDocuments += result.SkippedDocuments
 		total.IndexedChunks += result.IndexedChunks
 	}
-	writeJSON(w, http.StatusOK, total)
-}
-
-func (s *Server) SearchStatus(w http.ResponseWriter, r *http.Request) {
-	s.ListSearchSources(w, r)
+	return total, nil
 }
 
 func (s *Server) SearchQuery(w http.ResponseWriter, r *http.Request) {
@@ -565,22 +462,6 @@ func (s *Server) SearchFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": recorded.ID, "status": "recorded"})
-}
-
-func sourceFromRequest(id string, req searchSourceRequest) search.Source {
-	title := strings.TrimSpace(req.Title)
-	path := strings.TrimSpace(req.Path)
-	if strings.TrimSpace(id) == "" {
-		id = search.NewSourceID(req.Type, title, path)
-	}
-	return search.Source{
-		ID:      strings.TrimSpace(id),
-		Type:    req.Type,
-		Title:   title,
-		Path:    path,
-		Enabled: req.Enabled,
-		Status:  search.SourceStatusIdle,
-	}
 }
 
 func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, source search.Source) (search.IndexResult, error) {

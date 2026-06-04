@@ -77,7 +77,13 @@ func TestSearchConfigAPIDefaultsOff(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("config status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	var response SearchConfigResponse
+	var response struct {
+		DeepSearchEnabled     bool   `json:"deep_search_enabled"`
+		EmbeddingProvider     string `json:"embedding_provider"`
+		EmbeddingModel        string `json:"embedding_model"`
+		RerankEnabled         bool   `json:"rerank_enabled"`
+		QueryExpansionEnabled bool   `json:"query_expansion_enabled"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +125,13 @@ func TestSearchConfigAPIKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("update config status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	var response SearchConfigResponse
+	var response struct {
+		DeepSearchEnabled     bool   `json:"deep_search_enabled"`
+		EmbeddingProvider     string `json:"embedding_provider"`
+		EmbeddingModel        string `json:"embedding_model"`
+		RerankEnabled         bool   `json:"rerank_enabled"`
+		QueryExpansionEnabled bool   `json:"query_expansion_enabled"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
