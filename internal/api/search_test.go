@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,9 +187,9 @@ func TestNormalizeAgentSessionMemoryCapsTargetsAndChoices(t *testing.T) {
 	longChoiceID := strings.Repeat("choice/", 80)
 	longKind := strings.Repeat("kind", 20)
 	longSnippet := strings.Repeat("片段", 160)
-	targets := []AgentMemoryTarget{}
+	targets := []agentapi.MemoryTarget{}
 	for i := 0; i < 7; i++ {
-		targets = append(targets, AgentMemoryTarget{
+		targets = append(targets, agentapi.MemoryTarget{
 			Type:        "folder",
 			Title:       longTitle,
 			URI:         "file:///tmp/item",
@@ -213,15 +214,15 @@ func TestNormalizeAgentSessionMemoryCapsTargetsAndChoices(t *testing.T) {
 			UpdatedAt:    time.Now(),
 		})
 	}
-	activeTask := &AgentMemoryTask{Topic: longTitle, Status: " active "}
+	activeTask := &agentapi.MemoryTask{Topic: longTitle, Status: " active "}
 
-	got := normalizeAgentSessionMemory(AgentSessionMemory{
+	got := normalizeAgentSessionMemory(agentapi.SessionMemory{
 		LastIntent:          " search ",
 		LastPipeline:        " search ",
 		LastSearchQuery:     longQuery,
 		LastResolvedTargets: targets,
 		LastSearchChoices:   choices,
-		LastSelectedTarget: &AgentMemoryTarget{
+		LastSelectedTarget: &agentapi.MemoryTarget{
 			Type:        " file ",
 			Title:       longTitle,
 			URI:         " file:///tmp/selected ",
@@ -769,9 +770,9 @@ func TestAgentChatFollowupLocationUsesPreviousSearchContext(t *testing.T) {
 	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(AgentChatRequest{
+	body, _ := json.Marshal(agentapi.ChatRequest{
 		Message: "在哪里",
-		History: []AgentChatMessage{
+		History: []agentapi.ChatMessage{
 			{Role: "user", Content: "帮我找下搜索引擎任务历史"},
 			{Role: "assistant", Content: "根据已检索到的证据：搜索引擎任务历史使用 FTS5 索引。"},
 		},
@@ -783,7 +784,7 @@ func TestAgentChatFollowupLocationUsesPreviousSearchContext(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -828,13 +829,13 @@ func TestAgentChatFollowupLocationUsesRequestMemoryWithoutHistory(t *testing.T) 
 	if _, err := server.indexAppSearchSource(context.Background(), searchStore, source); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(AgentChatRequest{
+	body, _ := json.Marshal(agentapi.ChatRequest{
 		SessionID: "s1",
 		Message:   "在哪里",
-		Memory: AgentSessionMemory{
+		Memory: agentapi.SessionMemory{
 			LastPipeline:    "search",
 			LastSearchQuery: "搜索引擎任务历史",
-			LastResolvedTargets: []AgentMemoryTarget{{
+			LastResolvedTargets: []agentapi.MemoryTarget{{
 				Type:  "app_task",
 				Title: "任务 manual-search-engine",
 				Path:  "lazytool://tasks/manual-search-engine",
@@ -848,7 +849,7 @@ func TestAgentChatFollowupLocationUsesRequestMemoryWithoutHistory(t *testing.T) 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -956,12 +957,12 @@ func TestAgentSearchResponseKeepsOperationalNoiseOutOfFolderLookup(t *testing.T)
 }
 
 func TestAgentChatExplicitNewSearchOverridesOldMemory(t *testing.T) {
-	routeMessage, forceSearch := resolveAgentFollowupMessage(AgentChatRequest{
+	routeMessage, forceSearch := resolveAgentFollowupMessage(agentapi.ChatRequest{
 		Message: "帮我找下搜索模块",
-		Memory: AgentSessionMemory{
+		Memory: agentapi.SessionMemory{
 			LastPipeline:    "search",
 			LastSearchQuery: "工具模块",
-			LastResolvedTargets: []AgentMemoryTarget{{
+			LastResolvedTargets: []agentapi.MemoryTarget{{
 				Type:  "app_module",
 				Title: "工具模块",
 				Path:  "internal/api/tools.go",
@@ -978,12 +979,12 @@ func TestAgentChatExplicitNewSearchOverridesOldMemory(t *testing.T) {
 }
 
 func TestAgentChatActionDoesNotOverwriteSearchMemory(t *testing.T) {
-	req := AgentChatRequest{
+	req := agentapi.ChatRequest{
 		Message: "停止其他应用",
-		Memory: AgentSessionMemory{
+		Memory: agentapi.SessionMemory{
 			LastPipeline:    "search",
 			LastSearchQuery: "工具模块",
-			LastResolvedTargets: []AgentMemoryTarget{{
+			LastResolvedTargets: []agentapi.MemoryTarget{{
 				Type:  "app_module",
 				Title: "工具模块",
 				Path:  "internal/api/tools.go",

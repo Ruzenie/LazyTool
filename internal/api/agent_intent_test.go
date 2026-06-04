@@ -1,6 +1,10 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
+)
 
 func TestInferDiscussionTopic(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -69,7 +73,7 @@ func TestParseAgentJSON(t *testing.T) {
 func TestEnsureAgentIntentActionsCompletesDiscussionPayload(t *testing.T) {
 	// The router produced a start_discussion; ensureAgentIntentActions fills in
 	// the missing topic/max_rounds defaults but does not invent the action.
-	actions := ensureAgentIntentActions("帮我创建一个讨论 登录方案", []AgentAction{
+	actions := ensureAgentIntentActions("帮我创建一个讨论 登录方案", []agentapi.Action{
 		{Type: "start_discussion", Payload: map[string]string{}},
 	})
 	var hasStart bool

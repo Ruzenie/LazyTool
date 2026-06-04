@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"html"
 	"io"
 	"mime"
@@ -1276,7 +1277,7 @@ func (s *Server) ensureResearchStore() *ResearchRunStore {
 	return s.researchRuns
 }
 
-func (s *Server) startAgentResearchResponse(ctx context.Context, req AgentChatRequest) AgentChatResponse {
+func (s *Server) startAgentResearchResponse(ctx context.Context, req agentapi.ChatRequest) agentapi.ChatResponse {
 	runReq := researchrun.CreateRequest{
 		SessionID: strings.TrimSpace(req.SessionID),
 		Query:     strings.TrimSpace(req.Message),
@@ -1286,10 +1287,10 @@ func (s *Server) startAgentResearchResponse(ctx context.Context, req AgentChatRe
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.researchRuns.SetCancel(run.ID, cancel)
 	go s.runResearchAsync(runCtx, run.ID, runReq)
-	response := AgentChatResponse{
+	response := agentapi.ChatResponse{
 		Message:         "正在进行联网研究。",
-		Actions:         []AgentAction{},
-		Knowledge:       []AgentKnowledgeItem{},
+		Actions:         []agentapi.Action{},
+		Knowledge:       []agentapi.KnowledgeItem{},
 		SearchPerformed: false,
 		ResearchRunID:   run.ID,
 		Pipeline:        string(AgentIntentResearch),

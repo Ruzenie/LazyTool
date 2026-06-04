@@ -9,21 +9,11 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
-type AgentChatMessage = agentapi.ChatMessage
-
-type AgentChatRequest = agentapi.ChatRequest
-
 type AgentConfigResponse struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Ready    bool   `json:"ready"`
 }
-
-type AgentAction = agentapi.Action
-
-type AgentKnowledgeItem = agentapi.KnowledgeItem
-
-type AgentChatResponse = agentapi.ChatResponse
 
 func (s *Server) AgentConfigSelection() (string, string, bool) {
 	s.cfgMu.RLock()
@@ -58,10 +48,10 @@ func (s *Server) UpdateAgentConfigSelection(provider, model string) (string, str
 	return response.Provider, response.Model, response.Ready, nil
 }
 
-func (s *Server) RunAgentChat(ctx context.Context, req AgentChatRequest) (AgentChatResponse, error) {
+func (s *Server) RunAgentChat(ctx context.Context, req agentapi.ChatRequest) (agentapi.ChatResponse, error) {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" {
-		return AgentChatResponse{}, errString("message is required")
+		return agentapi.ChatResponse{}, errString("message is required")
 	}
 	return s.dispatchAgentMessage(ctx, req, nil), nil
 }
@@ -74,7 +64,7 @@ func (s *Server) RunAgentChat(ctx context.Context, req AgentChatRequest) (AgentC
 // unused and the full response is returned directly. Both the non-streaming
 // (/api/agent/chat) and streaming (/api/agent/search-stream) endpoints call
 // this so they can never diverge.
-func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest, onSearchStep func(step agentSearchStep)) AgentChatResponse {
+func (s *Server) dispatchAgentMessage(ctx context.Context, req agentapi.ChatRequest, onSearchStep func(step agentapi.SearchStep)) agentapi.ChatResponse {
 	knowledge := s.safeAgentKnowledge()
 	routeMessage, forceSearchRoute := resolveAgentFollowupMessage(req)
 	researchMessage, forceResearchRoute := resolveAgentResearchFollowupMessage(req)
@@ -134,9 +124,9 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest,
 	}
 	response, ok := s.llmAgentQAResponse(ctx, qaReq, knowledge)
 	if !ok {
-		response = AgentChatResponse{Message: "我暂时无法生成回答，请稍后再试。", Actions: []AgentAction{}}
+		response = agentapi.ChatResponse{Message: "我暂时无法生成回答，请稍后再试。", Actions: []agentapi.Action{}}
 	} else {
-		response.Actions = []AgentAction{}
+		response.Actions = []agentapi.Action{}
 	}
 	response.Knowledge = knowledge
 	response.SearchPerformed = false
@@ -145,7 +135,7 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req AgentChatRequest,
 	return response
 }
 
-func resolveAgentFollowupMessage(req AgentChatRequest) (string, bool) {
+func resolveAgentFollowupMessage(req agentapi.ChatRequest) (string, bool) {
 	message := strings.TrimSpace(req.Message)
 	if message == "" || !isShortAgentFollowup(message) {
 		return message, false
@@ -159,7 +149,7 @@ func resolveAgentFollowupMessage(req AgentChatRequest) (string, bool) {
 	return message, false
 }
 
-func resolveAgentResearchFollowupMessage(req AgentChatRequest) (string, bool) {
+func resolveAgentResearchFollowupMessage(req agentapi.ChatRequest) (string, bool) {
 	message := strings.TrimSpace(req.Message)
 	if message == "" || !hasExplicitNetworkResearchIntent(message) {
 		return message, false
@@ -223,7 +213,7 @@ func hasSearchableResearchTopic(topic string) bool {
 	)
 }
 
-func latestResearchTopic(history []AgentChatMessage) string {
+func latestResearchTopic(history []agentapi.ChatMessage) string {
 	for i := len(history) - 1; i >= 0; i-- {
 		item := history[i]
 		if !strings.EqualFold(item.Role, "user") {
@@ -254,7 +244,7 @@ func isShortAgentFollowup(message string) bool {
 	)
 }
 
-func latestSearchContext(history []AgentChatMessage) string {
+func latestSearchContext(history []agentapi.ChatMessage) string {
 	for i := len(history) - 1; i >= 0; i-- {
 		item := history[i]
 		content := strings.TrimSpace(item.Content)
@@ -307,31 +297,31 @@ func shouldPerformAgentSearch(message string) bool {
 	return containsAny(lower, "搜索", "查找", "查询", "查一下", "查找一下", "找一下", "找下", "看下", "看看", "在哪", "在哪里", "哪里", "位置", "哪个", "哪台", "有没有", "资料", "引用", "来源", "最近", "什么", "为什么", "怎么", "如何", "where", "what", "why", "how", "search", "find", "lookup")
 }
 
-func (s *Server) agentSearchResponse(message string) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponse(message string) (agentapi.ChatResponse, bool) {
 	return s.agentSearchResponseWithSource(message, "")
 }
 
-func (s *Server) agentSearchResponseForRoute(route AgentRoute) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseForRoute(route AgentRoute) (agentapi.ChatResponse, bool) {
 	return s.agentSearchResponseWithSource(route.SearchQuery(), "")
 }
 
-func (s *Server) agentSearchResponseForRouteWithStep(route AgentRoute, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseForRouteWithStep(route AgentRoute, onStep func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 	return s.agentSearchResponseImpl(route.SearchQuery(), "", onStep)
 }
 
-func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseWithSource(message string, sourceID string) (agentapi.ChatResponse, bool) {
 	return s.agentSearchResponseImpl(message, sourceID, nil)
 }
 
-func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 	if s.searchStore == nil {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	if source, err := s.ensureDefaultAppSearchSource(s.searchStore); err == nil {
 		_, _ = s.indexAppSearchSource(context.Background(), s.searchStore, source)
 	}
 	if onStep != nil {
-		onStep(agentSearchStep{Kind: "thought", Summary: "正在检索「" + message + "」", OK: true})
+		onStep(agentapi.SearchStep{Kind: "thought", Summary: "正在检索「" + message + "」", OK: true})
 	}
 	plan := planAgentSearch(agentSearchPlanInput{
 		Query:             message,
@@ -343,9 +333,9 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
 			return s.querySearchPlanned(ctx, s.searchStore, req)
 		},
-		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, step func(agentSearchStep)) (AgentChatResponse, bool) {
+		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, step func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 			if searchPlanScoped(fallbackPlan) {
-				return AgentChatResponse{}, false
+				return agentapi.ChatResponse{}, false
 			}
 			return s.agenticSearchFallbackWithSteps(ctx, fallbackPlan.Query, fallbackPlan.DeepSearchEnabled, step)
 		},
@@ -361,7 +351,7 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 		return agentSearchNoEvidenceResponse(), true
 	}
 	citations := make([]search.Citation, 0, len(hits))
-	knowledge := make([]AgentKnowledgeItem, 0, len(hits))
+	knowledge := make([]agentapi.KnowledgeItem, 0, len(hits))
 	for _, hit := range hits {
 		citations = append(citations, search.Citation{
 			CitationID: hit.CitationID,
@@ -369,7 +359,7 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 			URI:        hit.URI,
 			Snippet:    hit.Snippet,
 		})
-		knowledge = append(knowledge, AgentKnowledgeItem{
+		knowledge = append(knowledge, agentapi.KnowledgeItem{
 			Title:        hit.Title,
 			Content:      hit.Snippet,
 			URI:          hit.URI,
@@ -380,11 +370,11 @@ func (s *Server) agentSearchResponseImpl(message string, sourceID string, onStep
 		})
 	}
 	if onStep != nil {
-		onStep(agentSearchStep{Kind: "thought", Summary: "正在综合答案", OK: true})
+		onStep(agentapi.SearchStep{Kind: "thought", Summary: "正在综合答案", OK: true})
 	}
-	return AgentChatResponse{
+	return agentapi.ChatResponse{
 		Message:         s.synthesizeSearchAnswer(context.Background(), message, citations, s.deepSearchEnabled(), onStep),
-		Actions:         []AgentAction{},
+		Actions:         []agentapi.Action{},
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 	}, true

@@ -10,13 +10,9 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
-// agentSearchStep is one step emitted during an agentic search, surfaced to the
-// UI as live progress ("正在找搜索模块路径 → 搜 search 目录 ✓ → 找到了").
-type agentSearchStep = agentapi.SearchStep
-
 // agentSearchOutcome is the final result of an agentic search loop.
 type agentSearchOutcome struct {
-	Steps  []agentSearchStep
+	Steps  []agentapi.SearchStep
 	Answer string
 	Hits   []search.Hit
 	Done   bool
@@ -58,9 +54,9 @@ type agenticDecision struct {
 // filesystem tool, observes the result, and repeats until it can answer or the
 // tool-call budget is exhausted. onStep (optional) is invoked as each step is
 // produced so callers can stream progress.
-func (s *Server) runAgenticSearch(ctx context.Context, query string, deep bool, onStep func(agentSearchStep)) agentSearchOutcome {
+func (s *Server) runAgenticSearch(ctx context.Context, query string, deep bool, onStep func(agentapi.SearchStep)) agentSearchOutcome {
 	outcome := agentSearchOutcome{}
-	emit := func(step agentSearchStep) {
+	emit := func(step agentapi.SearchStep) {
 		outcome.Steps = append(outcome.Steps, step)
 		if onStep != nil {
 			onStep(step)
@@ -93,17 +89,17 @@ func (s *Server) runAgenticSearch(ctx context.Context, query string, deep bool, 
 			break
 		}
 		if strings.TrimSpace(decision.Thought) != "" {
-			emit(agentSearchStep{Kind: "thought", Summary: decision.Thought, OK: true})
+			emit(agentapi.SearchStep{Kind: "thought", Summary: decision.Thought, OK: true})
 		}
 		tool := strings.TrimSpace(decision.Tool)
 		if tool == "" || strings.TrimSpace(decision.Answer) != "" {
 			outcome.Answer = strings.TrimSpace(decision.Answer)
 			outcome.Done = true
-			emit(agentSearchStep{Kind: "answer", Summary: outcome.Answer, OK: true})
+			emit(agentapi.SearchStep{Kind: "answer", Summary: outcome.Answer, OK: true})
 			break
 		}
 		observation, summary, ok := s.runAgenticTool(sandbox, tool, decision.Input)
-		emit(agentSearchStep{Kind: "tool", Tool: tool, Input: decision.Input, Summary: summary, OK: ok})
+		emit(agentapi.SearchStep{Kind: "tool", Tool: tool, Input: decision.Input, Summary: summary, OK: ok})
 		fmt.Fprintf(transcript, "\n步骤%d：调用 %s(%q)\n结果：%s\n", turn+1, tool, decision.Input, observation)
 	}
 	return outcome
@@ -188,27 +184,27 @@ func (s *Server) agenticNextStep(ctx context.Context, llmClient interface {
 }
 
 // agenticSearchFallbackWithSteps runs the agentic loop and, if it produced an
-// answer, returns it as a ready AgentChatResponse. onStep (optional) streams
+// answer, returns it as a ready agentapi.ChatResponse. onStep (optional) streams
 // each step as it happens. The boolean reports whether the loop produced a
 // usable answer (callers fall back to their default reply if not).
-func (s *Server) agenticSearchFallbackWithSteps(ctx context.Context, query string, deep bool, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+func (s *Server) agenticSearchFallbackWithSteps(ctx context.Context, query string, deep bool, onStep func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 	outcome := s.runAgenticSearch(ctx, query, deep, onStep)
 	if !outcome.Done || strings.TrimSpace(outcome.Answer) == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
-	return AgentChatResponse{
+	return agentapi.ChatResponse{
 		Message:         outcome.Answer,
-		Actions:         []AgentAction{},
-		Knowledge:       []AgentKnowledgeItem{},
+		Actions:         []agentapi.Action{},
+		Knowledge:       []agentapi.KnowledgeItem{},
 		SearchPerformed: true,
 		SearchSteps:     outcome.Steps,
 	}, true
 }
 
-func (s *Server) RunAgentSearchStream(ctx context.Context, req AgentChatRequest, onSearchStep func(agentSearchStep)) (AgentChatResponse, error) {
+func (s *Server) RunAgentSearchStream(ctx context.Context, req agentapi.ChatRequest, onSearchStep func(agentapi.SearchStep)) (agentapi.ChatResponse, error) {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" {
-		return AgentChatResponse{}, errString("empty query")
+		return agentapi.ChatResponse{}, errString("empty query")
 	}
 	return s.dispatchAgentMessage(ctx, req, onSearchStep), nil
 }

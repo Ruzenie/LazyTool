@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 	"time"
 
@@ -40,21 +41,21 @@ func parseDeviceMeta(raw string) deviceMeta {
 	return meta
 }
 
-func (s *Server) agentKnowledge() []AgentKnowledgeItem {
-	items := []AgentKnowledgeItem{
+func (s *Server) agentKnowledge() []agentapi.KnowledgeItem {
+	items := []agentapi.KnowledgeItem{
 		{Title: "导航页面", Content: "首页、设备、规则、讨论室、任务、设置。"},
 		{Title: "应用控制", Content: "支持页面跳转、设置分类、设备/任务/Agent 刷新、讨论创建、托管会话启动、进程确认终止。"},
 		{Title: "搜索设置", Content: "搜索源和检索模式在设置的知识库区域。AI 查询理解独立于深度检索；深度检索用于文件正文、向量和重排。"},
 	}
 
 	if summary := s.cachedDeviceSummary(); summary != "" {
-		items = append(items, AgentKnowledgeItem{
+		items = append(items, agentapi.KnowledgeItem{
 			Title:   "设备状态",
 			Content: summary,
 		})
 	}
 	if tasks, err := s.store.ListTaskResults(8); err == nil {
-		items = append(items, AgentKnowledgeItem{
+		items = append(items, agentapi.KnowledgeItem{
 			Title:   "最近任务",
 			Content: summarizeTasks(tasks),
 		})
@@ -64,9 +65,9 @@ func (s *Server) agentKnowledge() []AgentKnowledgeItem {
 	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
 	s.cfgMu.RUnlock()
 	if providerName == "" {
-		items = append(items, AgentKnowledgeItem{Title: "模型配置", Content: "尚未单独配置应用驱动 AI，系统会使用本地规则执行基础应用控制。"})
+		items = append(items, agentapi.KnowledgeItem{Title: "模型配置", Content: "尚未单独配置应用驱动 AI，系统会使用本地规则执行基础应用控制。"})
 	} else {
-		items = append(items, AgentKnowledgeItem{Title: "模型配置", Content: fmt.Sprintf("应用驱动 AI 使用 provider：%s，model：%s。", providerName, model)})
+		items = append(items, agentapi.KnowledgeItem{Title: "模型配置", Content: fmt.Sprintf("应用驱动 AI 使用 provider：%s，model：%s。", providerName, model)})
 	}
 	return items
 }

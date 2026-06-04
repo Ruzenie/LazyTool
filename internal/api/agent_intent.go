@@ -1,14 +1,15 @@
 package api
 
 import (
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-func normalizeAgentActions(actions []AgentAction) []AgentAction {
-	cleaned := make([]AgentAction, 0, len(actions))
+func normalizeAgentActions(actions []agentapi.Action) []agentapi.Action {
+	cleaned := make([]agentapi.Action, 0, len(actions))
 	for _, action := range actions {
 		action.Type = strings.ToLower(strings.TrimSpace(action.Type))
 		action.Target = strings.ToLower(strings.TrimSpace(action.Target))
@@ -26,9 +27,9 @@ func normalizeAgentActions(actions []AgentAction) []AgentAction {
 	return cleaned
 }
 
-func filterAgentActionsForMessage(message string, actions []AgentAction) []AgentAction {
+func filterAgentActionsForMessage(message string, actions []agentapi.Action) []agentapi.Action {
 	actions = normalizeAgentActions(actions)
-	cleaned := make([]AgentAction, 0, len(actions))
+	cleaned := make([]agentapi.Action, 0, len(actions))
 	for _, action := range actions {
 		if action.Type == "automation_request" && !automationRequestAllowedByMessage(message, action) {
 			continue
@@ -43,7 +44,7 @@ func filterAgentActionsForMessage(message string, actions []AgentAction) []Agent
 // automation_requests that lack the data needed to execute safely. We do NOT
 // require the message to contain matching keywords — re-deriving intent from
 // phrasing is exactly what the unified router replaced.
-func automationRequestAllowedByMessage(message string, action AgentAction) bool {
+func automationRequestAllowedByMessage(message string, action agentapi.Action) bool {
 	_ = message
 	capability := strings.ToLower(strings.TrimSpace(action.Payload["capability"]))
 	switch capability {
@@ -62,7 +63,7 @@ func automationRequestAllowedByMessage(message string, action AgentAction) bool 
 // payload defaults for actions the router already produced. It does NOT
 // synthesize new actions from message keywords: deciding that a turn wants a
 // discussion is the router's job, not a phrasing heuristic here.
-func ensureAgentIntentActions(message string, actions []AgentAction) []AgentAction {
+func ensureAgentIntentActions(message string, actions []agentapi.Action) []agentapi.Action {
 	actions = filterAgentActionsForMessage(message, actions)
 	for index := range actions {
 		if actions[index].Type != "start_discussion" {
@@ -121,21 +122,21 @@ func inferDiscussionMaxRounds(message string) string {
 	return "3"
 }
 
-func heuristicAgentResponse(message string) AgentChatResponse {
+func heuristicAgentResponse(message string) agentapi.ChatResponse {
 	lower := strings.ToLower(message)
 	urlValue := firstURL(message)
-	actions := []AgentAction{}
+	actions := []agentapi.Action{}
 	addNavigate := func(target string) {
-		actions = append(actions, AgentAction{Type: "navigate", Target: target, Payload: map[string]string{}})
+		actions = append(actions, agentapi.Action{Type: "navigate", Target: target, Payload: map[string]string{}})
 	}
 	addSettings := func(category string) {
 		addNavigate("settings")
-		actions = append(actions, AgentAction{Type: "open_settings", Target: category, Payload: map[string]string{}})
+		actions = append(actions, agentapi.Action{Type: "open_settings", Target: category, Payload: map[string]string{}})
 	}
 
 	switch {
 	case containsAny(lower, "打开") && urlValue != "":
-		actions = append(actions, AgentAction{
+		actions = append(actions, agentapi.Action{
 			Type: "automation_request",
 			Payload: map[string]string{
 				"capability": "browser.open_url",
@@ -144,7 +145,7 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 			},
 		})
 	case containsAny(lower, "打开飞书", "切到飞书"):
-		actions = append(actions, AgentAction{
+		actions = append(actions, agentapi.Action{
 			Type: "automation_request",
 			Payload: map[string]string{
 				"capability": "macos.open_app",
@@ -166,7 +167,7 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 			if containsAny(lower, "强制", "强杀", "force", "kill -9") {
 				force = "true"
 			}
-			actions = append(actions, AgentAction{Type: "confirm_kill_process", Payload: map[string]string{"pid": strconv.Itoa(pid), "force": force}})
+			actions = append(actions, agentapi.Action{Type: "confirm_kill_process", Payload: map[string]string{"pid": strconv.Itoa(pid), "force": force}})
 		} else {
 			addNavigate("devices")
 		}
@@ -177,7 +178,7 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 		} else if strings.Contains(lower, "claude") {
 			executor = "claude-code"
 		}
-		actions = append(actions, AgentAction{
+		actions = append(actions, agentapi.Action{
 			Type: "run_executor",
 			Payload: map[string]string{
 				"executor": executor,
@@ -190,22 +191,22 @@ func heuristicAgentResponse(message string) AgentChatResponse {
 		addNavigate("settings")
 	case containsAny(lower, "设备", "电脑", "状态", "监控"):
 		addNavigate("devices")
-		actions = append(actions, AgentAction{Type: "refresh", Target: "devices", Payload: map[string]string{}})
+		actions = append(actions, agentapi.Action{Type: "refresh", Target: "devices", Payload: map[string]string{}})
 	case containsAny(lower, "任务", "历史", "执行记录"):
 		addNavigate("tasks")
-		actions = append(actions, AgentAction{Type: "refresh", Target: "tasks", Payload: map[string]string{}})
+		actions = append(actions, agentapi.Action{Type: "refresh", Target: "tasks", Payload: map[string]string{}})
 	case containsAny(lower, "讨论", "方案", "共识"):
 		addNavigate("discussion")
-		actions = append(actions, AgentAction{Type: "start_discussion", Payload: map[string]string{
+		actions = append(actions, agentapi.Action{Type: "start_discussion", Payload: map[string]string{
 			"topic":      inferDiscussionTopic(message),
 			"max_rounds": inferDiscussionMaxRounds(message),
 		}})
 	case containsAny(lower, "规则", "自动化", "懒人", "帮我做", "创建"):
 		addNavigate("rules")
-		actions = append(actions, AgentAction{Type: "start_rule", Payload: map[string]string{}})
+		actions = append(actions, agentapi.Action{Type: "start_rule", Payload: map[string]string{}})
 	}
 
-	return AgentChatResponse{
+	return agentapi.ChatResponse{
 		Message: "我已经理解你的意图，会先在应用内完成可控操作；需要外部执行时会进入规则创建或任务流程。",
 		Actions: normalizeAgentActions(actions),
 	}

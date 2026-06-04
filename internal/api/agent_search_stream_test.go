@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,7 +63,7 @@ func TestAgentSearchStreamEmitsStartedAndDone(t *testing.T) {
 
 // streamDoneResponse drives the unified stream endpoint and returns the
 // response carried by the terminal "done" event.
-func streamDoneResponse(t *testing.T, server *Server, body string) AgentChatResponse {
+func streamDoneResponse(t *testing.T, server *Server, body string) agentapi.ChatResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/search-stream", bytes.NewBufferString(body)))
@@ -70,7 +71,7 @@ func streamDoneResponse(t *testing.T, server *Server, body string) AgentChatResp
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
 	}
 	var done struct {
-		Response AgentChatResponse `json:"response"`
+		Response agentapi.ChatResponse `json:"response"`
 	}
 	var sawDone bool
 	scanner := bufio.NewScanner(rec.Body)
@@ -216,7 +217,7 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 		case "step":
 			sawStep = true
 			var wrapped struct {
-				Step agentSearchStep `json:"step"`
+				Step agentapi.SearchStep `json:"step"`
 			}
 			if err := json.Unmarshal(line, &wrapped); err != nil {
 				t.Fatalf("decode step: %v", err)
@@ -227,7 +228,7 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 		case "done":
 			sawDone = true
 			var done struct {
-				Response AgentChatResponse `json:"response"`
+				Response agentapi.ChatResponse `json:"response"`
 			}
 			if err := json.Unmarshal(line, &done); err != nil {
 				t.Fatalf("decode done: %v", err)

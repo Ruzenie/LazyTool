@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 	"testing"
 	"time"
@@ -271,9 +272,9 @@ func TestExecuteAgentSearchPlanFallsBackForMultipleWeakBodyOnlyHits(t *testing.T
 				},
 			}}, nil
 		},
-		Fallback: func(ctx context.Context, plan agentSearchPlan, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+		Fallback: func(ctx context.Context, plan agentSearchPlan, onStep func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 			fallbackCalled = true
-			return AgentChatResponse{Message: "fallback resolved ambiguity", SearchPerformed: true}, true
+			return agentapi.ChatResponse{Message: "fallback resolved ambiguity", SearchPerformed: true}, true
 		},
 		HasEnabledFolderSource: func() bool { return true },
 	}
@@ -302,7 +303,7 @@ func TestExecuteAgentSearchPlanUsesFallbackAfterLocalMiss(t *testing.T) {
 		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
 			return search.QueryResponse{}, nil
 		},
-		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, onStep func(agentSearchStep)) (AgentChatResponse, bool) {
+		Fallback: func(ctx context.Context, fallbackPlan agentSearchPlan, onStep func(agentapi.SearchStep)) (agentapi.ChatResponse, bool) {
 			fallbackCalled = true
 			if fallbackPlan.Query != "missing" || fallbackPlan.DeepSearchEnabled {
 				t.Fatalf("bad fallback plan query=%q deep=%v", fallbackPlan.Query, fallbackPlan.DeepSearchEnabled)
@@ -314,7 +315,7 @@ func TestExecuteAgentSearchPlanUsesFallbackAfterLocalMiss(t *testing.T) {
 			if req.SourceID != "docs" || req.PathPrefix != "internal/search" || req.DocumentID != "doc-search" {
 				t.Fatalf("fallback lost scoped constraints: %#v", req)
 			}
-			return AgentChatResponse{Message: "fallback answer", SearchPerformed: true}, true
+			return agentapi.ChatResponse{Message: "fallback answer", SearchPerformed: true}, true
 		},
 		HasEnabledFolderSource: func() bool { return true },
 	}
@@ -362,7 +363,7 @@ func TestExecuteAgentSearchPlanReturnsNoEvidenceForScopedMissWithoutFolderSource
 	assertLocalMachineMissMessage(t, execution.Response)
 }
 
-func assertLocalMachineMissMessage(t *testing.T, response *AgentChatResponse) {
+func assertLocalMachineMissMessage(t *testing.T, response *agentapi.ChatResponse) {
 	t.Helper()
 	if response == nil {
 		t.Fatal("expected local-machine miss response, got nil")

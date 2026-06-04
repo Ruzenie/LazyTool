@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
-	actions := normalizeAgentActions([]AgentAction{
+	actions := normalizeAgentActions([]agentapi.Action{
 		{
 			Type: "automation_request",
 			Payload: map[string]string{
@@ -47,7 +48,7 @@ func TestNormalizeAgentActionsAllowsAutomationRequest(t *testing.T) {
 func TestFilterAgentActionsDropsBrowserOpenURLWithoutURL(t *testing.T) {
 	// Safety gate: browser.open_url cannot execute without a valid URL, so it
 	// is dropped regardless of the message wording.
-	actions := filterAgentActionsForMessage("帮我打开那个网页", []AgentAction{
+	actions := filterAgentActionsForMessage("帮我打开那个网页", []agentapi.Action{
 		{
 			Type: "automation_request",
 			Payload: map[string]string{
@@ -65,7 +66,7 @@ func TestFilterAgentActionsKeepsLarkSearchDecidedByRouter(t *testing.T) {
 	// The router decides intent; the post-filter no longer re-derives it from
 	// phrasing, so a well-formed lark.open_search passes through even when the
 	// message does not literally mention 飞书.
-	actions := filterAgentActionsForMessage("帮我找下实验一", []AgentAction{
+	actions := filterAgentActionsForMessage("帮我找下实验一", []agentapi.Action{
 		{
 			Type: "automation_request",
 			Payload: map[string]string{
@@ -80,7 +81,7 @@ func TestFilterAgentActionsKeepsLarkSearchDecidedByRouter(t *testing.T) {
 }
 
 func TestFilterAgentActionsAllowsExplicitLarkSearch(t *testing.T) {
-	actions := filterAgentActionsForMessage("帮我在飞书里搜索实验一", []AgentAction{
+	actions := filterAgentActionsForMessage("帮我在飞书里搜索实验一", []agentapi.Action{
 		{
 			Type: "automation_request",
 			Payload: map[string]string{
@@ -251,7 +252,7 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 			},
 		},
 	}
-	body, err := json.Marshal(AgentChatRequest{Message: "帮我定位实验一"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "帮我定位实验一"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +306,7 @@ func TestAgentChatQARouteDropsDiscussionActionsFromLLMResponse(t *testing.T) {
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 		},
 	}
-	body, err := json.Marshal(AgentChatRequest{Message: "agent 如何落地"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "agent 如何落地"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +317,7 @@ func TestAgentChatQARouteDropsDiscussionActionsFromLLMResponse(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +358,7 @@ func TestAgentChatQARouteUsesPlainAnswer(t *testing.T) {
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 		},
 	}
-	body, err := json.Marshal(AgentChatRequest{Message: "agent 如何落地"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "agent 如何落地"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +369,7 @@ func TestAgentChatQARouteUsesPlainAnswer(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +389,7 @@ func TestAgentChatQARouteUsesPlainAnswer(t *testing.T) {
 
 func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 	server := &Server{}
-	body, err := json.Marshal(AgentChatRequest{Message: "agent 方案如何落地"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "agent 方案如何落地"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,7 +400,7 @@ func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +414,7 @@ func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 
 func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
 	server := &Server{}
-	body, err := json.Marshal(AgentChatRequest{Message: "打开飞书"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "打开飞书"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +466,7 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 			Search: config.SearchConfig{DeepSearchEnabled: false, QueryExpansionEnabled: true},
 		},
 	}
-	body, err := json.Marshal(AgentChatRequest{Message: "帮我定位实验一"})
+	body, err := json.Marshal(agentapi.ChatRequest{Message: "帮我定位实验一"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +477,7 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -550,13 +551,13 @@ func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *test
 			Search: config.SearchConfig{DeepSearchEnabled: false},
 		},
 	}
-	offBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
+	offBody, _ := json.Marshal(agentapi.ChatRequest{Message: "找 uniquedeepcontenttoken"})
 	offRec := httptest.NewRecorder()
 	deepOff.Router().ServeHTTP(offRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(offBody)))
 	if offRec.Code != http.StatusOK {
 		t.Fatalf("deep off status=%d body=%s", offRec.Code, offRec.Body.String())
 	}
-	var offResponse AgentChatResponse
+	var offResponse agentapi.ChatResponse
 	if err := json.Unmarshal(offRec.Body.Bytes(), &offResponse); err != nil {
 		t.Fatal(err)
 	}
@@ -589,13 +590,13 @@ func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *test
 			Search: config.SearchConfig{DeepSearchEnabled: true},
 		},
 	}
-	onBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
+	onBody, _ := json.Marshal(agentapi.ChatRequest{Message: "找 uniquedeepcontenttoken"})
 	onRec := httptest.NewRecorder()
 	deepOn.Router().ServeHTTP(onRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(onBody)))
 	if onRec.Code != http.StatusOK {
 		t.Fatalf("deep on status=%d body=%s", onRec.Code, onRec.Body.String())
 	}
-	var onResponse AgentChatResponse
+	var onResponse agentapi.ChatResponse
 	if err := json.Unmarshal(onRec.Body.Bytes(), &onResponse); err != nil {
 		t.Fatal(err)
 	}
@@ -635,7 +636,7 @@ func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
 		},
 	}
-	body, _ := json.Marshal(AgentChatRequest{Message: "停止其他应用"})
+	body, _ := json.Marshal(agentapi.ChatRequest{Message: "停止其他应用"})
 	rr := httptest.NewRecorder()
 
 	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
@@ -643,7 +644,7 @@ func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -912,7 +913,7 @@ func assertAgentRuntimeSettingsPreserved(t *testing.T, agent config.AgentConfig)
 	}
 }
 
-func hasBrowserOpenURLAction(actions []AgentAction) bool {
+func hasBrowserOpenURLAction(actions []agentapi.Action) bool {
 	for _, action := range actions {
 		if action.Type == "automation_request" && action.Payload["capability"] == "browser.open_url" {
 			return true

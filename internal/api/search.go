@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"sort"
 	"strings"
 	"time"
@@ -583,9 +584,9 @@ func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument
 	}
 }
 
-func (s *Server) safeAgentKnowledge() []AgentKnowledgeItem {
+func (s *Server) safeAgentKnowledge() []agentapi.KnowledgeItem {
 	if s == nil || s.store == nil || s.cfg == nil {
-		return []AgentKnowledgeItem{
+		return []agentapi.KnowledgeItem{
 			{Title: "导航页面", Content: "首页、设备、规则、讨论室、任务、设置。"},
 			{Title: "应用控制", Content: "支持页面跳转、设置分类、刷新、讨论创建、托管会话启动、进程确认终止。"},
 		}

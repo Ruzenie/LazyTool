@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 )
 
@@ -43,7 +44,7 @@ const agentRouteSystemPrompt = `你是 LazyTool 的意图路由器。只返回 J
 // resolve short follow-ups ("在哪里？") into a self-contained query. Returns
 // ok=false when no LLM is available or the call fails, so the caller can fall
 // back to a minimal structural route.
-func (s *Server) classifyAgentIntent(ctx context.Context, message string, history []AgentChatMessage) (AgentRoute, bool) {
+func (s *Server) classifyAgentIntent(ctx context.Context, message string, history []agentapi.ChatMessage) (AgentRoute, bool) {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return AgentRoute{}, false
@@ -81,7 +82,7 @@ func (s *Server) classifyAgentIntent(ctx context.Context, message string, histor
 
 // buildRoutePrompt includes a little recent context so the router can rewrite
 // short follow-ups into a standalone query.
-func buildRoutePrompt(message string, history []AgentChatMessage) string {
+func buildRoutePrompt(message string, history []agentapi.ChatMessage) string {
 	var b strings.Builder
 	if n := len(history); n > 0 {
 		start := n - 4

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"sort"
 	"strings"
 
@@ -84,7 +85,7 @@ func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []st
 	return expansion.Queries
 }
 
-func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
+func (s *Server) llmAgentResponse(ctx context.Context, req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) (agentapi.ChatResponse, bool) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	var providerName, model string
@@ -93,7 +94,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	}
 	s.cfgMu.RUnlock()
 	if llmClient == nil || providerName == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 
 	system := `你是 LazyTool 的应用驱动 AI。你的任务是理解用户意图，并返回可以驱动整个应用的结构化动作。
@@ -122,18 +123,18 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	prompt := buildAgentPrompt(req, knowledge)
 	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 700)
 	if err != nil {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	response, err := parseAgentJSON(text)
 	if err != nil || strings.TrimSpace(response.Message) == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	response.Provider = providerName
 	response.Actions = filterAgentActionsForMessage(req.Message, response.Actions)
 	return response, true
 }
 
-func (s *Server) llmAgentQAResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
+func (s *Server) llmAgentQAResponse(ctx context.Context, req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) (agentapi.ChatResponse, bool) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	var providerName, model string
@@ -142,7 +143,7 @@ func (s *Server) llmAgentQAResponse(ctx context.Context, req AgentChatRequest, k
 	}
 	s.cfgMu.RUnlock()
 	if llmClient == nil || providerName == "" || model == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 
 	system := `你是 LazyTool 的普通问答助手。直接回答用户当前问题。
@@ -156,23 +157,23 @@ func (s *Server) llmAgentQAResponse(ctx context.Context, req AgentChatRequest, k
 
 	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentPrompt(req, knowledge), 900)
 	if err != nil {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	if response, err := parseAgentJSON(text); err == nil && strings.TrimSpace(response.Message) != "" {
 		text = strings.TrimSpace(response.Message)
 	}
-	return AgentChatResponse{
+	return agentapi.ChatResponse{
 		Message:  text,
-		Actions:  []AgentAction{},
+		Actions:  []agentapi.Action{},
 		Provider: providerName,
 	}, true
 }
 
-func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) string {
+func buildAgentPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) string {
 	var b strings.Builder
 	b.WriteString("当前应用知识：\n")
 	for _, item := range knowledge {
@@ -200,11 +201,11 @@ func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) stri
 	return b.String()
 }
 
-func parseAgentJSON(text string) (AgentChatResponse, error) {
+func parseAgentJSON(text string) (agentapi.ChatResponse, error) {
 	text = extractJSONObject(text)
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal([]byte(text), &response); err != nil {
-		return AgentChatResponse{}, err
+		return agentapi.ChatResponse{}, err
 	}
 	return response, nil
 }

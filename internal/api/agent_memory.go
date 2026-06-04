@@ -18,11 +18,7 @@ const (
 	agentMemoryMaxSummary = 160
 )
 
-type AgentSessionMemory = agentapi.SessionMemory
-type AgentMemoryTarget = agentapi.MemoryTarget
-type AgentMemoryTask = agentapi.MemoryTask
-
-func normalizeAgentSessionMemory(memory AgentSessionMemory) AgentSessionMemory {
+func normalizeAgentSessionMemory(memory agentapi.SessionMemory) agentapi.SessionMemory {
 	memory.LastIntent = strings.TrimSpace(memory.LastIntent)
 	memory.LastPipeline = strings.TrimSpace(memory.LastPipeline)
 	memory.LastSearchQuery = clampAgentMemoryText(memory.LastSearchQuery, agentMemoryMaxQuery)
@@ -30,7 +26,7 @@ func normalizeAgentSessionMemory(memory AgentSessionMemory) AgentSessionMemory {
 	memory.LastSearchChoices = normalizeAgentMemoryChoices(memory.LastSearchChoices)
 
 	if memory.LastSelectedTarget != nil {
-		selected := normalizeAgentMemoryTargets([]AgentMemoryTarget{*memory.LastSelectedTarget})
+		selected := normalizeAgentMemoryTargets([]agentapi.MemoryTarget{*memory.LastSelectedTarget})
 		if len(selected) == 0 {
 			memory.LastSelectedTarget = nil
 		} else {
@@ -38,7 +34,7 @@ func normalizeAgentSessionMemory(memory AgentSessionMemory) AgentSessionMemory {
 		}
 	}
 	if memory.ActiveTask != nil {
-		memory.ActiveTask = &AgentMemoryTask{
+		memory.ActiveTask = &agentapi.MemoryTask{
 			Topic:  clampAgentMemoryText(memory.ActiveTask.Topic, agentMemoryMaxTitle),
 			Status: strings.TrimSpace(memory.ActiveTask.Status),
 		}
@@ -49,7 +45,7 @@ func normalizeAgentSessionMemory(memory AgentSessionMemory) AgentSessionMemory {
 	return memory
 }
 
-func agentMemorySearchContext(memory AgentSessionMemory) string {
+func agentMemorySearchContext(memory agentapi.SessionMemory) string {
 	memory = normalizeAgentSessionMemory(memory)
 	parts := []string{memory.LastSearchQuery}
 	if memory.LastSelectedTarget != nil {
@@ -61,14 +57,14 @@ func agentMemorySearchContext(memory AgentSessionMemory) string {
 	return strings.Join(uniqueStrings(nonEmptyAgentMemoryParts(parts)), " ")
 }
 
-func memoryTargetsFromKnowledge(items []AgentKnowledgeItem) []AgentMemoryTarget {
-	targets := make([]AgentMemoryTarget, 0, len(items))
+func memoryTargetsFromKnowledge(items []agentapi.KnowledgeItem) []agentapi.MemoryTarget {
+	targets := make([]agentapi.MemoryTarget, 0, len(items))
 	for _, item := range items {
 		path := strings.TrimSpace(item.RelativePath)
 		if path == "" {
 			path = strings.TrimSpace(item.ParentPath)
 		}
-		targets = append(targets, AgentMemoryTarget{
+		targets = append(targets, agentapi.MemoryTarget{
 			Type:        item.SourceType,
 			Title:       item.Title,
 			Path:        path,
@@ -79,7 +75,7 @@ func memoryTargetsFromKnowledge(items []AgentKnowledgeItem) []AgentMemoryTarget 
 	return normalizeAgentMemoryTargets(targets)
 }
 
-func memoryForAgentResponse(req AgentChatRequest, response AgentChatResponse) AgentSessionMemory {
+func memoryForAgentResponse(req agentapi.ChatRequest, response agentapi.ChatResponse) agentapi.SessionMemory {
 	memory := normalizeAgentSessionMemory(req.Memory)
 	pipeline := strings.TrimSpace(response.Pipeline)
 	if pipeline != "" {
@@ -95,13 +91,13 @@ func memoryForAgentResponse(req AgentChatRequest, response AgentChatResponse) Ag
 		if response.NeedsSelection {
 			status = "selecting"
 		}
-		memory.ActiveTask = &AgentMemoryTask{Topic: searchQuery, Status: status}
+		memory.ActiveTask = &agentapi.MemoryTask{Topic: searchQuery, Status: status}
 	}
 	memory.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	return normalizeAgentSessionMemory(memory)
 }
 
-func agentMemoryResponseSearchQuery(req AgentChatRequest) string {
+func agentMemoryResponseSearchQuery(req agentapi.ChatRequest) string {
 	message := strings.TrimSpace(req.Message)
 	if isShortAgentFollowup(message) {
 		if query := strings.TrimSpace(req.Memory.LastSearchQuery); query != "" {
@@ -114,11 +110,11 @@ func agentMemoryResponseSearchQuery(req AgentChatRequest) string {
 	return message
 }
 
-func normalizeAgentMemoryTargets(targets []AgentMemoryTarget) []AgentMemoryTarget {
+func normalizeAgentMemoryTargets(targets []agentapi.MemoryTarget) []agentapi.MemoryTarget {
 	if len(targets) > agentMemoryMaxTargets {
 		targets = targets[:agentMemoryMaxTargets]
 	}
-	normalized := make([]AgentMemoryTarget, 0, len(targets))
+	normalized := make([]agentapi.MemoryTarget, 0, len(targets))
 	for _, target := range targets {
 		target.Type = strings.TrimSpace(target.Type)
 		target.Title = clampAgentMemoryText(target.Title, agentMemoryMaxTitle)

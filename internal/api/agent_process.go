@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,18 +22,18 @@ type processControlCandidate struct {
 	Score      int
 }
 
-func (s *Server) localProcessControlResponse(message string) (AgentChatResponse, bool) {
+func (s *Server) localProcessControlResponse(message string) (agentapi.ChatResponse, bool) {
 	lower := strings.ToLower(strings.TrimSpace(message))
 	if !containsAny(lower, "关闭", "关掉", "退出", "杀死", "终止", "停止", "结束进程", "强杀", "close", "quit", "kill") {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 
 	if s == nil || s.store == nil {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	devices, err := s.store.ListDevices()
 	if err != nil || len(devices) == 0 {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 
 	force := "false"
@@ -44,9 +45,9 @@ func (s *Server) localProcessControlResponse(message string) (AgentChatResponse,
 		if candidate, ok := findCandidateByPID(devices, pid); ok {
 			return confirmKillResponse(candidate, force), true
 		}
-		return AgentChatResponse{
+		return agentapi.ChatResponse{
 			Message: fmt.Sprintf("当前设备列表中没有找到 PID %d。你可以先刷新设备监控后再试。", pid),
-			Actions: []AgentAction{
+			Actions: []agentapi.Action{
 				{Type: "navigate", Target: "devices", Payload: map[string]string{}},
 				{Type: "refresh", Target: "devices", Payload: map[string]string{}},
 			},
@@ -55,32 +56,32 @@ func (s *Server) localProcessControlResponse(message string) (AgentChatResponse,
 
 	query := processControlQuery(message)
 	if query == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	if isBroadOtherAppsProcessQuery(query) {
 		candidates := otherAppProcessControlCandidates(devices)
 		if len(candidates) == 0 {
-			return AgentChatResponse{
+			return agentapi.ChatResponse{
 				Message: "当前设备列表中没有找到可关闭的其他应用。你可以先刷新设备监控后再试。",
-				Actions: []AgentAction{
+				Actions: []agentapi.Action{
 					{Type: "navigate", Target: "devices", Payload: map[string]string{}},
 					{Type: "refresh", Target: "devices", Payload: map[string]string{}},
 				},
 			}, true
 		}
 		if len(candidates) > 1 {
-			return AgentChatResponse{
+			return agentapi.ChatResponse{
 				Message: fmt.Sprintf("我找到了多个其他应用，请先指定要关闭哪一个：%s。", summarizeProcessCandidates(candidates, 8)),
-				Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+				Actions: []agentapi.Action{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
 			}, true
 		}
 		return confirmKillResponse(candidates[0], force), true
 	}
 	candidates := findProcessControlCandidates(devices, query)
 	if len(candidates) == 0 {
-		return AgentChatResponse{
+		return agentapi.ChatResponse{
 			Message: fmt.Sprintf("当前设备列表中未找到名称包含“%s”的进程或应用。你可以提供进程名或 PID，我来帮你终止。", query),
-			Actions: []AgentAction{
+			Actions: []agentapi.Action{
 				{Type: "navigate", Target: "devices", Payload: map[string]string{}},
 				{Type: "refresh", Target: "devices", Payload: map[string]string{}},
 			},
@@ -92,9 +93,9 @@ func (s *Server) localProcessControlResponse(message string) (AgentChatResponse,
 		deviceIDs[candidate.DeviceID] = true
 	}
 	if len(deviceIDs) > 1 {
-		return AgentChatResponse{
+		return agentapi.ChatResponse{
 			Message: fmt.Sprintf("我在多个设备上都找到了“%s”。请指定设备名或直接给 PID：%s。", query, summarizeProcessCandidates(candidates, 6)),
-			Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+			Actions: []agentapi.Action{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
 		}, true
 	}
 
@@ -106,19 +107,19 @@ func (s *Server) localProcessControlResponse(message string) (AgentChatResponse,
 		}
 	}
 	if len(top) > 1 {
-		return AgentChatResponse{
+		return agentapi.ChatResponse{
 			Message: fmt.Sprintf("我找到了多个匹配“%s”的进程，请指定要关闭哪一个：%s。", query, summarizeProcessCandidates(top, 6)),
-			Actions: []AgentAction{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
+			Actions: []agentapi.Action{{Type: "navigate", Target: "devices", Payload: map[string]string{}}},
 		}, true
 	}
 
 	return confirmKillResponse(candidates[0], force), true
 }
 
-func confirmKillResponse(candidate processControlCandidate, force string) AgentChatResponse {
-	return AgentChatResponse{
+func confirmKillResponse(candidate processControlCandidate, force string) agentapi.ChatResponse {
+	return agentapi.ChatResponse{
 		Message: fmt.Sprintf("找到 %s（PID %d，设备 %s）。确认要关闭吗？", candidate.Name, candidate.PID, candidate.DeviceName),
-		Actions: []AgentAction{
+		Actions: []agentapi.Action{
 			{
 				Type: "confirm_kill_process",
 				Payload: map[string]string{

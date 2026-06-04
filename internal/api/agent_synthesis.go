@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ import (
 // When deep is true, it additionally reads the real file bodies behind each
 // citation (sandboxed) and feeds focused excerpts to the LLM, so the answer can
 // explain what a module/file actually does — not just where it lives.
-func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citations []search.Citation, deep bool, onStep func(agentSearchStep)) string {
+func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citations []search.Citation, deep bool, onStep func(agentapi.SearchStep)) string {
 	if len(citations) == 0 {
 		return groundedAnswer(query, citations)
 	}
@@ -66,7 +67,7 @@ func (s *Server) synthesizeSearchAnswer(ctx context.Context, query string, citat
 // In standard mode it uses the index snippet. In deep mode it additionally
 // reads the real file body (sandboxed, secret-safe) for file:// citations so
 // the model has genuine content to summarize, not just a path-ish snippet.
-func (s *Server) buildSynthesisEvidence(citations []search.Citation, deep bool, onStep func(agentSearchStep)) string {
+func (s *Server) buildSynthesisEvidence(citations []search.Citation, deep bool, onStep func(agentapi.SearchStep)) string {
 	var sandbox *search.FSSandbox
 	if deep {
 		sandbox = s.searchSandboxRoots()
@@ -97,7 +98,7 @@ func (s *Server) buildSynthesisEvidence(citations []search.Citation, deep bool, 
 //     model can explain what the module does.
 //
 // Returns "" when nothing readable resolves.
-func readCitationBody(sandbox *search.FSSandbox, c search.Citation, onStep func(agentSearchStep)) string {
+func readCitationBody(sandbox *search.FSSandbox, c search.Citation, onStep func(agentapi.SearchStep)) string {
 	parsed, err := url.Parse(c.URI)
 	if err != nil {
 		return ""
@@ -125,14 +126,14 @@ func readCitationBody(sandbox *search.FSSandbox, c search.Citation, onStep func(
 // readSandboxRelative resolves a project-relative path inside the sandbox. For
 // a file it reads the file; for a directory it reads up to a few representative
 // text files so a "what is this module" answer has real material.
-func readSandboxRelative(sandbox *search.FSSandbox, rel, title string, onStep func(agentSearchStep)) string {
+func readSandboxRelative(sandbox *search.FSSandbox, rel, title string, onStep func(agentapi.SearchStep)) string {
 	entries, err := sandbox.ListDir(rel)
 	if err != nil {
 		// Not a directory — try reading it as a file.
 		return readSandboxFile(sandbox, rel, title, onStep)
 	}
 	if onStep != nil {
-		onStep(agentSearchStep{Kind: "tool", Tool: "list_dir", Input: rel, Summary: "列出 " + rel, OK: true})
+		onStep(agentapi.SearchStep{Kind: "tool", Tool: "list_dir", Input: rel, Summary: "列出 " + rel, OK: true})
 	}
 	var b strings.Builder
 	read := 0
@@ -155,14 +156,14 @@ func readSandboxRelative(sandbox *search.FSSandbox, rel, title string, onStep fu
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func readSandboxFile(sandbox *search.FSSandbox, path, label string, onStep func(agentSearchStep)) string {
+func readSandboxFile(sandbox *search.FSSandbox, path, label string, onStep func(agentapi.SearchStep)) string {
 	if onStep != nil {
-		onStep(agentSearchStep{Kind: "tool", Tool: "read_file", Input: label, Summary: "读取 " + label, OK: true})
+		onStep(agentapi.SearchStep{Kind: "tool", Tool: "read_file", Input: label, Summary: "读取 " + label, OK: true})
 	}
 	body, err := sandbox.ReadFile(path)
 	if err != nil {
 		if onStep != nil {
-			onStep(agentSearchStep{Kind: "result", Tool: "read_file", Input: label, Summary: "无法读取 " + label, OK: false})
+			onStep(agentapi.SearchStep{Kind: "result", Tool: "read_file", Input: label, Summary: "无法读取 " + label, OK: false})
 		}
 		return ""
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,7 +43,7 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 	}
 	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
-	body, _ := json.Marshal(AgentChatRequest{
+	body, _ := json.Marshal(agentapi.ChatRequest{
 		SessionID: "session-1",
 		Message:   "联网调研 deep research agent 架构资料",
 	})
@@ -52,7 +53,7 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 	}
 	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
-	body, _ := json.Marshal(AgentChatRequest{
+	body, _ := json.Marshal(agentapi.ChatRequest{
 		SessionID: "session-1",
 		Message:   "帮我对比主流 AI 搜索产品的过程可见交互方案",
 	})
@@ -92,7 +93,7 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -112,10 +113,10 @@ func TestAgentChatNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
 	server := &Server{researchRuns: NewResearchRunStore()}
 	server.researchRunner = func(ctx context.Context, runID string, req researchrun.CreateRequest) {}
 
-	body, _ := json.Marshal(AgentChatRequest{
+	body, _ := json.Marshal(agentapi.ChatRequest{
 		SessionID: "session-1",
 		Message:   "我是让你去联网搜索",
-		History: []AgentChatMessage{
+		History: []agentapi.ChatMessage{
 			{Role: "user", Content: "agent 如何落地"},
 			{Role: "assistant", Content: "Agent 落地可以从工具调用、记忆和任务编排几个方面看。"},
 		},
@@ -126,7 +127,7 @@ func TestAgentChatNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -150,14 +151,14 @@ func TestAgentChatKeepsLocalModuleSearchOutOfResearch(t *testing.T) {
 	defer searchStore.Close()
 	server := &Server{searchStore: searchStore, researchRuns: NewResearchRunStore()}
 
-	body, _ := json.Marshal(AgentChatRequest{Message: "帮我找一下 LazyTool 的搜索模块在哪里"})
+	body, _ := json.Marshal(agentapi.ChatRequest{Message: "帮我找一下 LazyTool 的搜索模块在哪里"})
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -174,14 +175,14 @@ func TestAgentChatKeepsRecentLocalDiscussionSearchOutOfResearch(t *testing.T) {
 	defer searchStore.Close()
 	server := &Server{searchStore: searchStore, researchRuns: NewResearchRunStore()}
 
-	body, _ := json.Marshal(AgentChatRequest{Message: "搜索最近讨论里的索引方案"})
+	body, _ := json.Marshal(agentapi.ChatRequest{Message: "搜索最近讨论里的索引方案"})
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response AgentChatResponse
+	var response agentapi.ChatResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}

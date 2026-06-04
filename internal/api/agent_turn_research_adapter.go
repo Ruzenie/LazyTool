@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -25,15 +26,15 @@ func (s *Server) StartResearchRun(ctx context.Context, req handlers.ResearchRunS
 	return handlers.ResearchRunRef{ID: run.ID, Status: string(run.Status)}, nil
 }
 
-func agentTurnContractHistory(messages []contract.AgentMessage) []AgentChatMessage {
-	history := make([]AgentChatMessage, 0, len(messages))
+func agentTurnContractHistory(messages []contract.AgentMessage) []agentapi.ChatMessage {
+	history := make([]agentapi.ChatMessage, 0, len(messages))
 	for _, message := range messages {
 		role := strings.TrimSpace(message.Role)
 		content := strings.TrimSpace(message.Content)
 		if role == "" || content == "" {
 			continue
 		}
-		history = append(history, AgentChatMessage{Role: role, Content: content})
+		history = append(history, agentapi.ChatMessage{Role: role, Content: content})
 	}
 	return history
 }

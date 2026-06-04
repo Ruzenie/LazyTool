@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/search"
@@ -80,30 +81,30 @@ func withBodyContent(req search.QueryRequest, body bool) search.QueryRequest {
 
 type agentSearchPlanExecutor struct {
 	Query                  func(context.Context, search.QueryRequest) (search.QueryResponse, error)
-	Fallback               func(context.Context, agentSearchPlan, func(agentSearchStep)) (AgentChatResponse, bool)
+	Fallback               func(context.Context, agentSearchPlan, func(agentapi.SearchStep)) (agentapi.ChatResponse, bool)
 	HasEnabledFolderSource func() bool
 }
 
 type agentSearchPlanExecution struct {
 	Result   search.QueryResponse
-	Response *AgentChatResponse
+	Response *agentapi.ChatResponse
 }
 
-func (e agentSearchPlanExecutor) Execute(ctx context.Context, plan agentSearchPlan, onStep func(agentSearchStep)) agentSearchPlanExecution {
-	emit := func(step agentSearchStep) {
+func (e agentSearchPlanExecutor) Execute(ctx context.Context, plan agentSearchPlan, onStep func(agentapi.SearchStep)) agentSearchPlanExecution {
+	emit := func(step agentapi.SearchStep) {
 		if onStep != nil {
 			onStep(step)
 		}
 	}
 	var lastResult search.QueryResponse
 	for _, stage := range plan.Stages {
-		emit(agentSearchStep{Kind: "thought", Summary: stage.Summary, OK: true})
+		emit(agentapi.SearchStep{Kind: "thought", Summary: stage.Summary, OK: true})
 		if e.Query == nil {
 			continue
 		}
 		result, err := e.Query(ctx, stage.Request)
 		if err != nil {
-			emit(agentSearchStep{Kind: "result", Summary: "搜索阶段失败：" + err.Error(), OK: false})
+			emit(agentapi.SearchStep{Kind: "result", Summary: "搜索阶段失败：" + err.Error(), OK: false})
 			continue
 		}
 		lastResult = result
@@ -115,7 +116,7 @@ func (e agentSearchPlanExecutor) Execute(ctx context.Context, plan agentSearchPl
 			return agentSearchPlanExecution{Result: result}
 		}
 		if stage.Kind == agentSearchPlanStagePathLocal && !plan.DeepSearchEnabled {
-			emit(agentSearchStep{Kind: "result", Summary: "未启用深度搜索，跳过文件内容搜索", OK: true})
+			emit(agentapi.SearchStep{Kind: "result", Summary: "未启用深度搜索，跳过文件内容搜索", OK: true})
 		}
 	}
 	if plan.AllowAgenticFallback && e.Fallback != nil {
@@ -170,14 +171,14 @@ func searchPlanScoped(plan agentSearchPlan) bool {
 	return false
 }
 
-func agentSearchChoiceResponse(result search.QueryResponse) AgentChatResponse {
-	knowledge := make([]AgentKnowledgeItem, 0, len(result.Choices))
+func agentSearchChoiceResponse(result search.QueryResponse) agentapi.ChatResponse {
+	knowledge := make([]agentapi.KnowledgeItem, 0, len(result.Choices))
 	for _, choice := range result.Choices {
 		title := strings.TrimSpace(choice.RelativePath)
 		if title == "" {
 			title = strings.TrimSpace(choice.Title)
 		}
-		knowledge = append(knowledge, AgentKnowledgeItem{
+		knowledge = append(knowledge, agentapi.KnowledgeItem{
 			Title:        title,
 			Content:      choice.Snippet,
 			SourceTitle:  choice.SourceTitle,
@@ -186,9 +187,9 @@ func agentSearchChoiceResponse(result search.QueryResponse) AgentChatResponse {
 			ParentPath:   choice.ParentPath,
 		})
 	}
-	return AgentChatResponse{
+	return agentapi.ChatResponse{
 		Message:         "找到多个可能位置，请先选择一个文件或目录。",
-		Actions:         []AgentAction{},
+		Actions:         []agentapi.Action{},
 		Knowledge:       knowledge,
 		SearchPerformed: true,
 		NeedsSelection:  true,
@@ -196,20 +197,20 @@ func agentSearchChoiceResponse(result search.QueryResponse) AgentChatResponse {
 	}
 }
 
-func agentSearchNoFolderResponse() AgentChatResponse {
-	return AgentChatResponse{
+func agentSearchNoFolderResponse() agentapi.ChatResponse {
+	return agentapi.ChatResponse{
 		Message:         "本机没有找到足够证据。当前可覆盖的本机目录受可访问范围、文件权限和系统索引状态限制，可能需要授权全磁盘访问、等待系统索引，或换一个关键词继续本机搜索。可在系统设置中添加全磁盘访问授权来扩大本机目录覆盖。",
-		Actions:         []AgentAction{},
-		Knowledge:       []AgentKnowledgeItem{},
+		Actions:         []agentapi.Action{},
+		Knowledge:       []agentapi.KnowledgeItem{},
 		SearchPerformed: true,
 	}
 }
 
-func agentSearchNoEvidenceResponse() AgentChatResponse {
-	return AgentChatResponse{
+func agentSearchNoEvidenceResponse() agentapi.ChatResponse {
+	return agentapi.ChatResponse{
 		Message:         "本机没有找到足够证据。当前可覆盖的本机目录受可访问范围、文件权限和系统索引状态限制，可能需要授权全磁盘访问、等待系统索引，或换一个关键词继续本机搜索。可在系统设置中添加全磁盘访问授权来扩大本机目录覆盖。",
-		Actions:         []AgentAction{},
-		Knowledge:       []AgentKnowledgeItem{},
+		Actions:         []agentapi.Action{},
+		Knowledge:       []agentapi.KnowledgeItem{},
 		SearchPerformed: true,
 	}
 }
