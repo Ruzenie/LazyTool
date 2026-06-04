@@ -4,29 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
-	"sync"
 
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
 // agentSearchStep is one step emitted during an agentic search, surfaced to the
 // UI as live progress ("正在找搜索模块路径 → 搜 search 目录 ✓ → 找到了").
-type agentSearchStep struct {
-	Kind    string `json:"kind"`    // "thought" | "tool" | "result" | "answer"
-	Tool    string `json:"tool,omitempty"`
-	Input   string `json:"input,omitempty"`
-	Summary string `json:"summary"`
-	OK      bool   `json:"ok"`
-}
+type agentSearchStep = agentapi.SearchStep
 
 // agentSearchOutcome is the final result of an agentic search loop.
 type agentSearchOutcome struct {
-	Steps   []agentSearchStep
-	Answer  string
-	Hits    []search.Hit
-	Done    bool
+	Steps  []agentSearchStep
+	Answer string
+	Hits   []search.Hit
+	Done   bool
 }
 
 // searchSandboxRoots collects the directories the agentic search may read:
@@ -212,48 +205,10 @@ func (s *Server) agenticSearchFallbackWithSteps(ctx context.Context, query strin
 	}, true
 }
 
-// AgentSearchStream is the single streaming entrypoint for the agent: it
-// classifies the user's intent (via the shared dispatchAgentMessage core) and
-// dispatches to research / action / search / qa. Only the search intent emits
-// live "step" events as the agentic filesystem loop runs; every other intent
-// resolves immediately and its full response rides the terminal "done" event.
-// The client always calls this endpoint and renders by done.response.pipeline,
-// so there is no client-side intent guessing.
-func (s *Server) AgentSearchStream(w http.ResponseWriter, r *http.Request) {
-	var req AgentChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
+func (s *Server) RunAgentSearchStream(ctx context.Context, req AgentChatRequest, onSearchStep func(agentSearchStep)) (AgentChatResponse, error) {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" {
-		http.Error(w, "empty query", http.StatusBadRequest)
-		return
+		return AgentChatResponse{}, errString("empty query")
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	encoder := json.NewEncoder(w)
-	var mu sync.Mutex
-	writeEvent := func(event map[string]any) {
-		mu.Lock()
-		defer mu.Unlock()
-		_ = encoder.Encode(event)
-		flusher.Flush()
-	}
-
-	writeEvent(map[string]any{"type": "started", "query": req.Message})
-	response := s.dispatchAgentMessage(r.Context(), req, func(step agentSearchStep) {
-		writeEvent(map[string]any{"type": "step", "step": step})
-	})
-	writeEvent(map[string]any{
-		"type":     "done",
-		"response": response,
-	})
+	return s.dispatchAgentMessage(ctx, req, onSearchStep), nil
 }

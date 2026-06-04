@@ -2,23 +2,16 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"strings"
 
-	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
-type AgentChatMessage = contract.AgentMessage
+type AgentChatMessage = agentapi.ChatMessage
 
-type AgentChatRequest struct {
-	SessionID string             `json:"session_id,omitempty"`
-	Message   string             `json:"message"`
-	History   []AgentChatMessage `json:"history"`
-	Memory    AgentSessionMemory `json:"memory,omitempty"`
-}
+type AgentChatRequest = agentapi.ChatRequest
 
 type AgentConfigResponse struct {
 	Provider string `json:"provider"`
@@ -26,35 +19,11 @@ type AgentConfigResponse struct {
 	Ready    bool   `json:"ready"`
 }
 
-type AgentAction struct {
-	Type    string            `json:"type"`
-	Target  string            `json:"target,omitempty"`
-	Payload map[string]string `json:"payload,omitempty"`
-}
+type AgentAction = agentapi.Action
 
-type AgentKnowledgeItem struct {
-	Title        string `json:"title"`
-	Content      string `json:"content"`
-	URI          string `json:"uri,omitempty"`
-	SourceTitle  string `json:"source_title,omitempty"`
-	SourceType   string `json:"source_type,omitempty"`
-	RelativePath string `json:"relative_path,omitempty"`
-	ParentPath   string `json:"parent_path,omitempty"`
-}
+type AgentKnowledgeItem = agentapi.KnowledgeItem
 
-type AgentChatResponse struct {
-	Message         string                `json:"message"`
-	Actions         []AgentAction         `json:"actions"`
-	Knowledge       []AgentKnowledgeItem  `json:"knowledge"`
-	Provider        string                `json:"provider,omitempty"`
-	SearchPerformed bool                  `json:"search_performed"`
-	ResearchRunID   string                `json:"research_run_id,omitempty"`
-	NeedsSelection  bool                  `json:"needs_selection"`
-	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
-	Pipeline        string                `json:"pipeline,omitempty"`
-	SearchSteps     []agentSearchStep     `json:"search_steps,omitempty"`
-	Memory          AgentSessionMemory    `json:"memory,omitempty"`
-}
+type AgentChatResponse = agentapi.ChatResponse
 
 func (s *Server) AgentConfigSelection() (string, string, bool) {
 	s.cfgMu.RLock()
@@ -89,19 +58,12 @@ func (s *Server) UpdateAgentConfigSelection(provider, model string) (string, str
 	return response.Provider, response.Model, response.Ready, nil
 }
 
-func (s *Server) AgentChat(w http.ResponseWriter, r *http.Request) {
-	var req AgentChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
+func (s *Server) RunAgentChat(ctx context.Context, req AgentChatRequest) (AgentChatResponse, error) {
 	req.Message = strings.TrimSpace(req.Message)
 	if req.Message == "" {
-		http.Error(w, "message is required", http.StatusBadRequest)
-		return
+		return AgentChatResponse{}, errString("message is required")
 	}
-	response := s.dispatchAgentMessage(r.Context(), req, nil)
-	writeJSON(w, http.StatusOK, response)
+	return s.dispatchAgentMessage(ctx, req, nil), nil
 }
 
 // dispatchAgentMessage performs the single source of truth for agent routing:

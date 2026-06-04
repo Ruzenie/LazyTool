@@ -257,7 +257,7 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -311,7 +311,7 @@ func TestAgentChatQARouteDropsDiscussionActionsFromLLMResponse(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -363,7 +363,7 @@ func TestAgentChatQARouteUsesPlainAnswer(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -394,7 +394,7 @@ func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -419,7 +419,7 @@ func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -471,7 +471,7 @@ func TestAgentChatUsesAIQueryUnderstandingInStandardSearch(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
@@ -552,7 +552,7 @@ func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *test
 	}
 	offBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
 	offRec := httptest.NewRecorder()
-	deepOff.AgentChat(offRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(offBody)))
+	deepOff.Router().ServeHTTP(offRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(offBody)))
 	if offRec.Code != http.StatusOK {
 		t.Fatalf("deep off status=%d body=%s", offRec.Code, offRec.Body.String())
 	}
@@ -591,7 +591,7 @@ func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *test
 	}
 	onBody, _ := json.Marshal(AgentChatRequest{Message: "找 uniquedeepcontenttoken"})
 	onRec := httptest.NewRecorder()
-	deepOn.AgentChat(onRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(onBody)))
+	deepOn.Router().ServeHTTP(onRec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(onBody)))
 	if onRec.Code != http.StatusOK {
 		t.Fatalf("deep on status=%d body=%s", onRec.Code, onRec.Body.String())
 	}
@@ -638,7 +638,7 @@ func TestAgentChatRoutesStopOtherAppsToActionNotSearch(t *testing.T) {
 	body, _ := json.Marshal(AgentChatRequest{Message: "停止其他应用"})
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())

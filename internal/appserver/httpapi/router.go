@@ -16,8 +16,7 @@ type Handlers interface {
 	ToolsBackend
 
 	AgentConfigBackend
-	AgentChat(http.ResponseWriter, *http.Request)
-	AgentSearchStream(http.ResponseWriter, *http.Request)
+	AgentBackend
 	ResearchBackend
 	SearchAdminBackend
 	SearchBackend
@@ -45,8 +44,8 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/devices/{id}", GetDeviceHandler(h))
 	r.Get("/api/agent/config", GetAgentConfigHandler(h))
 	r.Put("/api/agent/config", UpdateAgentConfigHandler(h))
-	r.Post("/api/agent/chat", h.AgentChat)
-	r.Post("/api/agent/search-stream", h.AgentSearchStream)
+	r.Post("/api/agent/chat", AgentChatHandler(h))
+	r.Post("/api/agent/search-stream", AgentSearchStreamHandler(h))
 	r.Post("/api/agent/turns/stream", AgentTurnStreamHandler(h))
 	r.Post("/api/research/runs", CreateResearchRunHandler(h))
 	r.Get("/api/research/runs/{id}", GetResearchRunHandler(h))

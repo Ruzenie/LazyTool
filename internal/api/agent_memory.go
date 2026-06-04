@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -17,30 +18,9 @@ const (
 	agentMemoryMaxSummary = 160
 )
 
-type AgentSessionMemory struct {
-	LastIntent          string                `json:"last_intent,omitempty"`
-	LastPipeline        string                `json:"last_pipeline,omitempty"`
-	LastSearchQuery     string                `json:"last_search_query,omitempty"`
-	LastResolvedTargets []AgentMemoryTarget   `json:"last_resolved_targets,omitempty"`
-	LastSearchChoices   []search.SearchChoice `json:"last_search_choices,omitempty"`
-	LastSelectedTarget  *AgentMemoryTarget    `json:"last_selected_target,omitempty"`
-	ActiveTask          *AgentMemoryTask      `json:"active_task,omitempty"`
-	UpdatedAt           string                `json:"updated_at,omitempty"`
-}
-
-type AgentMemoryTarget struct {
-	Type        string `json:"type,omitempty"`
-	Title       string `json:"title,omitempty"`
-	URI         string `json:"uri,omitempty"`
-	Path        string `json:"path,omitempty"`
-	SourceTitle string `json:"source_title,omitempty"`
-	Summary     string `json:"summary,omitempty"`
-}
-
-type AgentMemoryTask struct {
-	Topic  string `json:"topic,omitempty"`
-	Status string `json:"status,omitempty"`
-}
+type AgentSessionMemory = agentapi.SessionMemory
+type AgentMemoryTarget = agentapi.MemoryTarget
+type AgentMemoryTask = agentapi.MemoryTask
 
 func normalizeAgentSessionMemory(memory AgentSessionMemory) AgentSessionMemory {
 	memory.LastIntent = strings.TrimSpace(memory.LastIntent)

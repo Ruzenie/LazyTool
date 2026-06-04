@@ -46,7 +46,7 @@ func TestAgentChatRoutesResearchLikePromptToResearchRun(t *testing.T) {
 		Message:   "联网调研 deep research agent 架构资料",
 	})
 	rec := httptest.NewRecorder()
-	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -86,7 +86,7 @@ func TestAgentChatUsesLLMToRouteAmbiguousExternalResearchPrompt(t *testing.T) {
 		Message:   "帮我对比主流 AI 搜索产品的过程可见交互方案",
 	})
 	rec := httptest.NewRecorder()
-	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -120,7 +120,7 @@ func TestAgentChatNetworkSearchCorrectionUsesPreviousTopic(t *testing.T) {
 		},
 	})
 	rec := httptest.NewRecorder()
-	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -151,7 +151,7 @@ func TestAgentChatKeepsLocalModuleSearchOutOfResearch(t *testing.T) {
 
 	body, _ := json.Marshal(AgentChatRequest{Message: "帮我找一下 LazyTool 的搜索模块在哪里"})
 	rec := httptest.NewRecorder()
-	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -175,7 +175,7 @@ func TestAgentChatKeepsRecentLocalDiscussionSearchOutOfResearch(t *testing.T) {
 
 	body, _ := json.Marshal(AgentChatRequest{Message: "搜索最近讨论里的索引方案"})
 	rec := httptest.NewRecorder()
-	server.AgentChat(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())

@@ -778,7 +778,7 @@ func TestAgentChatFollowupLocationUsesPreviousSearchContext(t *testing.T) {
 	})
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -843,7 +843,7 @@ func TestAgentChatFollowupLocationUsesRequestMemoryWithoutHistory(t *testing.T) 
 	})
 	rr := httptest.NewRecorder()
 
-	server.AgentChat(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
+	server.Router().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/api/agent/chat", bytes.NewReader(body)))
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
