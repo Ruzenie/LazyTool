@@ -3,8 +3,6 @@ data/
 .env
 /server
 /agent
-web/node_modules/
-web/dist/
 .superpowers/
 docs/
 .vscode/

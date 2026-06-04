@@ -1,6 +1,6 @@
 # LazyTool
 
-LazyTool 是一个面向 macOS 的本地自动化工具。当前主形态是 macOS App 与内置 Go 后端一体化运行，后续可以继续扩展 web 端和更多 app 端。
+LazyTool 是一个面向 macOS 的本地自动化工具。当前产品形态是 macOS App 与嵌入式 Go 后端一体化运行，后续可在现有架构上扩展更多客户端。
 
 ## 当前能力
 
@@ -18,7 +18,6 @@ cmd/server/          Go 后端入口
 internal/            后端业务模块
 configs/             默认配置与规则配置
 macos/               macOS App、SwiftUI 视图和打包脚本
-web/                 web 端代码，作为后续端形态保留
 docs/                项目文档
 ```
 
@@ -79,5 +78,3 @@ macOS App 首次运行时会把配置复制到用户目录下的 LazyTool 配置
 - `**/docs/superpowers/`
 - `macos/build/`
 - `data/`
-- `web/node_modules/`
-- `web/dist/`
