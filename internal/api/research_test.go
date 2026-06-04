@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1421,6 +1422,85 @@ func TestRunResearchPrioritizesRelevantAgentLandingEvidenceBeforeFetchBudget(t *
 	}
 }
 
+func TestRunResearchFallbackReadsLowRelevanceSearchCandidatesForVerification(t *testing.T) {
+	store := NewResearchRunStore()
+	var fetched []string
+	server := &Server{
+		researchRuns: store,
+		researchProvider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+			return []webSearchResult{
+				{
+					Title:   "Untitled technical note",
+					URL:     "https://docs.example.com/agent-landing",
+					Snippet: "generic result summary without useful terms",
+				},
+				{
+					Title:   "Unrelated health management article",
+					URL:     "https://medical.example.com/health",
+					Snippet: "clinical diagnosis and treatment management",
+				},
+			}, nil
+		}),
+		researchFetcher: fakeResearchFetcherFunc(func(ctx context.Context, rawURL string) (fetchedDocument, error) {
+			fetched = append(fetched, rawURL)
+			if rawURL == "https://docs.example.com/agent-landing" {
+				return fetchedDocument{
+					URL:          rawURL,
+					CanonicalURL: rawURL,
+					Title:        "AI Agent Landing Architecture",
+					Domain:       "docs.example.com",
+					Content:      strings.Repeat("AI agent production implementation deployment architecture guardrails workflow evaluation landing practice. ", 12),
+					Snippet:      "AI agent production implementation deployment architecture",
+					StatusCode:   http.StatusOK,
+					ContentType:  "text/html",
+				}, nil
+			}
+			return fetchedDocument{
+				URL:          rawURL,
+				CanonicalURL: rawURL,
+				Title:        "Clinical Management",
+				Domain:       "medical.example.com",
+				Content:      strings.Repeat("clinical diagnosis treatment patient medical health disease therapy ", 12),
+				Snippet:      "clinical diagnosis treatment",
+				StatusCode:   http.StatusOK,
+				ContentType:  "text/html",
+			}, nil
+		}),
+	}
+	run := store.Create(researchrun.CreateRequest{Query: "agent 如何落地"})
+
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
+		Query: "agent 如何落地",
+		BudgetHint: &researchrun.Budget{
+			MaxQueries:       1,
+			MaxSearchResults: 2,
+			MaxFetches:       2,
+			MaxRunSeconds:    5,
+		},
+	})
+
+	if len(fetched) == 0 {
+		t.Fatal("low-relevance search candidates should be fetched for verification when no strong candidates pass")
+	}
+	if slices.Contains(fetched, "https://medical.example.com/health") {
+		t.Fatalf("zero-relevance unrelated candidate should not be fetched: %#v", fetched)
+	}
+	got, ok := store.Get(run.ID)
+	if !ok {
+		t.Fatal("run missing")
+	}
+	if got.Status != researchrun.StatusCompleted || got.Stats.AcceptedEvidenceCount != 1 {
+		t.Fatalf("relevant fetched page body should be accepted, got %#v", got)
+	}
+	events, _ := store.Events(run.ID)
+	if !hasResearchEvent(events, "research.fetch.fallback_selected") {
+		t.Fatalf("missing fallback selection diagnostic: %#v", eventTypes(events))
+	}
+	if hasResearchEventPayload(events, "research.error", "error", "搜索候选与问题相关性不足，未读取网页") {
+		t.Fatalf("fallback should avoid no-read failure: %#v", events)
+	}
+}
+
 func TestRunResearchRejectsLowQualityEvidenceWithVisibleQualityFields(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{
@@ -2745,7 +2825,7 @@ func TestConfiguredResearchProviderBuildsAvailableSourcesAndSkipsMissingKeys(t *
 		ProxyURL:         "http://127.0.0.1:7890",
 	})
 
-	providers := provider.searchProviders("agent")
+	providers := provider.providers
 	names := make([]string, 0, len(providers))
 	for _, item := range providers {
 		names = append(names, item.name)
@@ -2769,6 +2849,62 @@ func TestConfiguredResearchProviderBuildsAvailableSourcesAndSkipsMissingKeys(t *
 	if proxy == nil || proxy.String() != "http://127.0.0.1:7890" {
 		t.Fatalf("proxy=%v", proxy)
 	}
+}
+
+func TestResearchProvidersForQueryAvoidsNoisyVerticalSourcesForGeneralQueries(t *testing.T) {
+	provider := defaultResearchProviderFromWebSearchConfig(config.ResearchWebSearchConfig{
+		Providers: []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv"},
+	})
+
+	providers := provider.searchProviders("agent 如何落地")
+	names := make([]string, 0, len(providers))
+	for _, item := range providers {
+		names = append(names, item.name)
+	}
+	for _, noisy := range []string{"semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv"} {
+		if slices.Contains(names, noisy) {
+			t.Fatalf("general agent query should not fan out to noisy vertical source %q: %#v", noisy, names)
+		}
+	}
+	for _, want := range []string{"bing", "duckduckgo", "wikipedia_en", "wikipedia_zh", "stackoverflow", "hackernews"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("missing expected provider %q in %#v", want, names)
+		}
+	}
+}
+
+func TestResearchProvidersForQueryEnablesVerticalSourcesWhenAsked(t *testing.T) {
+	provider := defaultResearchProviderFromWebSearchConfig(config.ResearchWebSearchConfig{
+		Providers: []string{"bing", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv"},
+	})
+
+	academic := provider.searchProviders("AI agent paper survey arxiv")
+	academicNames := researchProviderNamesForTest(academic)
+	for _, want := range []string{"semantic_scholar", "openalex", "crossref", "arxiv"} {
+		if !slices.Contains(academicNames, want) {
+			t.Fatalf("academic query missing %q in %#v", want, academicNames)
+		}
+	}
+
+	medical := researchProviderNamesForTest(provider.searchProviders("clinical AI agent treatment PubMed"))
+	if !slices.Contains(medical, "pubmed") {
+		t.Fatalf("medical query should include pubmed: %#v", medical)
+	}
+
+	packages := researchProviderNamesForTest(provider.searchProviders("langchain npm package rust crate maven"))
+	for _, want := range []string{"github", "gitlab", "npm", "crates", "maven"} {
+		if !slices.Contains(packages, want) {
+			t.Fatalf("package/code query missing %q in %#v", want, packages)
+		}
+	}
+}
+
+func researchProviderNamesForTest(providers []namedWebSearchProvider) []string {
+	names := make([]string, 0, len(providers))
+	for _, item := range providers {
+		names = append(names, item.name)
+	}
+	return names
 }
 
 func TestCrossValidatedSearchResultsRanksDuplicateAndSharedDomains(t *testing.T) {

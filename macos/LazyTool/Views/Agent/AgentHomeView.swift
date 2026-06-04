@@ -2194,6 +2194,15 @@ private struct ResearchProcessRow: Identifiable {
             title = "读取 \(payload?.title ?? payload?.url ?? "")"
             icon = "arrow.down.doc"
             color = Theme.primary
+        case "research.fetch.fallback_selected":
+            let target = payload?.title ?? payload?.url ?? "候选"
+            if let relevance = payload?.searchRelevance {
+                title = "候选摘要相关性较低，仍读取验证 \(target)（相关 \(Int((relevance * 100).rounded()))%）"
+            } else {
+                title = "候选摘要相关性较低，仍读取验证 \(target)"
+            }
+            icon = "arrow.down.doc"
+            color = Theme.warning
         case "research.fetch.done":
             let target = payload?.title ?? payload?.url ?? ""
             var details: [String] = []

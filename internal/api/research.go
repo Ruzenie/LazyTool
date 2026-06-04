@@ -617,7 +617,7 @@ func (p defaultResearchProvider) Search(ctx context.Context, query string, limit
 
 func (p defaultResearchProvider) searchProviders(query string) []namedWebSearchProvider {
 	if len(p.providers) > 0 {
-		return p.providers
+		return researchProvidersForQuery(p.providers, query)
 	}
 	providers := []namedWebSearchProvider{}
 	providers = append(providers, namedWebSearchProvider{name: "bing", provider: p.bing})
@@ -651,7 +651,48 @@ func (p defaultResearchProvider) searchProviders(query string) []namedWebSearchP
 	if p.googleCSE.apiKey != "" && p.googleCSE.cx != "" {
 		providers = append(providers, namedWebSearchProvider{name: "google_cse", provider: p.googleCSE})
 	}
+	return researchProvidersForQuery(providers, query)
+}
+
+func researchProvidersForQuery(providers []namedWebSearchProvider, query string) []namedWebSearchProvider {
+	if len(providers) == 0 {
+		return nil
+	}
+	lower := strings.ToLower(strings.TrimSpace(query))
+	out := []namedWebSearchProvider{}
+	for _, provider := range providers {
+		if researchProviderMatchesQuery(provider.name, lower) {
+			out = append(out, provider)
+		}
+	}
+	if len(out) > 0 {
+		return out
+	}
 	return providers
+}
+
+func researchProviderMatchesQuery(name, lowerQuery string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.HasPrefix(name, "searxng"):
+		return true
+	}
+	switch name {
+	case "bing", "duckduckgo", "wikipedia", "wikipedia_en", "wikipedia_zh", "brave", "serpapi", "google_cse":
+		return true
+	case "stackoverflow", "stackexchange", "hackernews":
+		return wantsTechnicalResearch(lowerQuery)
+	case "semantic_scholar", "openalex", "crossref", "arxiv":
+		return wantsAcademicResearch(lowerQuery)
+	case "pubmed":
+		return wantsMedicalResearch(lowerQuery)
+	case "github", "gitlab":
+		return wantsGitHubResearch(lowerQuery) || wantsNamedOpenSourceProjectResearch(lowerQuery)
+	case "npm", "crates", "maven":
+		return wantsPackageResearch(lowerQuery)
+	default:
+		return true
+	}
 }
 
 func maxResearchProviderLimit(limit int) int {
@@ -3308,34 +3349,12 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			run.Stats.RejectedEvidenceCount = rejected
 		})
 	}
-	fetchTargets := []webSearchResult{}
-	for _, result := range rankResearchSearchResults(query, results) {
-		relevance := researchSearchResultRelevance(query, result)
-		if !shouldFetchResearchSearchResult(query, result) {
-			emit("research.query.skipped", map[string]any{
-				"url":              result.URL,
-				"title":            result.Title,
-				"reason":           "low search result relevance",
-				"search_relevance": relevance,
-				"search_providers": result.Providers,
-			})
-			continue
-		}
-		if len(fetchTargets) >= budget.MaxFetches {
-			emit("research.query.skipped", map[string]any{
-				"url":              result.URL,
-				"title":            result.Title,
-				"reason":           "fetch budget reached",
-				"search_relevance": relevance,
-				"search_providers": result.Providers,
-			})
-			continue
-		}
+	fetchTargets := selectResearchFetchTargets(query, results, budget.MaxFetches, emit)
+	for _, result := range fetchTargets {
 		if err := ctx.Err(); err != nil {
 			interruptedResearchRun(store, runID, err, emit)
 			return
 		}
-		fetchTargets = append(fetchTargets, result)
 		emit("research.fetch.started", map[string]any{"url": result.URL, "title": result.Title, "search_providers": result.Providers})
 	}
 	if len(fetchTargets) == 0 {
@@ -3694,6 +3713,99 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 		})
 	}
 	return results, callCount, nil
+}
+
+type researchFetchCandidate struct {
+	Result    webSearchResult
+	Relevance float64
+}
+
+func selectResearchFetchTargets(query string, results []webSearchResult, maxFetches int, emit researchEventEmitter) []webSearchResult {
+	if maxFetches <= 0 {
+		maxFetches = 1
+	}
+	targets := []webSearchResult{}
+	lowRelevance := []researchFetchCandidate{}
+	for _, result := range rankResearchSearchResults(query, results) {
+		relevance := researchSearchResultRelevance(query, result)
+		if shouldFetchResearchSearchResult(query, result) {
+			if len(targets) >= maxFetches {
+				emit("research.query.skipped", map[string]any{
+					"url":              result.URL,
+					"title":            result.Title,
+					"reason":           "fetch budget reached",
+					"search_relevance": relevance,
+					"search_providers": result.Providers,
+				})
+				continue
+			}
+			targets = append(targets, result)
+			continue
+		}
+		lowRelevance = append(lowRelevance, researchFetchCandidate{Result: result, Relevance: relevance})
+	}
+
+	selectedFallback := map[string]bool{}
+	if len(targets) == 0 && len(lowRelevance) > 0 {
+		fallbackLimit := fallbackResearchFetchLimit(maxFetches)
+		for _, candidate := range lowRelevance {
+			if len(targets) >= fallbackLimit {
+				break
+			}
+			if !shouldVerifyWeakResearchCandidate(candidate) {
+				continue
+			}
+			targets = append(targets, candidate.Result)
+			key := normalizeURLForDedup(candidate.Result.URL)
+			if key == "" {
+				key = strings.ToLower(strings.TrimSpace(candidate.Result.URL))
+			}
+			selectedFallback[key] = true
+			emit("research.fetch.fallback_selected", map[string]any{
+				"url":              candidate.Result.URL,
+				"title":            candidate.Result.Title,
+				"reason":           "verify low-relevance search candidate",
+				"search_relevance": candidate.Relevance,
+				"search_providers": candidate.Result.Providers,
+			})
+		}
+	}
+
+	for _, candidate := range lowRelevance {
+		key := normalizeURLForDedup(candidate.Result.URL)
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(candidate.Result.URL))
+		}
+		if selectedFallback[key] {
+			continue
+		}
+		emit("research.query.skipped", map[string]any{
+			"url":              candidate.Result.URL,
+			"title":            candidate.Result.Title,
+			"reason":           "low search result relevance",
+			"search_relevance": candidate.Relevance,
+			"search_providers": candidate.Result.Providers,
+		})
+	}
+	return targets
+}
+
+func shouldVerifyWeakResearchCandidate(candidate researchFetchCandidate) bool {
+	if candidate.Relevance > 0 {
+		return true
+	}
+	result := candidate.Result
+	if strings.TrimSpace(result.Snippet) == "" {
+		return true
+	}
+	return len(result.Providers) > 1
+}
+
+func fallbackResearchFetchLimit(maxFetches int) int {
+	if maxFetches <= 1 {
+		return 1
+	}
+	return min(maxFetches, min(4, max(2, maxFetches/4)))
 }
 
 func rankResearchSearchResults(query string, results []webSearchResult) []webSearchResult {
@@ -4117,6 +4229,9 @@ func deterministicResearchQueries(query string) []ResearchPlanQuery {
 			ResearchPlanQuery{Text: query + " AI agent 落地 架构 实践 案例", SourceHint: "article"},
 			ResearchPlanQuery{Text: "AI agent implementation architecture best practices production case study", SourceHint: "docs"},
 			ResearchPlanQuery{Text: "enterprise AI agent deployment workflow tools guardrails evaluation", SourceHint: "article"},
+			ResearchPlanQuery{Text: "AI agent production case studies enterprise implementation examples", SourceHint: "article"},
+			ResearchPlanQuery{Text: "AI 智能体 落地 案例 企业 实践 架构 工作流", SourceHint: "article"},
+			ResearchPlanQuery{Text: "AI agent deployment examples customer support coding workflow operations", SourceHint: "article"},
 		)
 	}
 	return queries
@@ -4136,10 +4251,41 @@ func wantsAcademicResearch(lower string) bool {
 	)
 }
 
+func wantsMedicalResearch(lower string) bool {
+	return containsAny(lower,
+		"医学", "医疗", "临床", "诊断", "治疗", "药物", "疾病", "患者", "health", "medical", "clinical", "medicine", "disease", "therapy", "treatment", "drug", "pubmed",
+	)
+}
+
 func wantsGitHubResearch(lower string) bool {
 	return containsAny(lower,
 		"github", "开源", "源码", "repo", "repository", "repositories", "代码实现", "实现项目",
 	)
+}
+
+func wantsNamedOpenSourceProjectResearch(lower string) bool {
+	return containsAny(lower,
+		"langchain", "crewai", "autogpt", "llamaindex", "autogen", "dify", "flowise", "open source",
+	)
+}
+
+func wantsPackageResearch(lower string) bool {
+	return containsAny(lower,
+		"npm", "node", "nodejs", "javascript package", "typescript package",
+		"crate", "crates.io", "rust crate",
+		"maven", "gradle", "java package", "artifact",
+		"package", "library", "sdk", "依赖", "包", "库",
+	)
+}
+
+func wantsTechnicalResearch(lower string) bool {
+	return wantsAgentImplementationResearch(lower) ||
+		wantsGitHubResearch(lower) ||
+		wantsNamedOpenSourceProjectResearch(lower) ||
+		wantsPackageResearch(lower) ||
+		containsAny(lower,
+			"编程", "开发", "代码", "技术", "系统", "架构", "工程", "部署", "框架", "api", "sdk", "software", "developer", "architecture", "deployment", "framework", "workflow", "agent",
+		)
 }
 
 func researchQueriesFromTexts(texts []string, sourceHint string) []ResearchPlanQuery {

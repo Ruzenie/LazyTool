@@ -77,21 +77,11 @@ func (p *MacOSProbe) poll() {
 
 func listMacOSApps() ([]RunningApp, error) {
 	// Get frontmost app PID
-	frontPID := 0
-	if out, err := exec.Command("lsappinfo", "front").Output(); err == nil {
-		asn := strings.TrimSpace(string(out))
-		if pidOut, err2 := exec.Command("lsappinfo", "info", "-only", "pid", asn).Output(); err2 == nil {
-			// output: "pid"=1234
-			pidStr := strings.TrimSpace(string(pidOut))
-			if idx := strings.Index(pidStr, "="); idx >= 0 {
-				frontPID, _ = strconv.Atoi(strings.TrimSpace(pidStr[idx+1:]))
-			}
-		}
-	}
+	frontPID := frontmostMacOSAppPID()
 
 	out, err := exec.Command("lsappinfo", "list").Output()
 	if err != nil {
-		return nil, err
+		return listMacOSAppsViaSystemEvents(frontPID)
 	}
 
 	var apps []RunningApp
@@ -140,7 +130,93 @@ func listMacOSApps() ([]RunningApp, error) {
 			}
 		}
 	}
+	if len(apps) == 0 || !hasFrontmostMacOSApp(apps) {
+		if fallback, err := listMacOSAppsViaSystemEvents(frontPID); err == nil && len(fallback) > 0 {
+			return fallback, nil
+		}
+	}
 	return apps, nil
+}
+
+func frontmostMacOSAppPID() int {
+	if out, err := exec.Command("lsappinfo", "front").Output(); err == nil {
+		asn := strings.TrimSpace(string(out))
+		if asn != "" && asn != "[ NULL ]" {
+			if pidOut, err2 := exec.Command("lsappinfo", "info", "-only", "pid", asn).Output(); err2 == nil {
+				// output: "pid"=1234
+				pidStr := strings.TrimSpace(string(pidOut))
+				if idx := strings.Index(pidStr, "="); idx >= 0 {
+					if pid, err := strconv.Atoi(strings.Trim(strings.TrimSpace(pidStr[idx+1:]), `"`)); err == nil {
+						return pid
+					}
+				}
+			}
+		}
+	}
+	if out, err := exec.Command("osascript", "-e", `tell application "System Events" to get unix id of first application process whose frontmost is true`).Output(); err == nil {
+		if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(out))); parseErr == nil {
+			return pid
+		}
+	}
+	return 0
+}
+
+func listMacOSAppsViaSystemEvents(frontPID int) ([]RunningApp, error) {
+	const script = `
+set rowValues to {}
+tell application "System Events"
+	repeat with p in application processes
+		if background only of p is false then
+			set bid to ""
+			try
+				set bid to bundle identifier of p
+			end try
+			set end of rowValues to ((unix id of p as text) & "\t" & (name of p as text) & "\t" & bid & "\t" & (frontmost of p as text))
+		end if
+	end repeat
+end tell
+set AppleScript's text item delimiters to "\n"
+return rowValues as text
+`
+	out, err := exec.Command("osascript", "-e", script).Output()
+	if err != nil {
+		return nil, err
+	}
+	apps := []RunningApp{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 4 {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		if err != nil || pid == 0 {
+			continue
+		}
+		name := strings.TrimSpace(parts[1])
+		if name == "" {
+			continue
+		}
+		isFront := strings.EqualFold(strings.TrimSpace(parts[3]), "true")
+		if !isFront && frontPID != 0 {
+			isFront = pid == frontPID
+		}
+		apps = append(apps, RunningApp{
+			BundleID: strings.TrimSpace(parts[2]),
+			Name:     name,
+			PID:      pid,
+			IsFront:  isFront,
+		})
+	}
+	return apps, nil
+}
+
+func hasFrontmostMacOSApp(apps []RunningApp) bool {
+	for _, app := range apps {
+		if app.IsFront {
+			return true
+		}
+	}
+	return false
 }
 
 func listMacOSProcesses() ([]RunningProcess, error) {
