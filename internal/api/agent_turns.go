@@ -2,11 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"strings"
-	"sync"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -14,36 +9,7 @@ import (
 	agrouter "github.com/ruzenie/lazy-tool/internal/agentruntime/router"
 )
 
-func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
-	var req contract.AgentTurnRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err := decoder.Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if req.ProtocolVersion != "" && req.ProtocolVersion != contract.ProtocolVersionV2 {
-		http.Error(w, "unsupported protocol_version", http.StatusBadRequest)
-		return
-	}
-	req.Message = strings.TrimSpace(req.Message)
-	req.ControlAction = strings.TrimSpace(req.ControlAction)
-	if req.Message == "" && !agentTurnControlAllowsBlankMessage(req.ControlAction) {
-		http.Error(w, "message is required", http.StatusBadRequest)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-
+func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest, emit func(contract.AgentTurnEvent)) (contract.AgentTurnResult, error) {
 	reg := pipeline.NewRegistry()
 	handler := agentTurnLegacyHandler{s: s}
 	reg.Register(contract.IntentKindQA, handler)
@@ -55,38 +21,7 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 		Router:   agrouter.New(nil),
 		Registry: reg,
 	})
-
-	encoder := json.NewEncoder(w)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	var writeMu sync.Mutex
-	var writeErr error
-	_, _ = rt.Run(ctx, req, func(event contract.AgentTurnEvent) {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		if writeErr != nil {
-			return
-		}
-		if err := encoder.Encode(event); err != nil {
-			writeErr = err
-			cancel()
-			return
-		}
-		flusher.Flush()
-	})
-}
-
-func agentTurnControlAllowsBlankMessage(controlAction string) bool {
-	switch strings.TrimSpace(controlAction) {
-	case contract.ControlContinueLocalSearch,
-		contract.ControlSupplementWithResearch,
-		contract.ControlStartDiscussion,
-		contract.ControlRetryPipeline,
-		contract.ControlSelectSearchTarget:
-		return true
-	default:
-		return false
-	}
+	return rt.Run(ctx, req, emit)
 }
 
 type agentTurnLegacyHandler struct {

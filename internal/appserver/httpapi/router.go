@@ -8,13 +8,14 @@ import (
 )
 
 type Handlers interface {
+	AgentTurnRunner
+
 	ListDevices(http.ResponseWriter, *http.Request)
 	GetDevice(http.ResponseWriter, *http.Request)
 	GetAgentConfig(http.ResponseWriter, *http.Request)
 	UpdateAgentConfig(http.ResponseWriter, *http.Request)
 	AgentChat(http.ResponseWriter, *http.Request)
 	AgentSearchStream(http.ResponseWriter, *http.Request)
-	AgentTurnStream(http.ResponseWriter, *http.Request)
 	CreateResearchRun(http.ResponseWriter, *http.Request)
 	GetResearchRun(http.ResponseWriter, *http.Request)
 	StreamResearchRunEvents(http.ResponseWriter, *http.Request)
@@ -90,7 +91,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Put("/api/agent/config", h.UpdateAgentConfig)
 	r.Post("/api/agent/chat", h.AgentChat)
 	r.Post("/api/agent/search-stream", h.AgentSearchStream)
-	r.Post("/api/agent/turns/stream", h.AgentTurnStream)
+	r.Post("/api/agent/turns/stream", AgentTurnStreamHandler(h))
 	r.Post("/api/research/runs", h.CreateResearchRun)
 	r.Get("/api/research/runs/{id}", h.GetResearchRun)
 	r.Get("/api/research/runs/{id}/events", h.StreamResearchRunEvents)
