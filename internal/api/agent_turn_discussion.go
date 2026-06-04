@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -225,6 +226,11 @@ func intMapValue(raw map[string]any, key string) int {
 		value, err := typed.Int64()
 		if err == nil && value > 0 {
 			return int(value)
+		}
+	case string:
+		value, err := strconv.Atoi(strings.TrimSpace(typed))
+		if err == nil && value > 0 {
+			return value
 		}
 	}
 	return 0

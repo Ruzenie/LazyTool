@@ -1565,6 +1565,21 @@ public extension AgentTurnProposal {
             payload: stringPayload
         )
     }
+
+    func discussionStartAction(route: AgentTurnRoute) -> AppAgentAction? {
+        guard type == "discussion.start" else { return nil }
+        var stringPayload = payload.agentActionStringPayload()
+        if stringPayload["proposal_id"] == nil, let id {
+            stringPayload["proposal_id"] = id
+        }
+        if stringPayload["topic"] == nil, !route.query.isEmpty {
+            stringPayload["topic"] = route.query
+        }
+        stringPayload["route_kind"] = route.kind
+        stringPayload["route_name"] = route.name
+        stringPayload["route_query"] = route.query
+        return AppAgentAction(type: "start_discussion", payload: stringPayload)
+    }
 }
 
 public extension AgentTurnResult {
@@ -1572,15 +1587,59 @@ public extension AgentTurnResult {
         proposals.compactMap(\.automationAction)
     }
 
+    var discussionStartActions: [AppAgentAction] {
+        proposals.compactMap { $0.discussionStartAction(route: route) }
+    }
+
+    var discussionSessionActions: [AppAgentAction] {
+        artifacts.compactMap { artifact in
+            guard artifact.type == "discussion.session" else { return nil }
+            var payload = artifact.payload.agentActionStringPayload()
+            if payload["session_id"] == nil, let id = artifact.id, !id.isEmpty {
+                payload["session_id"] = id
+            }
+            guard payload["session_id"] != nil else { return nil }
+            return AppAgentAction(type: "open_discussion_session", payload: payload)
+        }
+    }
+
+    var researchRunID: String? {
+        artifacts
+            .first { $0.type == "research.run" }?
+            .payload
+            .stringValue(for: "research_run_id")
+    }
+
+    var knowledgeItems: [AppAgentKnowledgeItem] {
+        evidence.map {
+            AppAgentKnowledgeItem(
+                title: $0.title,
+                content: $0.snippet,
+                uri: $0.uri,
+                sourceTitle: $0.source,
+                sourceType: route.kind,
+                relativePath: nil,
+                parentPath: nil
+            )
+        }
+    }
+
     var appAgentResponse: AppAgentResponse {
-        AppAgentResponse(
+        let pipeline = route.kind.isEmpty ? nil : route.kind
+        let searchPerformed = route.kind == "search" || !evidence.isEmpty
+        return AppAgentResponse(
             message: message,
-            actions: automationActions,
-            knowledge: [],
+            actions: automationActions + discussionStartActions + discussionSessionActions,
+            knowledge: knowledgeItems,
             provider: nil,
-            searchPerformed: !evidence.isEmpty,
-            pipeline: route.kind,
-            memory: AppAgentMemory(lastPipeline: route.kind)
+            searchPerformed: searchPerformed,
+            researchRunID: researchRunID,
+            pipeline: pipeline,
+            memory: AppAgentMemory(
+                lastIntent: pipeline,
+                lastPipeline: pipeline,
+                lastSearchQuery: searchPerformed ? route.query : nil
+            )
         )
     }
 }
@@ -1599,6 +1658,32 @@ private extension Dictionary where Key == String, Value == JSONValue {
                 result[item.key] = value
             }
         }
+    }
+}
+
+private extension AgentTurnRoute {
+    var body: [String: Any] {
+        var out: [String: Any] = [
+            "kind": kind,
+            "name": name,
+            "query": query
+        ]
+        if let reason, !reason.isEmpty {
+            out["reason"] = reason
+        }
+        if let scope, !scope.isEmpty {
+            out["scope"] = scope
+        }
+        if !tags.isEmpty {
+            out["tags"] = tags
+        }
+        if allowNetwork {
+            out["allow_network"] = allowNetwork
+        }
+        if let confidence {
+            out["confidence"] = confidence
+        }
+        return out
     }
 }
 
@@ -2098,6 +2183,12 @@ public final class APIClient {
         _ message: String,
         sessionID: String? = nil,
         history: [AppAgentHistoryItem] = [],
+        forceKind: String? = nil,
+        forceScope: String? = nil,
+        allowNetwork: Bool? = nil,
+        controlAction: String? = nil,
+        previousRoute: AgentTurnRoute? = nil,
+        contextParams: [String: String] = [:],
         onEvent: @escaping @MainActor (AgentTurnEvent) async -> Void
     ) async throws {
         let url = URL(string: baseURL + "/api/agent/turns/stream")!
@@ -2112,6 +2203,28 @@ public final class APIClient {
         ]
         if let sessionID, !sessionID.isEmpty {
             body["session_id"] = sessionID
+        }
+        if let forceKind, !forceKind.isEmpty {
+            body["force_kind"] = forceKind
+        }
+        if let forceScope, !forceScope.isEmpty {
+            body["force_scope"] = forceScope
+        }
+        if let allowNetwork {
+            body["allow_network"] = allowNetwork
+        }
+        if let controlAction, !controlAction.isEmpty {
+            body["control_action"] = controlAction
+        }
+        var context: [String: Any] = [:]
+        if let previousRoute {
+            context["previous_route"] = previousRoute.body
+        }
+        if !contextParams.isEmpty {
+            context["params"] = contextParams
+        }
+        if !context.isEmpty {
+            body["context"] = context
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

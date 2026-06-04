@@ -534,6 +534,53 @@ struct AppAgentSearchUITests {
         #expect(proposal.automationAction?.payload["capability"] == "macos.open_app")
     }
 
+    @Test("agent turn discussion proposal exposes start action")
+    func agentTurnDiscussionProposalExposesStartAction() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-discussion-1-000006",
+          "turn_id":"turn-discussion-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:06Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-discussion-1",
+              "message":"我可以为这个主题创建一个讨论室，确认后开始多角色推演。",
+              "route":{
+                "kind":"discussion",
+                "name":"start_discussion_proposal",
+                "query":"Agent 落地方案"
+              },
+              "proposals":[{
+                "type":"discussion.start",
+                "id":"turn-discussion-1-discussion-proposal",
+                "title":"开始讨论",
+                "payload":{
+                  "proposal_id":"turn-discussion-1-discussion-proposal",
+                  "topic":"Agent 落地方案",
+                  "status":"proposal_created"
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let action = try #require(event.payload?.result?.discussionStartActions.first)
+
+        #expect(action.type == "start_discussion")
+        #expect(action.payload["proposal_id"] == "turn-discussion-1-discussion-proposal")
+        #expect(action.payload["topic"] == "Agent 落地方案")
+        #expect(action.payload["status"] == "proposal_created")
+        #expect(action.payload["route_kind"] == "discussion")
+        #expect(action.payload["route_name"] == "start_discussion_proposal")
+        #expect(action.payload["route_query"] == "Agent 落地方案")
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
@@ -1329,6 +1376,102 @@ struct AppAgentViewModelTests {
         let memory = try #require(body["memory"] as? [String: Any])
         #expect(memory["last_pipeline"] as? String == "search")
         #expect(memory["last_search_query"] as? String == "工具模块")
+    }
+
+    @MainActor
+    @Test("streamAgentTurn sends start discussion control context")
+    func streamAgentTurnSendsStartDiscussionControlContext() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-1-000001","turn_id":"turn-1","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-1","message":"讨论室已创建。","route":{"kind":"discussion","name":"start_discussion_proposal","query":"Agent 落地方案"}}}}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        var events: [AgentTurnEvent] = []
+
+        try await client.streamAgentTurn(
+            "",
+            sessionID: "s1",
+            controlAction: "start_discussion",
+            previousRoute: AgentTurnRoute(kind: "discussion", name: "start_discussion_proposal", query: "Agent 落地方案"),
+            contextParams: [
+                "proposal_id": "proposal-1",
+                "topic": "Agent 落地方案"
+            ]
+        ) { event in
+            events.append(event)
+        }
+
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
+        #expect(body["message"] as? String == "")
+        #expect(body["session_id"] as? String == "s1")
+        #expect(body["control_action"] as? String == "start_discussion")
+        let context = try #require(body["context"] as? [String: Any])
+        let params = try #require(context["params"] as? [String: Any])
+        let route = try #require(context["previous_route"] as? [String: Any])
+        #expect(params["proposal_id"] as? String == "proposal-1")
+        #expect(params["topic"] as? String == "Agent 落地方案")
+        #expect(route["kind"] as? String == "discussion")
+        #expect(events.first?.type == "turn.completed")
+    }
+
+    @MainActor
+    @Test("confirm discussion proposal streams v2 control action")
+    func confirmDiscussionProposalStreamsV2ControlAction() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-confirm-000001","turn_id":"turn-confirm","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-confirm","message":"讨论室已创建。","route":{"kind":"discussion","name":"start_discussion_proposal","query":"Agent 落地方案"},"artifacts":[{"type":"discussion.session","id":"discussion-1","title":"Agent 落地方案","payload":{"session_id":"discussion-1","proposal_id":"proposal-1","topic":"Agent 落地方案","status":"session_created","stream_url":"/api/discussions/discussion-1/stream"}}]}}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        let action = AppAgentAction(type: "start_discussion", payload: [
+            "proposal_id": "proposal-1",
+            "topic": "Agent 落地方案",
+            "route_kind": "discussion",
+            "route_name": "start_discussion_proposal",
+            "route_query": "Agent 落地方案"
+        ])
+        let assistant = AppAgentMessage(role: .assistant, content: "可以开始讨论。", actions: [action])
+        vm.sessions = [AppAgentSession(id: "s1", messages: [assistant])]
+        vm.selectedSessionID = "s1"
+
+        let response = await vm.confirmDiscussionStart(messageID: assistant.id, action: action)
+
+        #expect(response?.actions.first?.type == "open_discussion_session")
+        #expect(response?.actions.first?.payload["session_id"] == "discussion-1")
+        #expect(vm.actionDecision(messageID: assistant.id, action: action) == .confirmed)
+        #expect(response?.message == "讨论室已创建。")
+        #expect(vm.messages.last?.role == .assistant)
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
+        #expect(body["control_action"] as? String == "start_discussion")
+    }
+
+    @MainActor
+    @Test("failed discussion confirmation keeps proposal pending")
+    func failedDiscussionConfirmationKeepsProposalPending() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-confirm-000001","turn_id":"turn-confirm","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-confirm","message":"无法开始讨论。","route":{"kind":"discussion","name":"start_discussion_proposal","query":"Agent 落地方案"},"error":{"code":"discussion_start_failed","message":"no LLM providers configured"},"proposals":[{"type":"discussion.start","id":"proposal-1","title":"开始讨论","payload":{"proposal_id":"proposal-1","topic":"Agent 落地方案","status":"proposal_created"}}]}}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        let action = AppAgentAction(type: "start_discussion", payload: [
+            "proposal_id": "proposal-1",
+            "topic": "Agent 落地方案",
+            "route_kind": "discussion",
+            "route_name": "start_discussion_proposal",
+            "route_query": "Agent 落地方案"
+        ])
+        let assistant = AppAgentMessage(role: .assistant, content: "可以开始讨论。", actions: [action])
+        vm.sessions = [AppAgentSession(id: "s1", messages: [assistant])]
+        vm.selectedSessionID = "s1"
+
+        let response = await vm.confirmDiscussionStart(messageID: assistant.id, action: action)
+
+        #expect(response == nil)
+        #expect(vm.actionDecision(messageID: assistant.id, action: action) == .pending)
+        #expect(vm.errorMessage == "no LLM providers configured")
     }
 
     @MainActor

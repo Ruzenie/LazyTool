@@ -14,12 +14,15 @@ import (
 )
 
 func newAgentTurnDiscussionServer(llm *discussionMockLLM) *Server {
-	return &Server{
+	server := &Server{
 		cfg:                &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
 		discussionCfg:      DiscussionCfg{MaxRounds: 2, MaxTokensPerTurn: 100},
 		discussionSessions: discussion.NewSessionStore(),
-		llmClient:          llm,
 	}
+	if llm != nil {
+		server.llmClient = llm
+	}
+	return server
 }
 
 func TestAgentTurnDiscussionInitialRouteReturnsProposalWithoutSession(t *testing.T) {
@@ -87,7 +90,7 @@ func TestAgentTurnDiscussionControlActionCreatesSession(t *testing.T) {
 		"control_action":"start_discussion",
 		"context":{
 			"previous_route":{"kind":"discussion","name":"start_discussion_proposal","query":"Agent 落地方案","confidence":1},
-			"params":{"proposal_id":"turn-discussion-proposal-discussion-proposal","topic":"Agent 落地方案","preset_id":"implementation_plan","max_rounds":2}
+			"params":{"proposal_id":"turn-discussion-proposal-discussion-proposal","topic":"Agent 落地方案","preset_id":"implementation_plan","max_rounds":"4"}
 		}
 	}`)
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
@@ -109,7 +112,7 @@ func TestAgentTurnDiscussionControlActionCreatesSession(t *testing.T) {
 		t.Fatalf("sessions = %#v", sessions)
 	}
 	session := sessions[0]
-	if session.Topic != "Agent 落地方案" || session.PresetID != "implementation_plan" || session.MaxRounds != 2 {
+	if session.Topic != "Agent 落地方案" || session.PresetID != "implementation_plan" || session.MaxRounds != 4 {
 		t.Fatalf("session = %#v", session)
 	}
 	if len(result.Artifacts) != 1 || result.Artifacts[0].Type != "discussion.session" {
@@ -118,6 +121,56 @@ func TestAgentTurnDiscussionControlActionCreatesSession(t *testing.T) {
 	payload := result.Artifacts[0].Payload
 	if payload["session_id"] != session.ID || payload["proposal_id"] != "turn-discussion-proposal-discussion-proposal" || payload["status"] != string(contract.DiscussionSessionCreated) {
 		t.Fatalf("artifact payload = %#v", payload)
+	}
+}
+
+func TestAgentTurnDiscussionControlActionEmitsLifecycle(t *testing.T) {
+	llm := &discussionMockLLM{
+		providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}},
+	}
+	server := newAgentTurnDiscussionServer(llm)
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{
+		"protocol_version":"v2",
+		"turn_id":"turn-discussion-lifecycle",
+		"message":"",
+		"control_action":"start_discussion",
+		"context":{"params":{"proposal_id":"proposal-lifecycle","topic":"Agent 生命周期","preset_id":"implementation_plan"}}
+	}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var sawConfirmed, sawSessionCreated bool
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		switch event.Type {
+		case "discussion.user_confirmed":
+			sawConfirmed = true
+			params := decodeEventPayload[map[string]any](t, event.Payload, "params")
+			if params["status"] != string(contract.DiscussionUserConfirmed) || params["proposal_id"] != "proposal-lifecycle" {
+				t.Fatalf("confirmed params = %#v", params)
+			}
+		case "discussion.session.created":
+			sawSessionCreated = true
+			artifact := decodeEventPayload[contract.AgentArtifact](t, event.Payload, "artifact")
+			if artifact.Payload["status"] != string(contract.DiscussionSessionCreated) || artifact.Payload["session_id"] == "" {
+				t.Fatalf("session artifact = %#v", artifact)
+			}
+		case contract.EventTurnCompleted:
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if !sawConfirmed || !sawSessionCreated {
+		t.Fatalf("missing lifecycle events confirmed=%v session_created=%v body=%s", sawConfirmed, sawSessionCreated, rec.Body.String())
+	}
+	if len(result.Trace) < 2 {
+		t.Fatalf("trace = %#v", result.Trace)
+	}
+	if result.Trace[0].Data["status"] != string(contract.DiscussionUserConfirmed) ||
+		result.Trace[1].Data["status"] != string(contract.DiscussionSessionCreated) {
+		t.Fatalf("trace statuses = %#v", result.Trace)
 	}
 }
 
@@ -147,6 +200,42 @@ func TestAgentTurnDiscussionControlActionRejectsMissingTopicWithStructuredError(
 	}
 	if sessions := server.discussionStore().List(); len(sessions) != 0 {
 		t.Fatalf("invalid start must not create sessions: %#v", sessions)
+	}
+}
+
+func TestAgentTurnDiscussionStartFailurePreservesRetryProposal(t *testing.T) {
+	server := newAgentTurnDiscussionServer(nil)
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{
+		"protocol_version":"v2",
+		"turn_id":"turn-discussion-no-llm",
+		"message":"",
+		"control_action":"start_discussion",
+		"context":{"params":{"proposal_id":"proposal-retry","topic":"Agent 重试方案","preset_id":"implementation_plan"}}
+	}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if result.Error == nil || result.Error.Code != "discussion_start_failed" {
+		t.Fatalf("result error = %#v body=%s", result.Error, rec.Body.String())
+	}
+	if len(result.Proposals) != 1 {
+		t.Fatalf("retry proposals = %#v", result.Proposals)
+	}
+	payload := result.Proposals[0].Payload
+	if payload["proposal_id"] != "proposal-retry" || payload["topic"] != "Agent 重试方案" || payload["status"] != string(contract.DiscussionProposalCreated) {
+		t.Fatalf("retry proposal payload = %#v", payload)
+	}
+	if sessions := server.discussionStore().List(); len(sessions) != 0 {
+		t.Fatalf("failed start must not create sessions: %#v", sessions)
 	}
 }
 

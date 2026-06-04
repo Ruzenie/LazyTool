@@ -127,6 +127,7 @@ public struct AgentHomeView: View {
                                 appState.agentVM.automationState(messageID: message.id, action: action)
                             },
                             onConfirmKill: confirmKillProcess,
+                            onConfirmDiscussion: confirmStartDiscussion,
                             onCancelAction: { action in
                                 appState.agentVM.setActionDecision(.cancelled, messageID: message.id, action: action)
                             },
@@ -579,6 +580,12 @@ public struct AgentHomeView: View {
             payload: action.payload
         )
         appState.applyAgentActions([killAction])
+    }
+
+    private func confirmStartDiscussion(messageID: UUID, action: AppAgentAction) {
+        Task {
+            await appState.confirmStartDiscussion(messageID: messageID, action: action)
+        }
     }
 }
 
@@ -1347,6 +1354,7 @@ private struct AgentMessageBubble: View {
     let decision: (AppAgentAction) -> AppAgentActionDecision
     let automationState: (AppAgentAction) -> AppAgentAutomationState?
     let onConfirmKill: (UUID, AppAgentAction) -> Void
+    let onConfirmDiscussion: (UUID, AppAgentAction) -> Void
     let onCancelAction: (AppAgentAction) -> Void
     let onPrepareAutomation: (UUID, AppAgentAction) -> Void
     let onExecuteAutomation: (UUID, AppAgentAction, Bool) -> Void
@@ -1487,6 +1495,7 @@ private struct AgentMessageBubble: View {
                             action: action,
                             decision: decision(action),
                             onConfirmKill: onConfirmKill,
+                            onConfirmDiscussion: onConfirmDiscussion,
                             onCancelAction: onCancelAction
                         )
                     }
@@ -1500,6 +1509,7 @@ private struct AgentMessageBubble: View {
                         action: action,
                         decision: decision(action),
                         onConfirmKill: onConfirmKill,
+                        onConfirmDiscussion: onConfirmDiscussion,
                         onCancelAction: onCancelAction
                     )
                 }
@@ -2688,6 +2698,7 @@ private struct AgentActionChip: View {
     let action: AppAgentAction
     let decision: AppAgentActionDecision
     let onConfirmKill: (UUID, AppAgentAction) -> Void
+    let onConfirmDiscussion: (UUID, AppAgentAction) -> Void
     let onCancelAction: (AppAgentAction) -> Void
 
     var body: some View {
@@ -2713,20 +2724,20 @@ private struct AgentActionChip: View {
         HStack(spacing: 6) {
             Image(systemName: decision.icon)
                 .font(.system(size: 10, weight: .semibold))
-            Text(decision == .pending ? confirmLabel : decision.label)
+            Text(decision == .pending ? confirmLabel : completedLabel)
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(1)
 
             if decision == .pending {
                 Button {
-                    onConfirmKill(messageID, action)
+                    confirmAction()
                 } label: {
-                    Text("确定")
+                    Text(confirmButtonTitle)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
                         .frame(height: 22)
-                        .background(Theme.danger)
+                        .background(confirmButtonColor)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -2758,6 +2769,7 @@ private struct AgentActionChip: View {
         case "open_settings": return "gearshape"
         case "start_rule": return "bolt"
         case "start_discussion": return "plus.bubble"
+        case "open_discussion_session": return "bubble.left.and.bubble.right"
         case "confirm_kill_process": return "xmark.octagon"
         case "kill_process": return "xmark.octagon"
         case "run_executor": return "terminal"
@@ -2772,6 +2784,7 @@ private struct AgentActionChip: View {
         case "open_settings": return "设置 \(action.target ?? "")"
         case "start_rule": return "创建规则"
         case "start_discussion": return "新建讨论"
+        case "open_discussion_session": return "打开讨论"
         case "confirm_kill_process": return confirmLabel
         case "kill_process": return "终止 PID \(action.payload["pid"] ?? "")"
         case "run_executor": return "派发 \(action.payload["executor"] ?? "")"
@@ -2781,9 +2794,35 @@ private struct AgentActionChip: View {
     }
 
     private var confirmLabel: String {
+        if action.type == "start_discussion" {
+            return action.payload["topic"]?.isEmpty == false ? "开始讨论" : "新建讨论"
+        }
         let name = action.payload["name"] ?? "进程"
         let pid = action.payload["pid"] ?? ""
         return "关闭 \(name)" + (pid.isEmpty ? "" : " PID \(pid)")
+    }
+
+    private var confirmButtonTitle: String {
+        action.type == "start_discussion" ? "开始" : "确定"
+    }
+
+    private var confirmButtonColor: Color {
+        action.type == "start_discussion" ? Theme.primary : Theme.danger
+    }
+
+    private var completedLabel: String {
+        if action.type == "start_discussion", decision == .confirmed {
+            return "已创建"
+        }
+        return decision.label
+    }
+
+    private func confirmAction() {
+        if action.type == "start_discussion" {
+            onConfirmDiscussion(messageID, action)
+        } else {
+            onConfirmKill(messageID, action)
+        }
     }
 }
 
@@ -2815,6 +2854,6 @@ private extension AppAgentActionDecision {
 
 private extension AppAgentAction {
     var needsUserConfirmation: Bool {
-        type == "confirm_kill_process" || type == "kill_process"
+        type == "confirm_kill_process" || type == "kill_process" || type == "start_discussion"
     }
 }

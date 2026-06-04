@@ -445,6 +445,54 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
+    public func confirmDiscussionStart(messageID: UUID, action: AppAgentAction) async -> AppAgentResponse? {
+        guard action.type == "start_discussion",
+              !isSending,
+              let sessionID = sessionID(containingMessageID: messageID) else { return nil }
+        let topic = action.payload["topic"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let previousRoute = AgentTurnRoute(
+            kind: action.payload["route_kind"] ?? "discussion",
+            name: action.payload["route_name"] ?? "start_discussion_proposal",
+            query: action.payload["route_query"] ?? topic
+        )
+        var params = action.payload
+        if params["proposal_id"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            params["proposal_id"] = "\(messageID.uuidString)-discussion-proposal"
+        }
+        if params["topic"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            params["topic"] = topic
+        }
+
+        isSending = true
+        errorMessage = nil
+        defer { isSending = false }
+
+        do {
+            let result = try await streamAgentTurnResult(
+                "",
+                sessionID: sessionID,
+                history: historyItems(forSessionID: sessionID),
+                controlAction: "start_discussion",
+                previousRoute: previousRoute,
+                contextParams: params
+            )
+            if let error = result.error {
+                throw APIClientError.decoding(error.message)
+            }
+            let response = result.appAgentResponse
+            setActionDecision(.confirmed, messageID: messageID, action: action)
+            return await applyAgentResponse(
+                response,
+                trimmed: topic,
+                sessionID: sessionID
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    @MainActor
     public func loadConfig() async {
         guard !isLoadingConfig else { return }
         isLoadingConfig = true
@@ -631,6 +679,34 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
+    private func streamAgentTurnResult(
+        _ message: String,
+        sessionID: String,
+        history: [AppAgentHistoryItem],
+        controlAction: String,
+        previousRoute: AgentTurnRoute,
+        contextParams: [String: String]
+    ) async throws -> AgentTurnResult {
+        var finalResult: AgentTurnResult?
+        try await apiClient.streamAgentTurn(
+            message,
+            sessionID: sessionID,
+            history: history,
+            controlAction: controlAction,
+            previousRoute: previousRoute,
+            contextParams: contextParams
+        ) { event in
+            if event.type == "turn.completed" {
+                finalResult = event.payload?.result
+            }
+        }
+        guard let finalResult else {
+            throw APIClientError.invalidResponse
+        }
+        return finalResult
+    }
+
+    @MainActor
     private func applyAgentResponse(
         _ response: AppAgentResponse,
         trimmed: String,
@@ -812,6 +888,19 @@ public final class AppAgentViewModel {
     private func selectedSessionIndex() -> Int? {
         guard let selectedSessionID else { return nil }
         return sessions.firstIndex { $0.id == selectedSessionID }
+    }
+
+    private func sessionID(containingMessageID messageID: UUID) -> String? {
+        sessions.first { session in
+            session.messages.contains { $0.id == messageID }
+        }?.id
+    }
+
+    private func historyItems(forSessionID sessionID: String) -> [AppAgentHistoryItem] {
+        guard let session = sessions.first(where: { $0.id == sessionID }) else { return [] }
+        return session.messages.suffix(30).map {
+            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
+        }
     }
 
     private func ensureSelectedSessionIndex() -> Int? {

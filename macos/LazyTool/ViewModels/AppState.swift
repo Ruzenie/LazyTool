@@ -339,6 +339,15 @@ public final class AppState {
                     }
                     executed.append("创建讨论")
                 }
+            case "open_discussion_session":
+                currentPage = .discussion
+                if let sessionID = action.payload["session_id"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !sessionID.isEmpty {
+                    Task {
+                        await discussionVM.revealDiscussionSession(id: sessionID)
+                    }
+                    executed.append("打开讨论")
+                }
             case "kill_process":
                 if let pidText = action.payload["pid"], let pid = Int(pidText) {
                     let force = action.payload["force"] == "true"
@@ -412,6 +421,14 @@ public final class AppState {
                 level: .info,
                 page: currentPage
             )
+        }
+    }
+
+    @MainActor
+    public func confirmStartDiscussion(messageID: UUID, action: AppAgentAction) async {
+        guard action.type == "start_discussion" else { return }
+        if let response = await agentVM.confirmDiscussionStart(messageID: messageID, action: action) {
+            applyAgentActions(response.actions.filter { $0.type == "open_discussion_session" })
         }
     }
 
