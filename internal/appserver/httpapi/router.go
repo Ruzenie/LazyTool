@@ -11,6 +11,7 @@ type Handlers interface {
 	AgentTurnRunner
 	AutomationBackend
 	DevicesBackend
+	ProcessBackend
 	TasksBackend
 
 	GetAgentConfig(http.ResponseWriter, *http.Request)
@@ -47,7 +48,6 @@ type Handlers interface {
 	GetTool(http.ResponseWriter, *http.Request)
 	PreviewTool(http.ResponseWriter, *http.Request)
 	ExecuteTool(http.ResponseWriter, *http.Request)
-	KillProcess(http.ResponseWriter, *http.Request)
 	ListProviderProtocols(http.ResponseWriter, *http.Request)
 	ListProviders(http.ResponseWriter, *http.Request)
 	CreateProvider(http.ResponseWriter, *http.Request)
@@ -123,7 +123,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/tools/{name}", h.GetTool)
 	r.Post("/api/tools/preview", h.PreviewTool)
 	r.Post("/api/tools/execute", h.ExecuteTool)
-	r.Post("/api/process/{pid}/kill", h.KillProcess)
+	r.Post("/api/process/{pid}/kill", KillProcessHandler(h))
 	r.Get("/api/provider-protocols", h.ListProviderProtocols)
 	r.Get("/api/providers", h.ListProviders)
 	r.Post("/api/providers", h.CreateProvider)
