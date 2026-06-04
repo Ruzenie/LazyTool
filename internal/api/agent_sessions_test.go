@@ -70,7 +70,9 @@ func TestStopAllAgentSessionsRouteStopsRunningSessions(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var resp agentSessionBulkResponse
+	var resp struct {
+		Count int `json:"count"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,9 @@ func TestClearEndedAgentSessionsRouteRemovesOnlyEndedSessions(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var resp agentSessionBulkResponse
+	var resp struct {
+		Count int `json:"count"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
