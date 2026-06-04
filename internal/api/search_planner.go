@@ -198,7 +198,7 @@ func agentSearchChoiceResponse(result search.QueryResponse) AgentChatResponse {
 
 func agentSearchNoFolderResponse() AgentChatResponse {
 	return AgentChatResponse{
-		Message:         "我只搜索了 LazyTool 内部数据，没有可检索的本机目录。请先添加要搜索的本机目录（例如某个项目文件夹）再试。",
+		Message:         "本机没有找到足够证据。当前可覆盖的本机目录受可访问范围、文件权限和系统索引状态限制，可能需要授权全磁盘访问、等待系统索引，或换一个关键词继续本机搜索。可在系统设置中添加全磁盘访问授权来扩大本机目录覆盖。",
 		Actions:         []AgentAction{},
 		Knowledge:       []AgentKnowledgeItem{},
 		SearchPerformed: true,
@@ -207,7 +207,7 @@ func agentSearchNoFolderResponse() AgentChatResponse {
 
 func agentSearchNoEvidenceResponse() AgentChatResponse {
 	return AgentChatResponse{
-		Message:         "没有找到足够证据，无法可靠回答这个问题。",
+		Message:         "本机没有找到足够证据。当前可覆盖的本机目录受可访问范围、文件权限和系统索引状态限制，可能需要授权全磁盘访问、等待系统索引，或换一个关键词继续本机搜索。可在系统设置中添加全磁盘访问授权来扩大本机目录覆盖。",
 		Actions:         []AgentAction{},
 		Knowledge:       []AgentKnowledgeItem{},
 		SearchPerformed: true,

@@ -329,7 +329,7 @@ func TestExecuteAgentSearchPlanUsesFallbackAfterLocalMiss(t *testing.T) {
 	}
 }
 
-func TestExecuteAgentSearchPlanReturnsNoFolderMessageWhenOnlyAppSourceWasSearched(t *testing.T) {
+func TestExecuteAgentSearchPlanReturnsLocalMachineCoverageMessageWhenOnlyAppSourceWasSearched(t *testing.T) {
 	plan := planAgentSearch(agentSearchPlanInput{Query: "missing", Limit: 5, DeepSearchEnabled: false})
 	executor := agentSearchPlanExecutor{
 		Query: func(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
@@ -340,9 +340,7 @@ func TestExecuteAgentSearchPlanReturnsNoFolderMessageWhenOnlyAppSourceWasSearche
 
 	execution := executor.Execute(context.Background(), plan, nil)
 
-	if execution.Response == nil || !strings.Contains(execution.Response.Message, "没有可检索的本机目录") {
-		t.Fatalf("expected no-folder response, got %#v", execution)
-	}
+	assertLocalMachineMissMessage(t, execution.Response)
 }
 
 func TestExecuteAgentSearchPlanReturnsNoEvidenceForScopedMissWithoutFolderSource(t *testing.T) {
@@ -361,10 +359,36 @@ func TestExecuteAgentSearchPlanReturnsNoEvidenceForScopedMissWithoutFolderSource
 
 	execution := executor.Execute(context.Background(), plan, nil)
 
-	if execution.Response == nil || strings.Contains(execution.Response.Message, "没有可检索的本机目录") {
-		t.Fatalf("scoped miss should not return no-folder setup guidance, got %#v", execution)
+	assertLocalMachineMissMessage(t, execution.Response)
+}
+
+func assertLocalMachineMissMessage(t *testing.T, response *AgentChatResponse) {
+	t.Helper()
+	if response == nil {
+		t.Fatal("expected local-machine miss response, got nil")
 	}
-	if !strings.Contains(execution.Response.Message, "没有找到足够证据") {
-		t.Fatalf("expected no-evidence response, got %#v", execution)
+	message := response.Message
+	for _, want := range []string{
+		"本机没有找到足够证据。",
+		"本机目录",
+		"授权全磁盘访问",
+		"等待系统索引",
+		"换一个关键词继续本机搜索",
+		"添加全磁盘访问授权",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("local-machine miss message missing %q: %q", want, message)
+		}
+	}
+	for _, forbidden := range []string{
+		"LazyTool",
+		"内部数据",
+		"项目文件夹",
+		"没有可检索的本机目录",
+		"添加要搜索的本机目录",
+	} {
+		if strings.Contains(message, forbidden) {
+			t.Fatalf("local-machine miss message should not contain %q: %q", forbidden, message)
+		}
 	}
 }
