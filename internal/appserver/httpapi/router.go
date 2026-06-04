@@ -13,6 +13,7 @@ type Handlers interface {
 	DevicesBackend
 	ProcessBackend
 	TasksBackend
+	ToolsBackend
 
 	GetAgentConfig(http.ResponseWriter, *http.Request)
 	UpdateAgentConfig(http.ResponseWriter, *http.Request)
@@ -43,11 +44,6 @@ type Handlers interface {
 	RemoveAgentSession(http.ResponseWriter, *http.Request)
 	SendAgentSessionInput(http.ResponseWriter, *http.Request)
 	StopAgentSession(http.ResponseWriter, *http.Request)
-	ListTools(http.ResponseWriter, *http.Request)
-	ListToolAudit(http.ResponseWriter, *http.Request)
-	GetTool(http.ResponseWriter, *http.Request)
-	PreviewTool(http.ResponseWriter, *http.Request)
-	ExecuteTool(http.ResponseWriter, *http.Request)
 	ListProviderProtocols(http.ResponseWriter, *http.Request)
 	ListProviders(http.ResponseWriter, *http.Request)
 	CreateProvider(http.ResponseWriter, *http.Request)
@@ -118,11 +114,11 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
 	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))
 	r.Get("/api/automation/audit", ListAutomationAuditHandler(h))
-	r.Get("/api/tools", h.ListTools)
-	r.Get("/api/tools/audit", h.ListToolAudit)
-	r.Get("/api/tools/{name}", h.GetTool)
-	r.Post("/api/tools/preview", h.PreviewTool)
-	r.Post("/api/tools/execute", h.ExecuteTool)
+	r.Get("/api/tools", ListToolsHandler(h))
+	r.Get("/api/tools/audit", ListToolAuditHandler(h))
+	r.Get("/api/tools/{name}", GetToolHandler(h))
+	r.Post("/api/tools/preview", PreviewToolHandler(h))
+	r.Post("/api/tools/execute", ExecuteToolHandler(h))
 	r.Post("/api/process/{pid}/kill", KillProcessHandler(h))
 	r.Get("/api/provider-protocols", h.ListProviderProtocols)
 	r.Get("/api/providers", h.ListProviders)
