@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/ruzenie/lazy-tool/internal/agentcatalog"
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 	"github.com/ruzenie/lazy-tool/internal/appserver/httpapi"
 	"github.com/ruzenie/lazy-tool/internal/automation"
@@ -36,7 +37,7 @@ type Server struct {
 	automationBridge        *automation.Bridge
 	toolService             *tools.Service
 	agentSessions           *agenthost.Manager
-	agentCatalog            *AgentCatalogStore
+	agentCatalog            *agentcatalog.Store
 	searchStore             *search.Store
 	researchRuns            *ResearchRunStore
 	researchCache           *ResearchTTLCache
@@ -97,7 +98,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		researchRenderer:   defaultBrowserRenderer(),
 		runCancels:         map[string]context.CancelFunc{},
 	}
-	s.agentCatalog = NewAgentCatalogStore(automationDir)
+	s.agentCatalog = agentcatalog.NewStore(automationDir)
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)

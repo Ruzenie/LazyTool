@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/agent"
+	"github.com/ruzenie/lazy-tool/internal/agentcatalog"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
@@ -1018,7 +1019,7 @@ func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discus
 		}
 		provider := agent.FirstNonEmpty(effectiveDefaults.Provider, item.DefaultProvider, defaults.Provider)
 		model := agent.FirstNonEmpty(effectiveDefaults.Model, item.DefaultModel, defaults.Model)
-		systemAgent := catalogItemToDiscussionSystemAgent(item)
+		systemAgent := agentcatalog.ToSystemAgent(item)
 		participants = append(participants, discussion.Participant{
 			ID:               item.ID,
 			Name:             item.Name,
