@@ -364,7 +364,7 @@ func localSearchMissProposals(turn pipeline.Turn, route contract.AgentRoute, que
 	proposals := []contract.AgentProposal{{
 		Type:  "search.refine_local",
 		ID:    agentTurnProposalID(turn.Request.TurnID, "search-refine-local"),
-		Title: "Refine local search",
+		Title: "继续本机搜索",
 		Payload: map[string]any{
 			"control_action": contract.ControlContinueLocalSearch,
 			"query":          query,
@@ -375,7 +375,7 @@ func localSearchMissProposals(turn pipeline.Turn, route contract.AgentRoute, que
 		proposals = append(proposals, contract.AgentProposal{
 			Type:  "research.supplement",
 			ID:    agentTurnProposalID(turn.Request.TurnID, "research-supplement"),
-			Title: "Supplement with research",
+			Title: "联网补充",
 			Payload: map[string]any{
 				"control_action": contract.ControlSupplementWithResearch,
 				"query":          query,
@@ -405,9 +405,9 @@ func safeLocalSearchProposalRoute(route contract.AgentRoute) contract.AgentRoute
 
 func localSearchMissMessage(allowNetwork bool) string {
 	if allowNetwork {
-		return "Local search did not find enough evidence. You can refine the local query or explicitly supplement with research."
+		return "本机没有找到足够证据。当前可覆盖的本机结果受文件权限、全磁盘访问授权和 Spotlight 系统索引状态限制；可以换一个关键词继续本机搜索，或明确选择联网补充。"
 	}
-	return "Local search did not find enough evidence. Refine the local query and I can search locally again."
+	return "本机没有找到足够证据。当前可覆盖的本机结果受文件权限、全磁盘访问授权和 Spotlight 系统索引状态限制；可以换一个关键词继续本机搜索。"
 }
 
 func agentTurnEvidenceID(index int) string {

@@ -132,6 +132,7 @@ func TestAgentTurnSearchMissReturnsLocalRefinementOnlyByDefault(t *testing.T) {
 	if got := result.Proposals[0].Payload["control_action"]; got != contract.ControlContinueLocalSearch {
 		t.Fatalf("control_action = %#v", got)
 	}
+	assertAgentTurnLocalSearchMissMessage(t, result.Message)
 	if strings.Contains(strings.ToLower(result.Message), "research") {
 		t.Fatalf("unexpected research mention: %q", result.Message)
 	}
@@ -164,6 +165,32 @@ func TestAgentTurnSearchMissMayOfferResearchWhenExplicitlyAllowed(t *testing.T) 
 	}
 	if got := result.Proposals[1].Payload["control_action"]; got != contract.ControlSupplementWithResearch {
 		t.Fatalf("control_action = %#v", got)
+	}
+	assertAgentTurnLocalSearchMissMessage(t, result.Message)
+}
+
+func assertAgentTurnLocalSearchMissMessage(t *testing.T, message string) {
+	t.Helper()
+	for _, want := range []string{
+		"本机没有找到足够证据。",
+		"文件权限",
+		"全磁盘访问授权",
+		"Spotlight 系统索引",
+		"换一个关键词继续本机搜索",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("local search miss message missing %q: %q", want, message)
+		}
+	}
+	for _, forbidden := range []string{
+		"Local search did not find enough evidence",
+		"LazyTool",
+		"项目目录",
+		"项目文件夹",
+	} {
+		if strings.Contains(message, forbidden) {
+			t.Fatalf("local search miss message should not contain %q: %q", forbidden, message)
+		}
 	}
 }
 

@@ -315,6 +315,72 @@ struct AppAgentSearchUITests {
         #expect(event.payload?.result?.trace.first?.component == "router")
     }
 
+    @Test("agent turn search result decodes evidence proposal and trace")
+    func agentTurnSearchResultDecodesEvidenceProposalAndTrace() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-search-1-000006",
+          "turn_id":"turn-search-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:02Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-search-1",
+              "message":"本机找到了 2 条可能相关的结果。",
+              "route":{
+                "kind":"search",
+                "name":"local_machine_search",
+                "query":"预算表在哪",
+                "scope":"local",
+                "tags":["local","file"]
+              },
+              "evidence":[{
+                "id":"local-1",
+                "title":"预算表.xlsx",
+                "uri":"local://agent-turn/turn-search-1/evidence/local-1",
+                "snippet":"本机文件名匹配",
+                "source":"spotlight"
+              }],
+              "proposals":[{
+                "type":"search.select_target",
+                "id":"select-local-result",
+                "title":"选择本机结果",
+                "payload":{
+                  "control_action":"select_search_target",
+                  "targets":[{
+                    "id":"local-1",
+                    "title":"预算表.xlsx",
+                    "uri":"local://agent-turn/turn-search-1/evidence/local-1"
+                  }]
+                }
+              }],
+              "trace":[{
+                "component":"search",
+                "message":"spotlight returned local candidates",
+                "data":{"provider":"spotlight","result_count":2}
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let result = event.payload?.result
+
+        #expect(result?.route.kind == "search")
+        #expect(result?.route.scope == "local")
+        #expect(result?.evidence.first?.title == "预算表.xlsx")
+        #expect(result?.evidence.first?.uri == "local://agent-turn/turn-search-1/evidence/local-1")
+        #expect(result?.proposals.first?.type == "search.select_target")
+        #expect(result?.proposals.first?.payload["control_action"] == .string("select_search_target"))
+        #expect(result?.trace.first?.component == "search")
+        #expect(result?.trace.first?.data["provider"] == .string("spotlight"))
+        #expect(result?.trace.first?.data["result_count"] == .number(2))
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
