@@ -2,16 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"log"
-	"net/http"
 	"sync"
 
 	"github.com/gorilla/websocket"
 )
-
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true },
-}
 
 type WSMessage struct {
 	Type string `json:"type"`
@@ -97,19 +91,12 @@ func (h *WSHub) Broadcast(msg WSMessage) {
 	h.mu.RUnlock()
 }
 
-func (s *Server) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		log.Printf("ws upgrade: %v", err)
-		return
+func (s *Server) RegisterWebSocket(conn *websocket.Conn) func() {
+	if s.hub == nil {
+		s.hub = NewWSHub()
 	}
 	wc := s.hub.Add(conn)
-	defer s.hub.Remove(wc)
-
-	for {
-		_, _, err := conn.ReadMessage()
-		if err != nil {
-			break
-		}
+	return func() {
+		s.hub.Remove(wc)
 	}
 }

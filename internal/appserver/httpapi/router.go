@@ -37,7 +37,7 @@ type Handlers interface {
 	SearchFeedback(http.ResponseWriter, *http.Request)
 	AgentSessionsBackend
 	ProvidersBackend
-	HandleWebSocket(http.ResponseWriter, *http.Request)
+	WebSocketBackend
 	AgentCatalogBackend
 	ListDiscussionSessions(http.ResponseWriter, *http.Request)
 	StartDiscussion(http.ResponseWriter, *http.Request)
@@ -107,7 +107,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Put("/api/providers/{name}", UpsertProviderHandler(h))
 	r.Delete("/api/providers/{name}", DeleteProviderHandler(h))
 	r.Get("/api/providers/{name}/models", ListModelsHandler(h))
-	r.Get("/ws", h.HandleWebSocket)
+	r.Get("/ws", WebSocketHandler(h))
 	r.Get("/api/system-agents", ListSystemAgentsHandler())
 	r.Get("/api/agents", ListAgentsHandler(h))
 	r.Patch("/api/agents/{id}/enabled", SetAgentEnabledHandler(h))
