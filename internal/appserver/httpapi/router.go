@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"net/http"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 )
@@ -25,9 +23,7 @@ type Handlers interface {
 	WebSocketBackend
 	AgentCatalogBackend
 	DiscussionSessionsBackend
-	StartDiscussion(http.ResponseWriter, *http.Request)
-	StreamDiscussion(http.ResponseWriter, *http.Request)
-	CreateDiscussionArtifact(http.ResponseWriter, *http.Request)
+	DiscussionBackend
 }
 
 func NewRouter(h Handlers) *chi.Mux {
@@ -96,9 +92,9 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Delete("/api/custom-agents/{id}", DeleteCustomAgentHandler(h))
 	r.Get("/api/discussion-presets", ListDiscussionPresetsHandler())
 	r.Get("/api/discussions", ListDiscussionSessionsHandler(h))
-	r.Post("/api/discussions", h.StartDiscussion)
-	r.Post("/api/discussions/stream", h.StreamDiscussion)
-	r.Post("/api/discussions/artifacts", h.CreateDiscussionArtifact)
+	r.Post("/api/discussions", StartDiscussionHandler(h))
+	r.Post("/api/discussions/stream", StreamDiscussionHandler(h))
+	r.Post("/api/discussions/artifacts", CreateDiscussionArtifactHandler(h))
 	r.Get("/api/discussions/{id}", GetDiscussionSessionHandler(h))
 	r.Delete("/api/discussions/{id}", DeleteDiscussionSessionHandler(h))
 	r.Post("/api/discussions/{id}/messages", PostDiscussionMessageHandler(h))

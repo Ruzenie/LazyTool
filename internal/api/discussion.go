@@ -3,10 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -28,103 +26,33 @@ const (
 	// since each participant triggers an LLM call (and Room.runRound spawns one
 	// goroutine per participant). This caps per-round cost and concurrency.
 	maxDiscussionParticipants = 16
-	// maxDiscussionBodyBytes bounds request bodies so a client cannot submit an
-	// arbitrarily large payload (e.g. a huge participant list or topic).
-	maxDiscussionBodyBytes = 1 << 20 // 1 MiB
 )
-
-// decodeDiscussionBody decodes a JSON request body with a size limit applied.
-func decodeDiscussionBody(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDiscussionBodyBytes)
-	return json.NewDecoder(r.Body).Decode(dst)
-}
 
 func newDiscussionID() string {
 	n := atomic.AddUint64(&discussionIDCounter, 1)
 	return fmt.Sprintf("discussion-%s-%d", time.Now().UTC().Format("20060102150405.000000000"), n)
 }
 
-type StartDiscussionRequest struct {
-	Topic            string                         `json:"topic"`
-	Participants     []discussion.Participant       `json:"participants"`
-	MaxRounds        int                            `json:"max_rounds"`
-	PresetID         string                         `json:"preset_id"`
-	AgentIDs         []string                       `json:"agent_ids"`
-	AgentModels      map[string]AgentModelSelection `json:"agent_models"`
-	Provider         string                         `json:"provider"`
-	Model            string                         `json:"model"`
-	StageMode        string                         `json:"stage_mode"`
-	StartImmediately *bool                          `json:"start_immediately"`
-}
-
-type AgentModelSelection struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-}
-
-type DiscussionResponse struct {
-	ID               string                    `json:"id"`
-	ConsensusReached bool                      `json:"consensus_reached"`
-	ConsensusScore   float64                   `json:"consensus_score"`
-	RoundsUsed       int                       `json:"rounds_used"`
-	FinalPlan        string                    `json:"final_plan"`
-	History          []discussion.RoundMessage `json:"history"`
-}
-
-type DiscussionStreamEvent struct {
-	Type             string  `json:"type"`
-	ID               string  `json:"id,omitempty"`
-	Participant      string  `json:"participant,omitempty"`
-	Content          string  `json:"content,omitempty"`
-	Round            int     `json:"round,omitempty"`
-	ConsensusReached bool    `json:"consensus_reached,omitempty"`
-	ConsensusScore   float64 `json:"consensus_score,omitempty"`
-	RoundsUsed       int     `json:"rounds_used,omitempty"`
-	FinalPlan        string  `json:"final_plan,omitempty"`
-	Message          string  `json:"message,omitempty"`
-}
-
-type DiscussionArtifactRequest struct {
-	Topic         string                    `json:"topic"`
-	ArtifactType  string                    `json:"artifact_type"`
-	Summary       string                    `json:"summary"`
-	SolutionDraft string                    `json:"solution_draft"`
-	PlanDraft     string                    `json:"plan_draft"`
-	Messages      []discussion.RoundMessage `json:"messages"`
-	Provider      string                    `json:"provider"`
-	Model         string                    `json:"model"`
-}
-
-type DiscussionArtifactResponse struct {
-	ArtifactType string         `json:"artifact_type"`
-	Content      string         `json:"content"`
-	ContentJSON  map[string]any `json:"content_json"`
-	AgentID      string         `json:"agent_id"`
-	AgentName    string         `json:"agent_name"`
-}
-
+type AgentModelSelection = discussion.AgentModelSelection
+type StartDiscussionRequest = discussion.StartRequest
+type DiscussionResponse = discussion.Response
+type DiscussionStreamEvent = discussion.StreamEvent
+type DiscussionArtifactRequest = discussion.ArtifactRequest
+type DiscussionArtifactResponse = discussion.ArtifactResponse
 type DiscussionMessageRequest = discussion.MessageRequest
 type DiscussionMessageResponse = discussion.MessageResponse
 type DiscussionStageActionRequest = discussion.StageActionRequest
 type DiscussionStageActionResponse = discussion.StageActionResponse
 
-func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
-	var req StartDiscussionRequest
-	if err := decodeDiscussionBody(w, r, &req); err != nil {
-		http.Error(w, "invalid request", 400)
-		return
+func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) (DiscussionResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if req.StartImmediately != nil || strings.TrimSpace(req.StageMode) != "" {
-		s.CreateDiscussionSession(w, r, req)
-		return
-	}
-
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		http.Error(w, "no LLM providers configured", 503)
-		return
+		return DiscussionResponse{}, errString("no LLM providers configured")
 	}
 
 	maxRounds := req.MaxRounds
@@ -140,49 +68,39 @@ func (s *Server) StartDiscussion(w http.ResponseWriter, r *http.Request) {
 
 	participants, err := s.resolveDiscussionParticipants(req, llmClient)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return DiscussionResponse{}, err
 	}
 	for _, p := range participants {
 		room.AddParticipant(p)
 	}
 
-	result, err := room.Run(r.Context(), req.Topic)
+	result, err := room.Run(ctx, req.Topic)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
-		return
+		return DiscussionResponse{}, err
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(DiscussionResponse{
+	return DiscussionResponse{
 		ID:               newDiscussionID(),
 		ConsensusReached: result.ConsensusReached,
 		ConsensusScore:   result.ConsensusScore,
 		RoundsUsed:       result.RoundsUsed,
 		FinalPlan:        result.FinalPlan,
 		History:          result.History,
-	})
+	}, nil
 }
 
-func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
-	var req StartDiscussionRequest
-	if err := decodeDiscussionBody(w, r, &req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
+func (s *Server) StreamDiscussion(ctx context.Context, req StartDiscussionRequest, emit func(DiscussionStreamEvent)) error {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
+	if emit == nil {
+		emit = func(DiscussionStreamEvent) {}
+	}
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		http.Error(w, "no LLM providers configured", http.StatusServiceUnavailable)
-		return
-	}
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
+		return errString("no LLM providers configured")
 	}
 
 	maxRounds := req.MaxRounds
@@ -198,27 +116,20 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 
 	participants, err := s.resolveDiscussionParticipants(req, llmClient)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return err
 	}
 	for _, p := range participants {
 		room.AddParticipant(p)
 	}
 
 	id := newDiscussionID()
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	encoder := json.NewEncoder(w)
 	writeEvent := func(event DiscussionStreamEvent) {
 		event.ID = id
-		_ = encoder.Encode(event)
-		flusher.Flush()
+		emit(event)
 	}
 
 	writeEvent(DiscussionStreamEvent{Type: "started", Message: "discussion started"})
-	result, err := room.RunStream(r.Context(), req.Topic, discussion.RoomStreamCallbacks{
+	result, err := room.RunStream(ctx, req.Topic, discussion.RoomStreamCallbacks{
 		OnMessage: func(message discussion.RoundMessage) {
 			writeEvent(DiscussionStreamEvent{
 				Type:        "message",
@@ -232,8 +143,7 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		writeEvent(DiscussionStreamEvent{Type: "error", Message: err.Error()})
-		return
+		return err
 	}
 
 	writeEvent(DiscussionStreamEvent{
@@ -243,16 +153,11 @@ func (s *Server) StreamDiscussion(w http.ResponseWriter, r *http.Request) {
 		RoundsUsed:       result.RoundsUsed,
 		FinalPlan:        result.FinalPlan,
 	})
+	return nil
 }
 
-func (s *Server) CreateDiscussionSession(w http.ResponseWriter, r *http.Request, req StartDiscussionRequest) {
-	session, err := s.createDiscussionSession(r.Context(), req)
-	if err != nil {
-		http.Error(w, err.Error(), statusForCreateDiscussionSessionError(err))
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, session)
+func (s *Server) CreateDiscussionSession(ctx context.Context, req StartDiscussionRequest) (discussion.DiscussionSession, error) {
+	return s.createDiscussionSession(ctx, req)
 }
 
 func (s *Server) createDiscussionSession(ctx context.Context, req StartDiscussionRequest) (discussion.DiscussionSession, error) {
@@ -396,31 +301,25 @@ func (s *Server) DiscussionRunEvents(id, runID string) []discussion.DiscussionRu
 	return s.discussionStore().GetRun(id, runID)
 }
 
-func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request) {
-	var req DiscussionArtifactRequest
-	if err := decodeDiscussionBody(w, r, &req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
+func (s *Server) CreateDiscussionArtifact(ctx context.Context, req DiscussionArtifactRequest) (DiscussionArtifactResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
 	artifactType := strings.TrimSpace(req.ArtifactType)
 	agentID, ok := discussionArtifactAgentID(artifactType)
 	if !ok {
-		http.Error(w, "unsupported discussion artifact type", http.StatusBadRequest)
-		return
+		return DiscussionArtifactResponse{}, errString("unsupported discussion artifact type")
 	}
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" {
-		http.Error(w, "topic is required", http.StatusBadRequest)
-		return
+		return DiscussionArtifactResponse{}, errString("topic is required")
 	}
 
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		http.Error(w, "no LLM providers configured", http.StatusServiceUnavailable)
-		return
+		return DiscussionArtifactResponse{}, errString("no LLM providers configured")
 	}
 
 	defaults, err := discussionParticipantDefaults(StartDiscussionRequest{
@@ -428,14 +327,12 @@ func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request
 		Model:    req.Model,
 	}, llmClient)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return DiscussionArtifactResponse{}, err
 	}
 
 	participants, err := discussion.ParticipantsFromAgents([]string{agentID}, defaults)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return DiscussionArtifactResponse{}, err
 	}
 	participant := participants[0]
 	prompt := buildDiscussionArtifactPrompt(req)
@@ -444,20 +341,19 @@ func (s *Server) CreateDiscussionArtifact(w http.ResponseWriter, r *http.Request
 		maxTokens = 1200
 	}
 	system := fmt.Sprintf("You are %s (role: %s). %s Keep output concise and structured.", participant.Name, participant.Role, participant.System)
-	content, err := llmClient.Chat(r.Context(), participant.Provider, participant.Model, system, prompt, maxTokens)
+	content, err := llmClient.Chat(ctx, participant.Provider, participant.Model, system, prompt, maxTokens)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return DiscussionArtifactResponse{}, err
 	}
 	contentJSON := structuredArtifactContent(artifactType, content)
 
-	writeJSON(w, http.StatusOK, DiscussionArtifactResponse{
+	return DiscussionArtifactResponse{
 		ArtifactType: artifactType,
 		Content:      artifactDisplayContent(artifactType, contentJSON, content),
 		ContentJSON:  contentJSON,
 		AgentID:      agentID,
 		AgentName:    participant.Name,
-	})
+	}, nil
 }
 
 func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageActionRequest) (DiscussionStageActionResponse, bool, error) {
@@ -1737,35 +1633,4 @@ func upsertSessionArtifact(session *discussion.DiscussionSession, artifactType d
 	}
 	session.Artifacts = append(session.Artifacts, artifact)
 	return artifact
-}
-
-func statusForStageActionError(err error) int {
-	if err == nil {
-		return http.StatusOK
-	}
-	message := err.Error()
-	if strings.Contains(message, "not found") {
-		return http.StatusNotFound
-	}
-	if strings.Contains(message, "running") {
-		return http.StatusConflict
-	}
-	return http.StatusBadRequest
-}
-
-func statusForCreateDiscussionSessionError(err error) int {
-	if err == nil {
-		return http.StatusCreated
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return http.StatusRequestTimeout
-	}
-	message := err.Error()
-	if strings.Contains(message, "no LLM providers configured") || strings.Contains(message, "no available LLM provider/model configured") {
-		return http.StatusServiceUnavailable
-	}
-	if strings.Contains(message, "failed to start discussion") {
-		return http.StatusInternalServerError
-	}
-	return http.StatusBadRequest
 }

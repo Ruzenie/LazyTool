@@ -453,7 +453,7 @@ func TestStreamDiscussionExpandsPreset(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/stream", body)
 	rec := httptest.NewRecorder()
 
-	server.StreamDiscussion(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -525,7 +525,7 @@ func TestCreateDiscussionArtifactUsesSpecializedAgent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -575,7 +575,7 @@ func TestCreateDiscussionArtifactParsesStructuredJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -599,7 +599,7 @@ func TestCreateDiscussionArtifactRejectsUnknownType(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
