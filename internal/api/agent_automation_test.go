@@ -334,8 +334,11 @@ func TestAgentChatQARouteDropsDiscussionActionsFromLLMResponse(t *testing.T) {
 	if len(calls) < 2 {
 		t.Fatalf("expected route and qa llm calls, got %#v", calls)
 	}
-	if !strings.Contains(calls[1].system, "普通问答助手") {
+	if !strings.Contains(calls[1].system, "通用问答助手") {
 		t.Fatalf("qa route should use the plain qa prompt, got %q", calls[1].system)
+	}
+	if strings.Contains(calls[1].system, "LazyTool") || strings.Contains(calls[1].prompt, "当前应用知识") {
+		t.Fatalf("general qa prompt must not inject app context, system=%q prompt=%q", calls[1].system, calls[1].prompt)
 	}
 	if strings.Contains(calls[1].system, "start_discussion") || strings.Contains(calls[1].system, "automation_request") {
 		t.Fatalf("plain qa prompt must not expose action schema: %q", calls[1].system)

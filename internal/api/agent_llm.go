@@ -146,16 +146,10 @@ func (s *Server) llmAgentQAResponse(ctx context.Context, req agentapi.ChatReques
 		return agentapi.ChatResponse{}, false
 	}
 
-	system := `你是 LazyTool 的普通问答助手。直接回答用户当前问题。
+	useAppContext := qaNeedsAppContext(req)
+	system := qaSystemPrompt(useAppContext)
 
-约束：
-- 只输出自然语言答案，不要返回 JSON、Markdown 代码块或结构化动作。
-- 不要创建、打开、发起或建议 LazyTool 页面和工作流。
-- 不要提议进入 LazyTool 页面、创建协作会话、创建规则或触发自动化。
-- 除非用户明确询问如何操作 LazyTool，否则不要把回答转成产品按钮、页面跳转或任务建议。
-- 用户问概念、架构、落地方法、写作或闲聊时，给出简洁可执行的解释。`
-
-	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentPrompt(req, knowledge), 900)
+	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentQAPrompt(req, knowledge, useAppContext), 900)
 	if err != nil {
 		return agentapi.ChatResponse{}, false
 	}
@@ -171,6 +165,81 @@ func (s *Server) llmAgentQAResponse(ctx context.Context, req agentapi.ChatReques
 		Actions:  []agentapi.Action{},
 		Provider: providerName,
 	}, true
+}
+
+func qaSystemPrompt(useAppContext bool) string {
+	if useAppContext {
+		return `你是 LazyTool 的普通问答助手。直接回答用户当前问题。
+
+约束：
+- 只输出自然语言答案，不要返回 JSON 或结构化动作。
+- 可以使用简洁 Markdown；需要代码时使用 fenced code block。
+- 可以结合提供的应用知识解释 LazyTool 的能力、页面、规则、任务、搜索、讨论或自动化流程。
+- 不要声称已经创建、打开、发起或执行任何 LazyTool 页面和工作流；涉及执行时只说明用户可以怎么做。`
+	}
+	return `你是通用问答助手。直接回答用户当前问题。
+
+约束：
+- 只输出自然语言答案，不要返回 JSON 或结构化动作。
+- 可以使用简洁 Markdown；需要代码时使用 fenced code block。
+- 不要把普通概念题、架构题、写作题或闲聊自动套进某个具体产品、应用、本机工具、规则、任务或工作流。
+- 历史回答如果曾把普通问题套进产品语境，除非用户当前输入明确要求，否则忽略这种套用。
+- 用户问概念、架构、落地方法、写作或闲聊时，按问题本身给出简洁可执行的解释。`
+}
+
+func buildAgentQAPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem, includeAppContext bool) string {
+	if includeAppContext {
+		return buildAgentPrompt(req, knowledge)
+	}
+	var b strings.Builder
+	if len(req.History) > 0 {
+		b.WriteString("最近对话（仅用于理解代词和追问，不要继承未被当前输入明确要求的产品或本机语境）：\n")
+		start := len(req.History) - 8
+		if start < 0 {
+			start = 0
+		}
+		for _, item := range req.History[start:] {
+			b.WriteString(item.Role)
+			b.WriteString(": ")
+			b.WriteString(item.Content)
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n用户当前输入：")
+	b.WriteString(req.Message)
+	return b.String()
+}
+
+func qaNeedsAppContext(req agentapi.ChatRequest) bool {
+	if hasExplicitAppContext(req.Message) {
+		return true
+	}
+	message := strings.TrimSpace(req.Message)
+	if message == "" || !isShortAgentFollowup(message) {
+		return false
+	}
+	for i := len(req.History) - 1; i >= 0 && i >= len(req.History)-4; i-- {
+		if hasExplicitAppContext(req.History[i].Content) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitAppContext(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	compact := compactSemanticText(value)
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower,
+		"lazytool", "lazy tool", "偷懒工具",
+		"这个软件", "这个应用", "这个 app", "这个app",
+		"本软件", "本应用", "本 app", "本app",
+		"应用内", "app 内", "app内",
+	) || containsAny(compact,
+		"你这个工具", "这个工具怎么用", "这款工具", "这款软件", "这个产品",
+	)
 }
 
 func buildAgentPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) string {

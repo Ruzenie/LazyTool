@@ -618,11 +618,9 @@ public struct AgentHomeView: View {
     private func send() {
         let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
-        let shouldNetworkSearch = appState.agentVM.isNetworkSearchEnabled
-        appState.agentVM.isNetworkSearchEnabled = false
         Task {
             let response: AppAgentResponse?
-            if shouldNetworkSearch {
+            if appState.agentVM.isNetworkSearchEnabled {
                 response = await appState.agentVM.sendResearch(text)
             } else {
                 response = await appState.agentVM.send(text)
