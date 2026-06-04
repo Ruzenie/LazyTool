@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ruzenie/lazy-tool/internal/api"
+	"github.com/ruzenie/lazy-tool/internal/appserver"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -77,11 +77,19 @@ func main() {
 
 	go scheduler.Start(ctx)
 
-	apiServer := api.NewServer(store, bus, execMgr, api.DiscussionCfg{
-		MaxRounds:        cfg.Discussion.MaxRounds,
-		MaxTokensPerTurn: cfg.Discussion.MaxTokensPerTurn,
-		ConsensusThresh:  cfg.Discussion.ConsensusThresh,
-	}, cfg, *cfgPath, llmClient)
+	apiServer := appserver.New(appserver.Options{
+		Store:           store,
+		Bus:             bus,
+		ExecutorManager: execMgr,
+		Discussion: appserver.DiscussionConfig{
+			MaxRounds:        cfg.Discussion.MaxRounds,
+			MaxTokensPerTurn: cfg.Discussion.MaxTokensPerTurn,
+			ConsensusThresh:  cfg.Discussion.ConsensusThresh,
+		},
+		Config:     cfg,
+		ConfigPath: *cfgPath,
+		LLMClient:  llmClient,
+	})
 	httpServer := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.Server.Port),
 		Handler: apiServer.Router(),
