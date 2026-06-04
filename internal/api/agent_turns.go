@@ -5,6 +5,7 @@ import (
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	agrouter "github.com/ruzenie/lazy-tool/internal/agentruntime/router"
 )
@@ -15,7 +16,7 @@ func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest
 	reg.Register(contract.IntentKindQA, handler)
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
 	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
-	reg.Register(contract.IntentKindAction, agentTurnActionHandler{s: s})
+	reg.Register(contract.IntentKindAction, handlers.NewActionHandler(s))
 	reg.Register(contract.IntentKindDiscussion, agentTurnDiscussionHandler{s: s})
 	rt := agentruntime.New(agentruntime.RuntimeOptions{
 		Router:   agrouter.New(nil),

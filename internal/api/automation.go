@@ -44,6 +44,25 @@ func (s *Server) CreateAutomationPreview(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]automation.Preview{"preview": preview})
 }
 
+func (s *Server) PreviewAutomationAction(ctx context.Context, intent automation.Intent) (automation.Preview, error) {
+	if s == nil {
+		return automation.Preview{}, automation.ErrBridgeNotConfigured
+	}
+	if preview, handled, toolErr := s.previewAutomationTool(intent); handled {
+		if toolErr != nil {
+			return automation.Preview{}, toolErr
+		}
+		return preview, nil
+	}
+	if s.automationBridge == nil {
+		return automation.Preview{}, automation.ErrBridgeNotConfigured
+	}
+	if err := ctx.Err(); err != nil {
+		return automation.Preview{}, err
+	}
+	return s.automationBridge.Preview(intent)
+}
+
 func (s *Server) ExecuteAutomation(w http.ResponseWriter, r *http.Request) {
 	var req automationExecuteRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

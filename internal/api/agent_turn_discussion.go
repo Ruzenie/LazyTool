@@ -134,8 +134,8 @@ func (h agentTurnDiscussionHandler) startDiscussion(ctx context.Context, turn pi
 
 func discussionStartParamsForTurn(turn pipeline.Turn) contract.DiscussionStartParams {
 	params := contract.DiscussionStartParams{
-		ProposalID: firstNonEmptyActionValue(discussionTurnParam(turn, "proposal_id"), agentTurnDiscussionProposalIDFromRoute(turn)),
-		Topic:      firstNonEmptyActionValue(discussionTurnParam(turn, "topic"), turn.Route.Query, previousDiscussionRouteQuery(turn), turn.Request.Message),
+		ProposalID: firstNonEmptyDiscussionValue(discussionTurnParam(turn, "proposal_id"), agentTurnDiscussionProposalIDFromRoute(turn)),
+		Topic:      firstNonEmptyDiscussionValue(discussionTurnParam(turn, "topic"), turn.Route.Query, previousDiscussionRouteQuery(turn), turn.Request.Message),
 		PresetID:   discussionTurnParam(turn, "preset_id"),
 		AgentIDs:   discussionTurnStringSliceParam(turn, "agent_ids"),
 		MaxRounds:  discussionTurnIntParam(turn, "max_rounds"),
@@ -300,4 +300,13 @@ func agentTurnDiscussionProposalID(turnID string) string {
 		return "discussion-proposal"
 	}
 	return turnID + "-discussion-proposal"
+}
+
+func firstNonEmptyDiscussionValue(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }

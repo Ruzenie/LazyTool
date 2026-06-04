@@ -1,4 +1,4 @@
-package api
+package handlers
 
 import (
 	"context"
@@ -10,13 +10,21 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/automation"
 )
 
-const agentTurnActionPreviewCreatedEvent = "action.preview.created"
+const actionPreviewCreatedEvent = "action.preview.created"
 
-type agentTurnActionHandler struct {
-	s *Server
+type ActionPreviewer interface {
+	PreviewAutomationAction(context.Context, automation.Intent) (automation.Preview, error)
 }
 
-func (h agentTurnActionHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+type ActionHandler struct {
+	previewer ActionPreviewer
+}
+
+func NewActionHandler(previewer ActionPreviewer) ActionHandler {
+	return ActionHandler{previewer: previewer}
+}
+
+func (h ActionHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	if emit != nil {
 		emit(contract.EventPipelineStarted, map[string]any{"kind": string(contract.IntentKindAction), "handler": "action_preview"})
 	}
@@ -24,7 +32,7 @@ func (h agentTurnActionHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 	if actionIntentNeedsTarget(intent) {
 		proposal := contract.AgentProposal{
 			Type:  "action.select_target",
-			ID:    agentTurnActionProposalID(turn.Request.TurnID, "action-select-target"),
+			ID:    actionProposalID(turn.Request.TurnID, "action-select-target"),
 			Title: "选择操作目标",
 			Payload: map[string]any{
 				"capability": intent.Capability,
@@ -37,7 +45,7 @@ func (h agentTurnActionHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 			Trace:     []contract.TraceItem{{Component: "action", Message: "missing action target", Data: map[string]any{"capability": intent.Capability}}},
 		}, nil
 	}
-	preview, err := h.previewAction(intent)
+	preview, err := h.previewAction(ctx, intent)
 	if err != nil {
 		return contract.AgentTurnResult{
 			Message: "无法创建操作预览。",
@@ -54,12 +62,12 @@ func (h agentTurnActionHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 	}
 	proposal := contract.AgentProposal{
 		Type:    "action.execute",
-		ID:      agentTurnActionProposalID(turn.Request.TurnID, "action-execute"),
+		ID:      actionProposalID(turn.Request.TurnID, "action-execute"),
 		Title:   "确认执行",
 		Payload: payload,
 	}
 	if emit != nil {
-		emit(agentTurnActionPreviewCreatedEvent, map[string]any{"preview": preview, "proposal": proposal})
+		emit(actionPreviewCreatedEvent, map[string]any{"preview": preview, "proposal": proposal})
 		emit(contract.EventArtifactCreated, map[string]any{"artifact": artifact})
 		emit(contract.EventProposalCreated, map[string]any{"proposal": proposal})
 	}
@@ -80,20 +88,11 @@ func (h agentTurnActionHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 	}, nil
 }
 
-func (h agentTurnActionHandler) previewAction(intent automation.Intent) (automation.Preview, error) {
-	if h.s == nil {
+func (h ActionHandler) previewAction(ctx context.Context, intent automation.Intent) (automation.Preview, error) {
+	if h.previewer == nil {
 		return automation.Preview{}, automation.ErrBridgeNotConfigured
 	}
-	if preview, handled, toolErr := h.s.previewAutomationTool(intent); handled {
-		if toolErr != nil {
-			return automation.Preview{}, toolErr
-		}
-		return preview, nil
-	}
-	if h.s.automationBridge == nil {
-		return automation.Preview{}, automation.ErrBridgeNotConfigured
-	}
-	return h.s.automationBridge.Preview(intent)
+	return h.previewer.PreviewAutomationAction(ctx, intent)
 }
 
 func actionIntentForTurn(turn pipeline.Turn) automation.Intent {
@@ -206,16 +205,28 @@ func actionPreviewError(err error) *contract.AgentError {
 }
 
 func actionTurnParam(turn pipeline.Turn, key string) string {
-	if value := stringMapValue(turn.Route.Params, key); value != "" {
+	if value := actionStringMapValue(turn.Route.Params, key); value != "" {
 		return value
 	}
 	if turn.Request.Context != nil {
-		return stringMapValue(turn.Request.Context.Params, key)
+		return actionStringMapValue(turn.Request.Context.Params, key)
 	}
 	return ""
 }
 
-func agentTurnActionProposalID(turnID, suffix string) string {
+func actionStringMapValue(raw map[string]any, key string) string {
+	value, ok := raw[key]
+	if !ok || value == nil {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+func actionProposalID(turnID, suffix string) string {
 	turnID = strings.TrimSpace(turnID)
 	suffix = strings.TrimSpace(suffix)
 	if turnID == "" {
