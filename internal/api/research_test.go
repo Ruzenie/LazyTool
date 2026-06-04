@@ -272,7 +272,7 @@ func TestRunResearchCompletesWithAcceptedAndRejectedEvidence(t *testing.T) {
 			if event.Payload["query_count"] != 1 || event.Payload["max_fetches"] != 2 {
 				t.Fatalf("plan payload should expose visible budget info, got %#v", event.Payload)
 			}
-			if event.Payload["max_queries"] != 1 || event.Payload["max_concurrency"] != 6 || event.Payload["max_tokens"] != 2000 || event.Payload["provider_quota"] != 4 {
+			if event.Payload["max_queries"] != 1 || event.Payload["max_concurrency"] != 6 || event.Payload["max_tokens"] != 4000 || event.Payload["provider_quota"] != 6 {
 				t.Fatalf("plan payload should expose full budget info, got %#v", event.Payload)
 			}
 		}
@@ -587,6 +587,54 @@ func TestResearchPlannerUsesStructuredLLMPlanWithSourceHints(t *testing.T) {
 	}
 	if calls := llm.lastCalls(); len(calls) != 1 || !strings.Contains(calls[0].system, "查询规划器") {
 		t.Fatalf("expected one query planner LLM call, got %#v", calls)
+	}
+}
+
+func TestResearchPlannerAddsLLMEnglishCompanionQueryForChinese(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{`{
+			"goal":"调研多智能体协作框架",
+			"questions":["有哪些主流框架","如何评估协作效果"],
+			"queries":[
+				{"text":"多智能体协作框架 对比","source_hint":"article"}
+			],
+			"english_query":"comparison of multi-agent collaboration frameworks for LLM systems"
+		}`},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+
+	plan := server.planResearch(context.Background(), "对比一下多智能体协作框架", researchrun.Budget{MaxQueries: 8})
+
+	if !hasResearchPlanQuery(plan.Queries, "comparison of multi-agent collaboration frameworks for LLM systems", "") {
+		t.Fatalf("plan should include the LLM faithful English companion query: %#v", plan.Queries)
+	}
+	if plan.Queries[0].Text != "对比一下多智能体协作框架" {
+		t.Fatalf("first query should preserve the original Chinese prompt: %#v", plan.Queries)
+	}
+}
+
+func TestResearchEnglishCompanionQueryPrefersLLMTranslation(t *testing.T) {
+	// LLM 给出忠实翻译时，优先用它，不走字典桥接。
+	got := researchEnglishCompanionQuery("对比一下多智能体协作框架", "comparison of multi-agent collaboration frameworks")
+	if got != "comparison of multi-agent collaboration frameworks" {
+		t.Fatalf("should prefer the LLM English translation, got %q", got)
+	}
+	// 纯英文查询不需要英文伴随 query。
+	if got := researchEnglishCompanionQuery("compare multi-agent frameworks", ""); got != "" {
+		t.Fatalf("English-only query should not get a companion, got %q", got)
+	}
+	// LLM 把原文照抄/返回仍含中文的退化结果时，降级到字典桥接（可能为空或关键词级）。
+	degraded := researchEnglishCompanionQuery("对比一下多智能体协作框架", "对比一下多智能体协作框架")
+	if researchQueryContainsChinese(degraded) {
+		t.Fatalf("fallback companion query should not contain Chinese, got %q", degraded)
 	}
 }
 
@@ -1493,8 +1541,10 @@ func TestRunResearchFallbackReadsLowRelevanceSearchCandidatesForVerification(t *
 		t.Fatalf("relevant fetched page body should be accepted, got %#v", got)
 	}
 	events, _ := store.Events(run.ID)
-	if !hasResearchEvent(events, "research.fetch.fallback_selected") {
-		t.Fatalf("missing fallback selection diagnostic: %#v", eventTypes(events))
+	// 放宽抓取门槛后，URL/标题里命中概念词的弱候选会直接通过主门槛被抓取，
+	// 不一定再走 fallback 路径；只要相关候选被读取、且没有“相关性不足未读取”失败即可。
+	if !slices.Contains(fetched, "https://docs.example.com/agent-landing") {
+		t.Fatalf("relevant low-relevance candidate should still be fetched: %#v", fetched)
 	}
 	if hasResearchEventPayload(events, "research.error", "error", "搜索候选与问题相关性不足，未读取网页") {
 		t.Fatalf("fallback should avoid no-read failure: %#v", events)
@@ -1651,6 +1701,60 @@ func TestRunResearchRejectsNearDuplicateEvidenceWithVisibleSimilarity(t *testing
 		return
 	}
 	t.Fatalf("missing near duplicate rejection event: %#v", eventTypes(events))
+}
+
+func TestResearchAnswerVerifierScoresLongMultiCitationLinePerSentence(t *testing.T) {
+	evidence := []ResearchEvidence{
+		{
+			CitationID: 1,
+			Title:      "Hermes Agent 持久记忆与技能",
+			Domain:     "hermes.example.com",
+			SourceType: "docs",
+			Content:    strings.Repeat("Hermes Agent 支持持久记忆，能自动创建可复用技能，并通过 Telegram Discord Slack 等多平台消息网关挂载 cron 定时任务执行无人值守操作。", 4),
+		},
+		{
+			CitationID: 2,
+			Title:      "Agent 框架 GitHub Star 统计",
+			Domain:     "github.example.com",
+			SourceType: "article",
+			Content:    strings.Repeat("2026 年主流 Agent 框架在 GitHub 上的总 Star 数已超过 13.5 万，开源项目和商业平台均提供可复用的落地模板。", 4),
+		},
+	}
+	// 一行里塞多个有据事实 + 尾部多引用，旧的整行校验会把它整体压成 unsupported。
+	answer := "Hermes Agent 定位为随你成长的 AI 智能体，支持持久记忆、自动技能创建、多平台消息网关，可挂载 cron 定时任务执行无人值守操作[1]。2026 年主流框架 GitHub 总 Star 数超 13.5 万，开源项目和商业平台均已提供可复用的落地模板[2]。"
+
+	verification := verifyResearchAnswer(answer, evidence)
+	if verification.UnsupportedClaims != 0 {
+		t.Fatalf("evidence-backed sentences should not be flagged unsupported: %#v", verification)
+	}
+	if verification.SupportedClaims < 2 {
+		t.Fatalf("both cited sentences should count as supported: %#v", verification)
+	}
+	if verification.Status != "supported" {
+		t.Fatalf("status should be supported, got %s: %#v", verification.Status, verification)
+	}
+}
+
+func TestResearchAnswerVerifierStillFlagsUnrelatedSentenceInMixedLine(t *testing.T) {
+	evidence := []ResearchEvidence{
+		{
+			CitationID: 1,
+			Title:      "Hermes Agent 记忆",
+			Domain:     "hermes.example.com",
+			SourceType: "docs",
+			Content:    strings.Repeat("Hermes Agent 支持持久记忆，能自动创建可复用技能。", 6),
+		},
+	}
+	// 第一句有据，第二句引用了无关来源（臆测），逐句校验必须只放行第一句、拦下第二句。
+	answer := "Hermes Agent 支持持久记忆并能自动创建技能[1]。该系统还能完全自主完成量子计算芯片的物理制造[1]。"
+
+	verification := verifyResearchAnswer(answer, evidence)
+	if verification.SupportedClaims < 1 {
+		t.Fatalf("the grounded sentence should be supported: %#v", verification)
+	}
+	if verification.UnsupportedClaims < 1 {
+		t.Fatalf("the unrelated cited sentence must still be flagged unsupported: %#v", verification)
+	}
 }
 
 func TestResearchConflictAndVerificationReportsAreStructured(t *testing.T) {
@@ -3152,4 +3256,51 @@ func stringSliceContains(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestBridgeChineseResearchQueryToEnglish(t *testing.T) {
+	got := bridgeChineseResearchQueryToEnglish("智能体如何落地架构方案")
+	if got == "" {
+		t.Fatalf("expected an english bridge query for a Chinese query, got empty")
+	}
+	lower := strings.ToLower(got)
+	for _, want := range []string{"ai agent", "implementation"} {
+		if !strings.Contains(lower, want) {
+			t.Fatalf("bridge query %q should contain %q", got, want)
+		}
+	}
+	// 纯英文查询不需要桥接。
+	if bridged := bridgeChineseResearchQueryToEnglish("how to deploy an AI agent"); bridged != "" {
+		t.Fatalf("pure english query should not be bridged, got %q", bridged)
+	}
+}
+
+func TestResearchWeakClaimQueries(t *testing.T) {
+	report := ResearchVerificationReport{
+		UnsupportedClaimTexts: []string{"浏览器渲染能够处理所有动态页面 [1]", "短"},
+		WeakClaimTexts:        []string{"联网搜索的重试策略需要进一步验证", "浏览器渲染能够处理所有动态页面"},
+	}
+	queries := researchWeakClaimQueries(report)
+	if len(queries) == 0 {
+		t.Fatalf("expected follow-up queries from weak/unsupported claims")
+	}
+	if len(queries) > 3 {
+		t.Fatalf("follow-up queries should be capped at 3, got %d", len(queries))
+	}
+	for _, q := range queries {
+		if strings.Contains(q, "[1]") {
+			t.Fatalf("citation markers should be stripped from follow-up query %q", q)
+		}
+		if len([]rune(q)) < 6 {
+			t.Fatalf("too-short claim should be skipped, got %q", q)
+		}
+	}
+	// 去重：相同文本（去引用后）只保留一条。
+	seen := map[string]bool{}
+	for _, q := range queries {
+		if seen[q] {
+			t.Fatalf("duplicate follow-up query: %q", q)
+		}
+		seen[q] = true
+	}
 }

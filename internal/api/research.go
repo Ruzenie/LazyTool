@@ -42,9 +42,10 @@ type ResearchPlanQuery struct {
 }
 
 type llmResearchPlan struct {
-	Goal      string            `json:"goal"`
-	Questions []string          `json:"questions"`
-	Queries   []json.RawMessage `json:"queries"`
+	Goal         string            `json:"goal"`
+	Questions    []string          `json:"questions"`
+	Queries      []json.RawMessage `json:"queries"`
+	EnglishQuery string            `json:"english_query"`
 }
 
 type ResearchEvidence struct {
@@ -3118,7 +3119,11 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (rese
 		"evidence_count": len(evidence),
 		"retry":          true,
 	})
-	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport)
+	retryBudget := defaultResearchBudget(nil)
+	if s.researchDeepSearchEnabled() {
+		retryBudget = deepResearchBudget(retryBudget)
+	}
+	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport, retryBudget.MaxTokens)
 	emit("research.answer.delta", map[string]any{"text": answer, "retry": true})
 	emit("research.verification.done", map[string]any{
 		"status":                  verificationReport.Status,
@@ -3368,159 +3373,164 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		interruptedResearchRun(store, runID, err, emit)
 		return
 	}
-	for _, fetched := range fetchedResults {
-		result := fetched.Result
-		doc := fetched.Document
-		err := fetched.Err
-		if err != nil {
-			rejected++
-			emit("research.fetch.failed", map[string]any{"url": result.URL, "title": result.Title, "error": err.Error(), "search_providers": result.Providers})
-			emit("research.evidence.rejected", map[string]any{
-				"url":              result.URL,
-				"title":            result.Title,
-				"search_providers": result.Providers,
-				"reason":           err.Error(),
-			})
-			updateEvidenceStats()
-			continue
-		}
-		fetchURL := firstNonEmpty(doc.CanonicalURL, doc.URL, result.URL)
-		fetchTitle := firstNonEmpty(doc.Title, result.Title, doc.Domain, fetchURL)
-		emit("research.fetch.done", map[string]any{
-			"url":              fetchURL,
-			"title":            fetchTitle,
-			"status_code":      doc.StatusCode,
-			"content_type":     doc.ContentType,
-			"language":         doc.Language,
-			"rendered":         doc.Rendered,
-			"search_providers": result.Providers,
-		})
-		sourceType := classifyResearchSource(fetchURL)
-		sourceWeight := researchSourceWeightWithPolicy(sourceType, sourcePolicy)
-		if decision := applyResearchSourcePolicy(fetchURL, sourceType, sourcePolicy); !decision.Allowed {
-			rejected++
-			emit("research.evidence.rejected", map[string]any{
+	// ingestFetchedResults 把抓取结果转成已采纳/拒绝证据。抽成闭包以便 Phase 5 反馈轮复用，
+	// 复用同一套去重、来源策略、质量评估与统计逻辑。
+	ingestFetchedResults := func(fetchedResults []researchFetchResult) {
+		for _, fetched := range fetchedResults {
+			result := fetched.Result
+			doc := fetched.Document
+			err := fetched.Err
+			if err != nil {
+				rejected++
+				emit("research.fetch.failed", map[string]any{"url": result.URL, "title": result.Title, "error": err.Error(), "search_providers": result.Providers})
+				emit("research.evidence.rejected", map[string]any{
+					"url":              result.URL,
+					"title":            result.Title,
+					"search_providers": result.Providers,
+					"reason":           err.Error(),
+				})
+				updateEvidenceStats()
+				continue
+			}
+			fetchURL := firstNonEmpty(doc.CanonicalURL, doc.URL, result.URL)
+			fetchTitle := firstNonEmpty(doc.Title, result.Title, doc.Domain, fetchURL)
+			emit("research.fetch.done", map[string]any{
 				"url":              fetchURL,
 				"title":            fetchTitle,
-				"domain":           doc.Domain,
-				"source_type":      sourceType,
-				"source_weight":    sourceWeight,
+				"status_code":      doc.StatusCode,
 				"content_type":     doc.ContentType,
 				"language":         doc.Language,
 				"rendered":         doc.Rendered,
 				"search_providers": result.Providers,
-				"reason":           decision.Reason,
+			})
+			sourceType := classifyResearchSource(fetchURL)
+			sourceWeight := researchSourceWeightWithPolicy(sourceType, sourcePolicy)
+			if decision := applyResearchSourcePolicy(fetchURL, sourceType, sourcePolicy); !decision.Allowed {
+				rejected++
+				emit("research.evidence.rejected", map[string]any{
+					"url":              fetchURL,
+					"title":            fetchTitle,
+					"domain":           doc.Domain,
+					"source_type":      sourceType,
+					"source_weight":    sourceWeight,
+					"content_type":     doc.ContentType,
+					"language":         doc.Language,
+					"rendered":         doc.Rendered,
+					"search_providers": result.Providers,
+					"reason":           decision.Reason,
+				})
+				updateEvidenceStats()
+				continue
+			}
+			contentKey := contentFingerprint(doc.Content)
+			if contentKey != "" && seenContent[contentKey] {
+				rejected++
+				emit("research.evidence.rejected", map[string]any{
+					"url":              fetchURL,
+					"title":            fetchTitle,
+					"domain":           doc.Domain,
+					"source_type":      sourceType,
+					"source_weight":    sourceWeight,
+					"content_type":     doc.ContentType,
+					"language":         doc.Language,
+					"rendered":         doc.Rendered,
+					"search_providers": result.Providers,
+					"reason":           "duplicate content",
+				})
+				updateEvidenceStats()
+				continue
+			}
+			contentSignature := contentSimilaritySignature(doc.Content)
+			if duplicateSimilarity := maxContentSimilarity(contentSignature, seenContentSignatures); duplicateSimilarity >= 0.86 {
+				rejected++
+				emit("research.evidence.rejected", map[string]any{
+					"url":                  fetchURL,
+					"title":                fetchTitle,
+					"domain":               doc.Domain,
+					"source_type":          sourceType,
+					"source_weight":        sourceWeight,
+					"content_type":         doc.ContentType,
+					"language":             doc.Language,
+					"rendered":             doc.Rendered,
+					"search_providers":     result.Providers,
+					"reason":               "near duplicate content",
+					"duplicate_similarity": duplicateSimilarity,
+				})
+				updateEvidenceStats()
+				continue
+			}
+			score := scoreResearchEvidenceWithWeight(query, doc, sourceType, sourceWeight)
+			acceptedDomainCount := 0
+			if doc.Domain != "" {
+				acceptedDomainCount = acceptedDomainCounts[doc.Domain]
+			}
+			quality := assessResearchEvidenceQuality(query, doc, sourceType, score, acceptedDomainCount)
+			if quality.Reason != "" {
+				rejected++
+				emit("research.evidence.rejected", map[string]any{
+					"url":                 fetchURL,
+					"title":               fetchTitle,
+					"domain":              doc.Domain,
+					"source_type":         sourceType,
+					"source_weight":       sourceWeight,
+					"content_type":        doc.ContentType,
+					"language":            doc.Language,
+					"rendered":            doc.Rendered,
+					"search_providers":    result.Providers,
+					"score":               score,
+					"reason":              quality.Reason,
+					"content_length":      quality.ContentLength,
+					"matched_query_terms": quality.MatchedQueryTerms,
+				})
+				updateEvidenceStats()
+				continue
+			}
+			if contentKey != "" {
+				seenContent[contentKey] = true
+			}
+			if len(contentSignature) > 0 {
+				seenContentSignatures = append(seenContentSignatures, contentSignature)
+			}
+			evidence := ResearchEvidence{
+				ID:              "ev-" + uuid.NewString(),
+				URL:             result.URL,
+				CanonicalURL:    fetchURL,
+				Title:           fetchTitle,
+				Domain:          doc.Domain,
+				SourceType:      sourceType,
+				SourceWeight:    sourceWeight,
+				Language:        doc.Language,
+				Status:          "accepted",
+				Reason:          "fetched and extracted readable content",
+				Snippet:         firstNonEmpty(doc.Snippet, result.Snippet),
+				SearchProviders: result.Providers,
+				Score:           score,
+				Content:         doc.Content,
+			}
+			acceptedEvidence = append(acceptedEvidence, evidence)
+			if evidence.Domain != "" {
+				acceptedDomainCounts[evidence.Domain]++
+			}
+			emit("research.evidence.accepted", map[string]any{
+				"evidence_item":         evidence,
+				"url":                   evidence.CanonicalURL,
+				"title":                 evidence.Title,
+				"domain":                evidence.Domain,
+				"source_type":           evidence.SourceType,
+				"source_weight":         evidence.SourceWeight,
+				"content_type":          doc.ContentType,
+				"language":              evidence.Language,
+				"rendered":              doc.Rendered,
+				"search_providers":      evidence.SearchProviders,
+				"score":                 evidence.Score,
+				"content_length":        quality.ContentLength,
+				"matched_query_terms":   quality.MatchedQueryTerms,
+				"accepted_domain_count": acceptedDomainCounts[evidence.Domain],
 			})
 			updateEvidenceStats()
-			continue
 		}
-		contentKey := contentFingerprint(doc.Content)
-		if contentKey != "" && seenContent[contentKey] {
-			rejected++
-			emit("research.evidence.rejected", map[string]any{
-				"url":              fetchURL,
-				"title":            fetchTitle,
-				"domain":           doc.Domain,
-				"source_type":      sourceType,
-				"source_weight":    sourceWeight,
-				"content_type":     doc.ContentType,
-				"language":         doc.Language,
-				"rendered":         doc.Rendered,
-				"search_providers": result.Providers,
-				"reason":           "duplicate content",
-			})
-			updateEvidenceStats()
-			continue
-		}
-		contentSignature := contentSimilaritySignature(doc.Content)
-		if duplicateSimilarity := maxContentSimilarity(contentSignature, seenContentSignatures); duplicateSimilarity >= 0.86 {
-			rejected++
-			emit("research.evidence.rejected", map[string]any{
-				"url":                  fetchURL,
-				"title":                fetchTitle,
-				"domain":               doc.Domain,
-				"source_type":          sourceType,
-				"source_weight":        sourceWeight,
-				"content_type":         doc.ContentType,
-				"language":             doc.Language,
-				"rendered":             doc.Rendered,
-				"search_providers":     result.Providers,
-				"reason":               "near duplicate content",
-				"duplicate_similarity": duplicateSimilarity,
-			})
-			updateEvidenceStats()
-			continue
-		}
-		score := scoreResearchEvidenceWithWeight(query, doc, sourceType, sourceWeight)
-		acceptedDomainCount := 0
-		if doc.Domain != "" {
-			acceptedDomainCount = acceptedDomainCounts[doc.Domain]
-		}
-		quality := assessResearchEvidenceQuality(query, doc, sourceType, score, acceptedDomainCount)
-		if quality.Reason != "" {
-			rejected++
-			emit("research.evidence.rejected", map[string]any{
-				"url":                 fetchURL,
-				"title":               fetchTitle,
-				"domain":              doc.Domain,
-				"source_type":         sourceType,
-				"source_weight":       sourceWeight,
-				"content_type":        doc.ContentType,
-				"language":            doc.Language,
-				"rendered":            doc.Rendered,
-				"search_providers":    result.Providers,
-				"score":               score,
-				"reason":              quality.Reason,
-				"content_length":      quality.ContentLength,
-				"matched_query_terms": quality.MatchedQueryTerms,
-			})
-			updateEvidenceStats()
-			continue
-		}
-		if contentKey != "" {
-			seenContent[contentKey] = true
-		}
-		if len(contentSignature) > 0 {
-			seenContentSignatures = append(seenContentSignatures, contentSignature)
-		}
-		evidence := ResearchEvidence{
-			ID:              "ev-" + uuid.NewString(),
-			URL:             result.URL,
-			CanonicalURL:    fetchURL,
-			Title:           fetchTitle,
-			Domain:          doc.Domain,
-			SourceType:      sourceType,
-			SourceWeight:    sourceWeight,
-			Language:        doc.Language,
-			Status:          "accepted",
-			Reason:          "fetched and extracted readable content",
-			Snippet:         firstNonEmpty(doc.Snippet, result.Snippet),
-			SearchProviders: result.Providers,
-			Score:           score,
-			Content:         doc.Content,
-		}
-		acceptedEvidence = append(acceptedEvidence, evidence)
-		if evidence.Domain != "" {
-			acceptedDomainCounts[evidence.Domain]++
-		}
-		emit("research.evidence.accepted", map[string]any{
-			"evidence_item":         evidence,
-			"url":                   evidence.CanonicalURL,
-			"title":                 evidence.Title,
-			"domain":                evidence.Domain,
-			"source_type":           evidence.SourceType,
-			"source_weight":         evidence.SourceWeight,
-			"content_type":          doc.ContentType,
-			"language":              evidence.Language,
-			"rendered":              doc.Rendered,
-			"search_providers":      evidence.SearchProviders,
-			"score":                 evidence.Score,
-			"content_length":        quality.ContentLength,
-			"matched_query_terms":   quality.MatchedQueryTerms,
-			"accepted_domain_count": acceptedDomainCounts[evidence.Domain],
-		})
-		updateEvidenceStats()
 	}
+	ingestFetchedResults(fetchedResults)
 	sort.SliceStable(acceptedEvidence, func(i, j int) bool {
 		return acceptedEvidence[i].Score > acceptedEvidence[j].Score
 	})
@@ -3553,7 +3563,92 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		"notes":              conflictReport.Notes,
 	})
 	emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence)})
-	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport)
+	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
+
+	// Phase 5：反馈轮。首轮综合后若存在无支撑/弱支撑结论，且仍有时间与抓取额度，
+	// 就用这些结论文本作为补充 query，定向再检索一轮，合并新证据后只重新综合一次。
+	if weakClaims := researchWeakClaimQueries(verificationReport); len(weakClaims) > 0 &&
+		ctx.Err() == nil && providerCalls < budget.ProviderQuota && fetchAttempts < budget.MaxFetches {
+		emit("research.feedback.started", map[string]any{
+			"reason":               "supplement unsupported/weak claims",
+			"unsupported_claims":   verificationReport.UnsupportedClaims,
+			"weak_claims":          verificationReport.WeaklySupportedClaims,
+			"followup_query_count": len(weakClaims),
+		})
+		seenFetchURL := map[string]bool{}
+		for _, ev := range acceptedEvidence {
+			if key := normalizeURLForDedup(ev.CanonicalURL); key != "" {
+				seenFetchURL[key] = true
+			}
+			if key := normalizeURLForDedup(ev.URL); key != "" {
+				seenFetchURL[key] = true
+			}
+		}
+		supplementResults := []webSearchResult{}
+		supplementSeen := map[string]bool{}
+		remainingProvider := budget.ProviderQuota - providerCalls
+		for _, q := range weakClaims {
+			if remainingProvider <= 0 || ctx.Err() != nil {
+				break
+			}
+			emit("research.feedback.query.started", map[string]any{"query": q})
+			providerCalls++
+			remainingProvider--
+			found, err := provider.Search(ctx, q, budget.MaxSearchResults)
+			if err != nil {
+				emit("research.feedback.query.failed", map[string]any{"query": q, "error": err.Error()})
+				continue
+			}
+			for _, r := range found {
+				key := normalizeURLForDedup(r.URL)
+				if key == "" {
+					key = strings.ToLower(strings.TrimSpace(r.URL))
+				}
+				if key == "" || seenFetchURL[key] || supplementSeen[key] {
+					continue
+				}
+				supplementSeen[key] = true
+				supplementResults = append(supplementResults, r)
+			}
+		}
+		if len(supplementResults) > 0 && ctx.Err() == nil {
+			remainingFetch := budget.MaxFetches - fetchAttempts
+			if remainingFetch < 1 {
+				remainingFetch = 1
+			}
+			supplementTargets := selectResearchFetchTargets(query, supplementResults, remainingFetch, emit)
+			if len(supplementTargets) > 0 {
+				fetchAttempts += len(supplementTargets)
+				updateEvidenceStats()
+				before := len(acceptedEvidence)
+				ingestFetchedResults(fetchResearchDocuments(ctx, fetcher, supplementTargets, budget.MaxConcurrency))
+				if len(acceptedEvidence) > before && ctx.Err() == nil {
+					sort.SliceStable(acceptedEvidence, func(i, j int) bool {
+						return acceptedEvidence[i].Score > acceptedEvidence[j].Score
+					})
+					if len(acceptedEvidence) > budget.MaxFetches {
+						acceptedEvidence = acceptedEvidence[:budget.MaxFetches]
+					}
+					for i := range acceptedEvidence {
+						acceptedEvidence[i].CitationID = i + 1
+					}
+					conflictReport = checkResearchConflicts(acceptedEvidence)
+					emit("research.feedback.evidence.added", map[string]any{
+						"added_count":    len(acceptedEvidence) - before,
+						"evidence_count": len(acceptedEvidence),
+					})
+					emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence), "round": "feedback"})
+					answer, verificationReport = s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
+				}
+			}
+		}
+		emit("research.feedback.done", map[string]any{
+			"unsupported_claims": verificationReport.UnsupportedClaims,
+			"weak_claims":        verificationReport.WeaklySupportedClaims,
+			"evidence_count":     len(acceptedEvidence),
+		})
+	}
+
 	emit("research.answer.delta", map[string]any{"text": answer})
 	emit("research.verification.done", map[string]any{
 		"status":                  verificationReport.Status,
@@ -3746,8 +3841,14 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 	}
 
 	selectedFallback := map[string]bool{}
-	if len(targets) == 0 && len(lowRelevance) > 0 {
-		fallbackLimit := fallbackResearchFetchLimit(maxFetches)
+	// 兜底补足：即使已有部分命中，只要数量低于下限，也从低相关候选里按排序补齐，
+	// 避免“过滤太狠 → 证据太少 → 综合薄/结论缺支撑”的链路。
+	fetchFloor := researchFetchFloor(maxFetches)
+	if len(targets) < fetchFloor && len(lowRelevance) > 0 {
+		fallbackLimit := max(fetchFloor, fallbackResearchFetchLimit(maxFetches))
+		if fallbackLimit > maxFetches {
+			fallbackLimit = maxFetches
+		}
 		for _, candidate := range lowRelevance {
 			if len(targets) >= fallbackLimit {
 				break
@@ -3764,7 +3865,7 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 			emit("research.fetch.fallback_selected", map[string]any{
 				"url":              candidate.Result.URL,
 				"title":            candidate.Result.Title,
-				"reason":           "verify low-relevance search candidate",
+				"reason":           "top up below fetch floor",
 				"search_relevance": candidate.Relevance,
 				"search_providers": candidate.Result.Providers,
 			})
@@ -3808,6 +3909,21 @@ func fallbackResearchFetchLimit(maxFetches int) int {
 	return min(maxFetches, min(4, max(2, maxFetches/4)))
 }
 
+// researchFetchFloor 给一次 research 的抓取数量设一个下限，确保综合阶段有足够证据。
+func researchFetchFloor(maxFetches int) int {
+	if maxFetches <= 1 {
+		return maxFetches
+	}
+	floor := maxFetches / 2
+	if floor < 3 {
+		floor = 3
+	}
+	if floor > maxFetches {
+		floor = maxFetches
+	}
+	return floor
+}
+
 func rankResearchSearchResults(query string, results []webSearchResult) []webSearchResult {
 	ranked := append([]webSearchResult(nil), results...)
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -3825,39 +3941,41 @@ func rankResearchSearchResults(query string, results []webSearchResult) []webSea
 }
 
 func shouldFetchResearchSearchResult(query string, result webSearchResult) bool {
-	tokens := meaningfulResearchQueryTokens(query)
-	if len(tokens) == 0 {
+	concepts := meaningfulResearchConceptTokens(query)
+	if len(concepts) == 0 {
 		return true
 	}
 	if strings.TrimSpace(result.Snippet) == "" {
 		return true
 	}
-	matched := matchedResearchTextConceptCount(searchResultRelevanceText(result), tokens)
-	required := min(2, len(tokens))
-	return matched >= required && researchSearchResultRelevance(query, result) >= 0.5
+	text := searchResultRelevanceText(result)
+	matched := matchedResearchConceptTokenCount(text, concepts)
+	// 放宽抓取门槛：命中任一概念，或综合相关度达到较低阈值即抓取。
+	// 中文查询经常只能精确命中 1 个概念词，旧逻辑要求 2 个概念 + relevance>=0.5 会把大量相关页过滤掉。
+	if matched >= 1 {
+		return true
+	}
+	return researchSearchResultRelevance(query, result) >= 0.2
 }
 
 func researchSearchResultRelevance(query string, result webSearchResult) float64 {
-	tokens := meaningfulResearchQueryTokens(query)
-	if len(tokens) == 0 {
+	concepts := meaningfulResearchConceptTokens(query)
+	if len(concepts) == 0 {
 		return 1
 	}
 	text := searchResultRelevanceText(result)
-	matched := matchedResearchTextConceptCount(text, tokens)
+	matched := matchedResearchConceptTokenCount(text, concepts)
 	if matched == 0 {
 		return 0
 	}
-	score := float64(matched) / float64(len(tokens))
+	score := float64(matched) / float64(len(concepts))
 	titleText := strings.ToLower(result.Title)
-	titleMatches := matchedResearchTextConceptCount(titleText, tokens)
+	titleMatches := matchedResearchConceptTokenCount(titleText, concepts)
 	if titleMatches > 0 {
 		score += min(0.2, float64(titleMatches)*0.08)
 	}
 	if len(result.Providers) > 1 {
 		score += min(0.12, float64(len(result.Providers)-1)*0.04)
-	}
-	if matched < min(2, len(tokens)) {
-		score = min(score, 0.49)
 	}
 	if score > 1 {
 		return 1
@@ -3895,6 +4013,29 @@ func meaningfulResearchQueryTokens(query string) []string {
 	return out
 }
 
+// meaningfulResearchConceptTokens 返回“概念级”token（整词，不含 CJK 2-gram 碎片），
+// 作为相关度分母使用，避免中文查询被切成大量 bigram 后把分母撑大、relevance 永远过不了阈值。
+func meaningfulResearchConceptTokens(query string) []string {
+	raw := researchQueryConceptTokens(query)
+	out := []string{}
+	seen := map[string]bool{}
+	for _, token := range raw {
+		token = strings.ToLower(strings.TrimSpace(token))
+		if token == "" || researchQueryStopToken(token) {
+			continue
+		}
+		if seen[token] {
+			continue
+		}
+		seen[token] = true
+		out = append(out, token)
+	}
+	if len(out) > 12 {
+		return out[:12]
+	}
+	return out
+}
+
 func matchedResearchTextConceptCount(text string, tokens []string) int {
 	text = strings.ToLower(text)
 	matched := 0
@@ -3904,6 +4045,55 @@ func matchedResearchTextConceptCount(text string, tokens []string) int {
 		}
 	}
 	return matched
+}
+
+// matchedResearchConceptTokenCount 统计命中的概念数。对 CJK 长概念词，
+// 若整词不在文本中，则按其 2-gram 分片做“部分命中”判断，只要有足够分片命中即视为命中该概念，
+// 从而兼顾召回（中文换种说法）与分母稳定（按概念而非碎片计数）。
+func matchedResearchConceptTokenCount(text string, concepts []string) int {
+	text = strings.ToLower(text)
+	matched := 0
+	for _, concept := range concepts {
+		if researchConceptMatchesText(text, concept) {
+			matched++
+		}
+	}
+	return matched
+}
+
+func researchConceptMatchesText(text, concept string) bool {
+	concept = strings.ToLower(strings.TrimSpace(concept))
+	if concept == "" {
+		return false
+	}
+	if researchTextMatchesToken(text, concept) {
+		return true
+	}
+	runes := []rune(concept)
+	// 非 CJK 概念（英文词）不做分片，直接判定为未命中。
+	if researchQueryRuneClass([]rune(concept)[0]) != 2 || len(runes) < 3 {
+		return false
+	}
+	// CJK 长概念：用 2-gram 分片做部分命中。命中过半（或至少 2 片）即认为概念命中。
+	total := 0
+	hit := 0
+	for i := 0; i+2 <= len(runes); i++ {
+		total++
+		if strings.Contains(text, string(runes[i:i+2])) {
+			hit++
+		}
+	}
+	if total == 0 {
+		return false
+	}
+	need := (total + 1) / 2
+	if need < 2 {
+		need = 2
+	}
+	if need > total {
+		need = total
+	}
+	return hit >= need
 }
 
 func researchTextMatchesToken(text, token string) bool {
@@ -4134,14 +4324,14 @@ func (s *Server) researchDeepSearchEnabled() bool {
 
 func defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
 	budget := researchrun.Budget{
-		MaxQueries:       6,
-		MaxSearchResults: 24,
-		MaxFetches:       12,
+		MaxQueries:       8,
+		MaxSearchResults: 36,
+		MaxFetches:       16,
 		MaxConcurrency:   6,
-		MaxRunSeconds:    120,
-		MaxTokens:        2000,
-		ProviderQuota:    4,
-		Timeout:          120 * time.Second,
+		MaxRunSeconds:    150,
+		MaxTokens:        4000,
+		ProviderQuota:    6,
+		Timeout:          150 * time.Second,
 	}
 	if hint != nil {
 		if hint.MaxQueries > 0 {
@@ -4186,6 +4376,7 @@ func (s *Server) planResearch(ctx context.Context, query string, budget research
 	goal := query
 	questions := []string{query}
 	queries := deterministicResearchQueries(query)
+	llmEnglishQuery := ""
 	if llmPlan, ok := s.llmResearchPlan(ctx, query, budget.MaxQueries); ok {
 		if strings.TrimSpace(llmPlan.Goal) != "" {
 			goal = strings.TrimSpace(llmPlan.Goal)
@@ -4194,6 +4385,14 @@ func (s *Server) planResearch(ctx context.Context, query string, budget research
 			questions = cleanedQuestions
 		}
 		queries = append(queries, researchPlanQueriesFromRaw(llmPlan.Queries)...)
+		llmEnglishQuery = strings.TrimSpace(llmPlan.EnglishQuery)
+	}
+	// 双语检索：含中文的查询补一条英文等价 query，扩大英文资料召回。
+	// 优先用 LLM 给出的忠实英文翻译（语义完整）；LLM 不可用/未给翻译时，
+	// 降级到字典桥接 bridgeChineseResearchQueryToEnglish（关键词级兜底）。
+	// 两者都排在原始/LLM 高价值 query 之后，仅在仍有预算时占槽。
+	if englishQuery := researchEnglishCompanionQuery(query, llmEnglishQuery); englishQuery != "" {
+		queries = append(queries, ResearchPlanQuery{Text: englishQuery, SourceHint: ""})
 	}
 	queries = dedupeResearchPlanQueries(queries)
 	for i := range queries {
@@ -4235,6 +4434,152 @@ func deterministicResearchQueries(query string) []ResearchPlanQuery {
 		)
 	}
 	return queries
+}
+
+// researchEnglishCompanionQuery 为含中文的研究查询挑一条英文等价 query。
+// 优先用 LLM 给出的忠实翻译；若 LLM 未给（或退化成和原文相同），降级到字典桥接。
+// 对纯英文/无中文的查询返回空串，避免重复占用预算。
+func researchEnglishCompanionQuery(query, llmEnglishQuery string) string {
+	if !researchQueryContainsChinese(query) {
+		return ""
+	}
+	english := strings.TrimSpace(llmEnglishQuery)
+	// LLM 偶尔会把原文照抄到 english_query，或返回仍含中文的串；这类退化结果不可用，走兜底。
+	if english != "" && english != strings.TrimSpace(query) && !researchQueryContainsChinese(english) {
+		return english
+	}
+	return bridgeChineseResearchQueryToEnglish(query)
+}
+
+// researchQueryContainsChinese 判断查询里是否含有汉字（rune class 2）。
+func researchQueryContainsChinese(query string) bool {
+	for _, r := range query {
+		if researchQueryRuneClass(r) == 2 {
+			return true
+		}
+	}
+	return false
+}
+
+// bridgeChineseResearchQueryToEnglish 把含中文的查询里能识别的概念翻成英文，
+// 拼成一条英文 query。无法翻译的概念会被丢弃；若没有任何可翻译概念则返回空串。
+func bridgeChineseResearchQueryToEnglish(query string) string {
+	concepts := meaningfulResearchConceptTokens(query)
+	if len(concepts) == 0 {
+		return ""
+	}
+	hasHan := false
+	for _, r := range query {
+		if researchQueryRuneClass(r) == 2 {
+			hasHan = true
+			break
+		}
+	}
+	if !hasHan {
+		return ""
+	}
+	terms := []string{}
+	seen := map[string]bool{}
+	add := func(t string) {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			return
+		}
+		seen[t] = true
+		terms = append(terms, t)
+	}
+	for _, concept := range concepts {
+		if en, ok := researchConceptEnglishHint(concept); ok {
+			for _, t := range en {
+				add(t)
+			}
+			continue
+		}
+		// 纯英文/数字概念直接保留。
+		if len(concept) > 0 && researchQueryRuneClass([]rune(concept)[0]) == 1 {
+			add(concept)
+		}
+	}
+	if len(terms) < 2 {
+		return ""
+	}
+	if len(terms) > 8 {
+		terms = terms[:8]
+	}
+	return strings.Join(terms, " ")
+}
+
+// researchConceptEnglishHint 给常见中文概念一个英文译法。优先复用 token 展开表里的英文项。
+func researchConceptEnglishHint(concept string) ([]string, bool) {
+	concept = strings.ToLower(strings.TrimSpace(concept))
+	if concept == "" {
+		return nil, false
+	}
+	if en, ok := researchConceptEnglishDict[concept]; ok {
+		return en, true
+	}
+	english := []string{}
+	seen := map[string]bool{}
+	addEnglish := func(values []string) {
+		for _, v := range values {
+			v = strings.TrimSpace(v)
+			if v == "" || seen[strings.ToLower(v)] {
+				continue
+			}
+			seen[strings.ToLower(v)] = true
+			english = append(english, v)
+		}
+	}
+	// 先在词内做滑动窗口（2-4 rune）匹配已知词典，捕捉未分词中文串里的“智能体/大模型”等术语。
+	runes := []rune(concept)
+	for size := 4; size >= 2; size-- {
+		for i := 0; i+size <= len(runes); i++ {
+			if en, ok := researchConceptEnglishDict[string(runes[i:i+size])]; ok {
+				addEnglish(en)
+			}
+		}
+	}
+	// 退而求其次：从 2-gram 展开表里收集英文项。
+	for i := 0; i+2 <= len(runes); i++ {
+		for _, exp := range researchQueryTokenExpansions(string(runes[i : i+2])) {
+			exp = strings.TrimSpace(exp)
+			if exp == "" || seen[strings.ToLower(exp)] {
+				continue
+			}
+			if len([]rune(exp)) > 0 && researchQueryRuneClass([]rune(exp)[0]) == 1 {
+				seen[strings.ToLower(exp)] = true
+				english = append(english, exp)
+			}
+		}
+	}
+	if len(english) == 0 {
+		return nil, false
+	}
+	return english, true
+}
+
+var researchConceptEnglishDict = map[string][]string{
+	"智能体":  {"AI agent"},
+	"智能代理": {"AI agent"},
+	"大模型":  {"large language model", "LLM"},
+	"语言模型": {"language model"},
+	"落地":   {"implementation", "production"},
+	"部署":   {"deployment"},
+	"架构":   {"architecture"},
+	"方案":   {"solution"},
+	"案例":   {"case study"},
+	"实践":   {"best practices"},
+	"工作流":  {"workflow"},
+	"工具":   {"tools"},
+	"评估":   {"evaluation"},
+	"企业":   {"enterprise"},
+	"开源":   {"open source"},
+	"框架":   {"framework"},
+	"性能":   {"performance"},
+	"优化":   {"optimization"},
+	"对比":   {"comparison"},
+	"教程":   {"tutorial"},
+	"原理":   {"how it works", "principle"},
 }
 
 func wantsAgentImplementationResearch(lower string) bool {
@@ -4367,15 +4712,24 @@ func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries i
 		return llmResearchPlan{}, false
 	}
 	system := `你是 LazyTool 联网研究的查询规划器。只返回 JSON，不要 Markdown。
-格式：{"goal":"研究目标","questions":["子问题1","子问题2"],"queries":[{"text":"query1","source_hint":"paper|github|docs|official|product|article|community"}]}
+格式：{"goal":"研究目标","questions":["子问题1","子问题2"],"queries":[{"text":"query1","source_hint":"paper|github|docs|official|product|article|community"}],"english_query":"faithful English translation of the user's query"}
 要求：
 - 生成适合搜索引擎的短 query。
 - 保留用户核心意图。
 - 中英文可混合，必要时加入英文术语。
+- 当用户问题包含中文时，english_query 必须是这条问题的忠实、自然的英文翻译（不是关键词堆砌），用于检索英文资料；若用户问题本身已是英文，english_query 留空。
 - source_hint 只能使用 paper、github、docs、official、product、article、community 之一；不确定就留空。
 - 最多生成 ` + strconv.Itoa(maxQueries) + ` 条。
 - 不要回答问题。`
-	text, err := llmClient.Chat(ctx, providerName, model, system, "用户问题："+query, 260)
+	// 规划输出 token 随 query 数放大，避免子问题/英文术语 query 被截断。
+	planTokens := 200 + maxQueries*80
+	if planTokens < 320 {
+		planTokens = 320
+	}
+	if planTokens > 1200 {
+		planTokens = 1200
+	}
+	text, err := llmClient.Chat(ctx, providerName, model, system, "用户问题："+query, planTokens)
 	if err != nil {
 		return llmResearchPlan{}, false
 	}
@@ -4383,7 +4737,7 @@ func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries i
 	if err := json.Unmarshal([]byte(extractJSONObject(text)), &parsed); err != nil {
 		return llmResearchPlan{}, false
 	}
-	return parsed, len(parsed.Queries) > 0 || strings.TrimSpace(parsed.Goal) != "" || len(cleanResearchQuestions(parsed.Questions)) > 0
+	return parsed, len(parsed.Queries) > 0 || strings.TrimSpace(parsed.Goal) != "" || strings.TrimSpace(parsed.EnglishQuery) != "" || len(cleanResearchQuestions(parsed.Questions)) > 0
 }
 
 func (s *Server) webSearchProvider() webSearchProvider {
@@ -4606,7 +4960,7 @@ func (s *Server) researchSourcePolicy() config.ResearchSourcePolicyConfig {
 	return policy
 }
 
-func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence) string {
+func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, maxTokens int) string {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	var providerName, model string
@@ -4617,32 +4971,66 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 	if llmClient == nil || providerName == "" || model == "" {
 		return fallbackResearchAnswer(query, evidence)
 	}
+	// 综合输出预算：与本次 run 的 token 预算挂钩，避免被硬编码上限截断成“结论缺支撑”的薄答案。
+	synthTokens := researchSynthesisTokens(maxTokens)
+	// 单条证据摘录长度也随预算放大，保证综合器有足够上下文支撑结论。
+	excerptLimit := researchEvidenceExcerptLimit(maxTokens)
 	var b strings.Builder
 	for _, item := range evidence {
 		fmt.Fprintf(&b, "[%d] %s (%s)\n", item.CitationID, item.Title, firstNonEmpty(item.CanonicalURL, item.URL))
 		excerpt := item.Content
-		if len(excerpt) > 1400 {
-			excerpt = excerpt[:1400] + "\n..."
+		if len([]rune(excerpt)) > excerptLimit {
+			excerpt = string([]rune(excerpt)[:excerptLimit]) + "\n..."
 		}
 		fmt.Fprintf(&b, "%s\n\n", excerpt)
 	}
 	system := `你是 LazyTool 的联网研究综合器。请只基于给定证据回答用户。
-要求：
+证据以「[编号] 标题 (URL)」开头，后跟该来源正文。引用规则是硬性要求：
+- 每个 [n] 必须是上面证据清单里真实存在的编号；严禁编造或猜测不存在的编号。
+- 句子里的 [n] 必须由第 n 条证据正文直接支撑；某句若无任何证据支撑，就不要写它，或写出来但不加引用（不要硬凑引用）。
+- 一个断句尽量只承载一个事实并就近标注它的来源 [n]，不要把多个不相关事实塞进一句再笼统挂一串引用。
+其他要求：
 - 结论先行。
 - 需要时按产品方案、技术方案、学术/论文调研、风险和下一步组织。
-- 关键事实后用 [n] 引用证据编号。
-- 不要编造证据外事实；证据不足要明说。
+- 不要编造证据外事实；证据不足要明说，但已有证据支持的结论要充分展开，不要无谓收缩。
 - 不要输出 JSON。`
 	prompt := "用户问题：" + query + "\n\n证据：\n" + b.String() + "\n请给出中文回答。"
-	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 1200)
+	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, synthTokens)
 	if err != nil {
 		return fallbackResearchAnswer(query, evidence)
 	}
 	return strings.TrimSpace(text)
 }
 
-func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, conflictReport ResearchConflictReport) (string, ResearchVerificationReport) {
-	answer := s.synthesizeResearchAnswer(ctx, query, evidence)
+// researchSynthesisTokens 把 run 的 token 预算映射到综合调用的输出上限。
+func researchSynthesisTokens(budgetTokens int) int {
+	if budgetTokens <= 0 {
+		budgetTokens = 4000
+	}
+	out := budgetTokens
+	if out < 1200 {
+		out = 1200
+	}
+	if out > 8000 {
+		out = 8000
+	}
+	return out
+}
+
+// researchEvidenceExcerptLimit 给单条证据摘录一个随预算缩放的 rune 上限。
+func researchEvidenceExcerptLimit(budgetTokens int) int {
+	switch {
+	case budgetTokens >= 8000:
+		return 4000
+	case budgetTokens >= 4000:
+		return 3000
+	default:
+		return 2000
+	}
+}
+
+func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, conflictReport ResearchConflictReport, maxTokens int) (string, ResearchVerificationReport) {
+	answer := s.synthesizeResearchAnswer(ctx, query, evidence, maxTokens)
 	if strings.TrimSpace(answer) == "" {
 		answer = fallbackResearchAnswer(query, evidence)
 	}
@@ -5215,6 +5603,49 @@ func appendResearchQueryToken(tokens []string, token string, tokenClass int) []s
 	return tokens
 }
 
+// researchQueryConceptTokens 与 researchQueryTokens 相同的分词方式，但不对 CJK 串做 2-gram 展开，
+// 只保留整词（含较长 CJK 串）。用于相关度的分母，避免中文被碎片化。
+func researchQueryConceptTokens(query string) []string {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return nil
+	}
+	tokens := []string{}
+	var b strings.Builder
+	currentClass := 0
+	flush := func() {
+		token := strings.TrimSpace(b.String())
+		b.Reset()
+		if token == "" {
+			currentClass = 0
+			return
+		}
+		runes := []rune(token)
+		if len(runes) >= 2 {
+			tokens = append(tokens, token)
+		}
+		currentClass = 0
+	}
+	for _, r := range query {
+		runeClass := researchQueryRuneClass(r)
+		if runeClass == 0 {
+			flush()
+			continue
+		}
+		if currentClass != 0 && currentClass != runeClass {
+			flush()
+		}
+		currentClass = runeClass
+		b.WriteRune(r)
+	}
+	flush()
+	tokens = uniqueStrings(tokens)
+	if len(tokens) > 24 {
+		return tokens[:24]
+	}
+	return tokens
+}
+
 func checkResearchConflicts(evidence []ResearchEvidence) ResearchConflictReport {
 	report := ResearchConflictReport{
 		Status:      "agreement_limited",
@@ -5588,6 +6019,33 @@ func verifyResearchAnswer(answer string, evidence []ResearchEvidence) ResearchVe
 
 var citationRefRe = regexp.MustCompile(`\[(\d+)\]`)
 
+// researchWeakClaimQueries 从校验报告里挑出无支撑/弱支撑结论文本，整理成补充检索 query。
+// 优先无支撑结论；去掉引用标记，做长度裁剪与去重，最多返回 3 条，控制额外检索成本。
+func researchWeakClaimQueries(report ResearchVerificationReport) []string {
+	raw := append(append([]string{}, report.UnsupportedClaimTexts...), report.WeakClaimTexts...)
+	queries := []string{}
+	seen := map[string]bool{}
+	for _, text := range raw {
+		text = strings.TrimSpace(stripResearchCitations(text))
+		if len([]rune(text)) < 6 {
+			continue
+		}
+		if len([]rune(text)) > 60 {
+			text = string([]rune(text)[:60])
+		}
+		key := strings.ToLower(text)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		queries = append(queries, text)
+		if len(queries) >= 3 {
+			break
+		}
+	}
+	return queries
+}
+
 func applyResearchCitationPolicy(answer string, evidence []ResearchEvidence) (string, ResearchCitationPolicyReport) {
 	validCitations := map[int]bool{}
 	for _, item := range evidence {
@@ -5718,16 +6176,66 @@ func checkResearchAnswerClaims(answer string, evidenceByCitation map[int]Researc
 		if isResearchVerifierProcessLine(line) {
 			continue
 		}
-		if len([]rune(line)) < 12 {
+		// 逐句校验：一行常常塞多个独立结论 + 一组尾部引用（如「…[2][5]」）。
+		// 整行打散成 token 去比对会让分母虚高、相似度被稀释，导致有据结论被误判为弱/无支撑。
+		// 拆成句子后，每句单独跟它自己（或同行尾部）的引用算重叠，判定更贴近真实支撑度。
+		lineCitations := researchLineCitationIDs(line, evidenceByCitation)
+		sentences := splitResearchClaimSentences(line)
+		if len(sentences) == 0 {
+			if len([]rune(line)) < 6 {
+				continue
+			}
+			checks = append(checks, checkResearchAnswerClaim(line, lineCitations, evidenceByCitation))
 			continue
 		}
-		checks = append(checks, checkResearchAnswerClaim(line, evidenceByCitation))
+		for _, sentence := range sentences {
+			if len([]rune(strings.TrimSpace(stripResearchCitations(sentence)))) < 6 {
+				continue
+			}
+			// 句内自带引用优先；没有就回退到整行尾部引用（中文常把引用放在段末）。
+			sentCitations := researchLineCitationIDs(sentence, evidenceByCitation)
+			if len(sentCitations) == 0 {
+				sentCitations = lineCitations
+			}
+			checks = append(checks, checkResearchAnswerClaim(sentence, sentCitations, evidenceByCitation))
+		}
 	}
 	if len(checks) == 0 && strings.TrimSpace(answer) != "" {
-		checks = append(checks, researchAnswerClaimCheck{Text: clampResearchText(answer, 180), Status: "unsupported"})
+		// 没有抽出任何可校验句子。若全文确实带了有效引用，按弱支撑处理而非直接判无支撑，
+		// 避免把“结构紧凑但有引用”的答案误报为缺乏证据。
+		status := "unsupported"
+		if citationRefRe.MatchString(answer) {
+			status = "weak"
+		}
+		checks = append(checks, researchAnswerClaimCheck{Text: clampResearchText(answer, 180), Status: status})
 	}
 	return checks
 }
+
+// splitResearchClaimSentences 把答案里的一行拆成可独立校验的结论句。
+// 与 splitResearchEvidenceSentences 不同：这里保留引用标记（校验需要按句取引用），
+// 且不丢弃短句（中文结论常很短但仍是独立断言）。
+func splitResearchClaimSentences(line string) []string {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return nil
+	}
+	parts := researchClaimSentenceSplitRe.Split(line, -1)
+	sentences := []string{}
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		sentences = append(sentences, part)
+		if len(sentences) >= 60 {
+			break
+		}
+	}
+	return sentences
+}
+
+var researchClaimSentenceSplitRe = regexp.MustCompile(`[。！？!?；;]+|\.\s+`)
 
 func isResearchVerifierProcessLine(line string) bool {
 	line = strings.TrimSpace(line)
@@ -5737,8 +6245,7 @@ func isResearchVerifierProcessLine(line string) bool {
 		strings.Contains(strings.ToLower(line), "completed online research")
 }
 
-func checkResearchAnswerClaim(line string, evidenceByCitation map[int]ResearchEvidence) researchAnswerClaimCheck {
-	citations := researchLineCitationIDs(line, evidenceByCitation)
+func checkResearchAnswerClaim(line string, citations []int, evidenceByCitation map[int]ResearchEvidence) researchAnswerClaimCheck {
 	check := researchAnswerClaimCheck{
 		Text:      clampResearchText(stripResearchCitations(line), 180),
 		Status:    "unsupported",
@@ -5749,6 +6256,7 @@ func checkResearchAnswerClaim(line string, evidenceByCitation map[int]ResearchEv
 	}
 	claimTokens := researchClaimTopicTokens(line)
 	if len(claimTokens) == 0 {
+		// 没有可比对的主题 token，但既然带了有效引用，至少算弱支撑，不再直接判为无支撑。
 		check.Status = "weak"
 		return check
 	}
@@ -5763,8 +6271,11 @@ func checkResearchAnswerClaim(line string, evidenceByCitation map[int]ResearchEv
 			bestSimilarity = similarity
 		}
 	}
+	// 阈值放宽：中文结论经常很短、token 少，旧的“>=3 overlap 才算支撑”过于苛刻，
+	// 导致大量有引用、且与证据共享主题的结论被误判。
+	// 但仍保留“零重叠=无支撑”，以便抓出引用了无关来源的臆测结论。
 	switch {
-	case bestOverlap >= 3 || (bestOverlap >= 2 && bestSimilarity >= 0.18):
+	case bestOverlap >= 2 || (bestOverlap >= 1 && bestSimilarity >= 0.12):
 		check.Status = "supported"
 	case bestOverlap >= 1:
 		check.Status = "weak"

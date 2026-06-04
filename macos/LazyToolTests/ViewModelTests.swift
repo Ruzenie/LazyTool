@@ -2538,7 +2538,7 @@ struct MarkdownBlockTests {
         guard case .bullet = blocks[2], case .bullet = blocks[3] else {
             Issue.record("expected two bullets"); return
         }
-        guard case let .numbered(n, _) = blocks[4] else {
+        guard case let .numbered(_, n, _) = blocks[4] else {
             Issue.record("expected numbered, got \(blocks[4])"); return
         }
         #expect(n == 1)
