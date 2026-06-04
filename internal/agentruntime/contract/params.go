@@ -25,6 +25,25 @@ type ActionParams struct {
 	DeviceID   string `json:"device_id,omitempty"`
 }
 
+type ActionPreviewParams struct {
+	PreviewID            string `json:"preview_id,omitempty"`
+	Capability           string `json:"capability,omitempty"`
+	Target               string `json:"target,omitempty"`
+	Risk                 string `json:"risk,omitempty"`
+	RequiresConfirmation bool   `json:"requires_confirmation"`
+}
+
+type ActionExecuteParams struct {
+	PreviewID string `json:"preview_id,omitempty"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+type ActionRiskParams struct {
+	Risk                 string `json:"risk,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	RequiresConfirmation bool   `json:"requires_confirmation"`
+}
+
 type DiscussionParams struct {
 	Topic     string   `json:"topic,omitempty"`
 	PresetID  string   `json:"preset_id,omitempty"`
@@ -179,6 +198,62 @@ func (p ActionParams) ToMap() map[string]any {
 	if p.DeviceID != "" {
 		out["device_id"] = p.DeviceID
 	}
+	return out
+}
+
+func (p ActionPreviewParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.PreviewID); value != "" {
+		out["preview_id"] = value
+	}
+	if value := strings.TrimSpace(p.Capability); value != "" {
+		out["capability"] = value
+	}
+	if value := strings.TrimSpace(p.Target); value != "" {
+		out["target"] = value
+	}
+	if value := strings.TrimSpace(p.Risk); value != "" {
+		out["risk"] = value
+	}
+	out["requires_confirmation"] = p.RequiresConfirmation
+	return out
+}
+
+func (p ActionPreviewParams) Validate() error {
+	if strings.TrimSpace(p.PreviewID) == "" {
+		return fmt.Errorf("preview_id is required")
+	}
+	return nil
+}
+
+func (p ActionExecuteParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.PreviewID); value != "" {
+		out["preview_id"] = value
+	}
+	out["confirmed"] = p.Confirmed
+	return out
+}
+
+func (p ActionExecuteParams) Validate() error {
+	if strings.TrimSpace(p.PreviewID) == "" {
+		return fmt.Errorf("preview_id is required")
+	}
+	if !p.Confirmed {
+		return fmt.Errorf("confirmed must be true")
+	}
+	return nil
+}
+
+func (p ActionRiskParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.Risk); value != "" {
+		out["risk"] = value
+	}
+	if value := strings.TrimSpace(p.Reason); value != "" {
+		out["reason"] = value
+	}
+	out["requires_confirmation"] = p.RequiresConfirmation
 	return out
 }
 

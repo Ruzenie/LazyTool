@@ -45,6 +45,68 @@ func TestActionParamsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestActionPreviewParamsToMapAndValidate(t *testing.T) {
+	params := ActionPreviewParams{
+		PreviewID:            "preview-1",
+		Capability:           "macos.open_app",
+		Target:               "飞书",
+		Risk:                 "low",
+		RequiresConfirmation: true,
+	}
+	if err := params.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw := params.ToMap()
+	if raw["preview_id"] != "preview-1" ||
+		raw["capability"] != "macos.open_app" ||
+		raw["target"] != "飞书" ||
+		raw["risk"] != "low" ||
+		raw["requires_confirmation"] != true {
+		t.Fatalf("raw = %#v", raw)
+	}
+}
+
+func TestActionPreviewParamsRejectsMissingPreviewID(t *testing.T) {
+	params := ActionPreviewParams{
+		Capability:           "macos.open_app",
+		Target:               "飞书",
+		Risk:                 "low",
+		RequiresConfirmation: true,
+	}
+	err := params.Validate()
+	if err == nil {
+		t.Fatal("expected missing preview id error")
+	}
+	if err.Error() != "preview_id is required" {
+		t.Fatalf("error = %q", err.Error())
+	}
+}
+
+func TestActionExecuteParamsRequiresPreviewIDAndConfirmation(t *testing.T) {
+	params := ActionExecuteParams{PreviewID: "preview-1", Confirmed: true}
+	if err := params.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	raw := params.ToMap()
+	if raw["preview_id"] != "preview-1" || raw["confirmed"] != true {
+		t.Fatalf("raw = %#v", raw)
+	}
+
+	if err := (ActionExecuteParams{Confirmed: true}).Validate(); err == nil || err.Error() != "preview_id is required" {
+		t.Fatalf("missing preview id error = %v", err)
+	}
+	if err := (ActionExecuteParams{PreviewID: "preview-1"}).Validate(); err == nil || err.Error() != "confirmed must be true" {
+		t.Fatalf("missing confirmation error = %v", err)
+	}
+}
+
+func TestActionRiskParamsToMap(t *testing.T) {
+	raw := ActionRiskParams{Risk: "medium", Reason: "requires app focus", RequiresConfirmation: true}.ToMap()
+	if raw["risk"] != "medium" || raw["reason"] != "requires app focus" || raw["requires_confirmation"] != true {
+		t.Fatalf("raw = %#v", raw)
+	}
+}
+
 func TestDecodeActionParamsNilInput(t *testing.T) {
 	decoded, err := DecodeActionParams(nil)
 	if err != nil {
