@@ -5,6 +5,10 @@ package search
 import "context"
 
 func NewSpotlightSearchProvider() LocalFileSearchProvider {
+	return NewSpotlightSearchProviderWithOptions(SpotlightSearchOptions{})
+}
+
+func NewSpotlightSearchProviderWithOptions(SpotlightSearchOptions) LocalFileSearchProvider {
 	return unsupportedSpotlightSearchProvider{}
 }
 
