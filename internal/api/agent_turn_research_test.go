@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -182,6 +183,47 @@ func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing
 	store.mu.RUnlock()
 	if runCount != 0 || called {
 		t.Fatalf("cancelled handler created runCount=%d called=%v", runCount, called)
+	}
+}
+
+func TestProjectResearchEventToAgentTurnEventPreservesAcceptedEvidencePayload(t *testing.T) {
+	researchEvent := ResearchEvent{
+		ID:       "evt-research-1",
+		RunID:    "research-run-1",
+		Type:     "research.evidence.accepted",
+		Sequence: 7,
+		Payload: map[string]any{
+			"evidence_item": ResearchEvidence{
+				ID:         "ev-1",
+				URL:        "https://docs.example.com/research",
+				Title:      "Research Docs",
+				Domain:     "docs.example.com",
+				SourceType: "docs",
+				Status:     "accepted",
+				Score:      0.82,
+				CitationID: 3,
+			},
+			"url":         "https://docs.example.com/research",
+			"title":       "Research Docs",
+			"citation_id": 3,
+		},
+	}
+
+	event := projectResearchEventToAgentTurnEvent("turn-1", researchEvent)
+	if event.ProtocolVersion != contract.ProtocolVersionV2 || event.TurnID != "turn-1" || event.Type != "research.evidence.accepted" {
+		t.Fatalf("event = %#v", event)
+	}
+	if event.Payload["research_run_id"] != "research-run-1" || event.Payload["research_event_id"] != "evt-research-1" || event.Payload["citation_id"] != 3 {
+		t.Fatalf("payload = %#v", event.Payload)
+	}
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"citation_id":3`, `"evidence_item"`, `"research_run_id":"research-run-1"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("projected event lost %s: %s", want, data)
+		}
 	}
 }
 

@@ -100,6 +100,35 @@ func emitAgentTurnResearchEvent(emit pipeline.EventSink, eventType string, paylo
 	}
 }
 
+func projectResearchEventToAgentTurnEvent(turnID string, event ResearchEvent) contract.AgentTurnEvent {
+	payload := map[string]any{
+		"research_run_id":     event.RunID,
+		"research_event_id":   event.ID,
+		"research_sequence":   event.Sequence,
+		"research_event_type": event.Type,
+	}
+	for key, value := range event.Payload {
+		payload[key] = value
+	}
+	eventID := strings.TrimSpace(event.ID)
+	if eventID == "" {
+		eventID = fmt.Sprintf("research-%06d", event.Sequence)
+	}
+	turnID = strings.TrimSpace(turnID)
+	if turnID != "" {
+		eventID = turnID + "-" + eventID
+	}
+	return contract.AgentTurnEvent{
+		ProtocolVersion: contract.ProtocolVersionV2,
+		EventID:         eventID,
+		TurnID:          turnID,
+		Sequence:        event.Sequence,
+		CreatedAt:       event.CreatedAt,
+		Type:            event.Type,
+		Payload:         payload,
+	}
+}
+
 func agentTurnResearchHistory(messages []contract.AgentMessage) []AgentChatMessage {
 	history := make([]AgentChatMessage, 0, len(messages))
 	for _, message := range messages {

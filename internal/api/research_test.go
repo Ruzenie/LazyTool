@@ -1706,6 +1706,40 @@ func TestResearchRunEventsEndpointStreamsExistingEvents(t *testing.T) {
 	}
 }
 
+func TestResearchRunEventsEndpointKeepsTerminalEvents(t *testing.T) {
+	for _, terminal := range []string{"research.error", "research.cancelled"} {
+		t.Run(terminal, func(t *testing.T) {
+			store := NewResearchRunStore()
+			server := &Server{researchRuns: store}
+			router := server.Router()
+			run := store.Create(ResearchRunCreateRequest{Query: "test"})
+			store.Append(run.ID, "research.started", map[string]any{"query": "test"})
+			store.Append(run.ID, terminal, map[string]any{"summary": terminal})
+
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/research/runs/"+run.ID+"/events", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var types []string
+			scanner := bufio.NewScanner(rec.Body)
+			for scanner.Scan() {
+				var event ResearchEvent
+				if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+					t.Fatalf("invalid event line %q: %v", scanner.Text(), err)
+				}
+				types = append(types, event.Type)
+			}
+			if err := scanner.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if len(types) != 2 || types[0] != "research.started" || types[1] != terminal {
+				t.Fatalf("types=%v", types)
+			}
+		})
+	}
+}
+
 func TestCancelResearchRunEndpointCallsCancel(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{researchRuns: store}
