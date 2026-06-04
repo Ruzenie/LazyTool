@@ -23,29 +23,30 @@ import (
 )
 
 type Server struct {
-	store              *core.Store
-	bus                *core.EventBus
-	execMgr            *executors.Manager
-	hub                *WSHub
-	discussionCfg      DiscussionCfg
-	discussionSessions *discussion.SessionStore
-	llmClient          discussion.LLMClient
-	cfg                *config.Config
-	cfgPath            string
-	cfgMu              sync.RWMutex
-	automationBridge   *automation.Bridge
-	toolService        *tools.Service
-	agentSessions      *agenthost.Manager
-	agentCatalog       *AgentCatalogStore
-	searchStore        *search.Store
-	researchRuns       *ResearchRunStore
-	researchCache      *ResearchTTLCache
-	researchCacheMu    sync.Mutex
-	researchRunner     func(context.Context, string, ResearchRunCreateRequest)
-	researchProvider   webSearchProvider
-	researchFetcher    webFetcherClient
-	researchRenderer   browserRenderClient
-	cancel             context.CancelFunc
+	store                   *core.Store
+	bus                     *core.EventBus
+	execMgr                 *executors.Manager
+	hub                     *WSHub
+	discussionCfg           DiscussionCfg
+	discussionSessions      *discussion.SessionStore
+	llmClient               discussion.LLMClient
+	cfg                     *config.Config
+	cfgPath                 string
+	cfgMu                   sync.RWMutex
+	automationBridge        *automation.Bridge
+	toolService             *tools.Service
+	agentSessions           *agenthost.Manager
+	agentCatalog            *AgentCatalogStore
+	searchStore             *search.Store
+	researchRuns            *ResearchRunStore
+	researchCache           *ResearchTTLCache
+	researchCacheMu         sync.Mutex
+	researchRunner          func(context.Context, string, ResearchRunCreateRequest)
+	researchProvider        webSearchProvider
+	researchFetcher         webFetcherClient
+	researchRenderer        browserRenderClient
+	localFileSearchProvider search.LocalFileSearchProvider
+	cancel                  context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
 	// actually stop the in-flight background run (and its LLM calls).
