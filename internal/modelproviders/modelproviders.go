@@ -1,0 +1,174 @@
+package modelproviders
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+
+	"github.com/ruzenie/lazy-tool/internal/config"
+)
+
+type ProtocolInfo struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+type ConfigResponse struct {
+	Name             string   `json:"name"`
+	APIKeyConfigured bool     `json:"api_key_configured"`
+	BaseURL          string   `json:"base_url"`
+	DefaultModel     string   `json:"default_model"`
+	Protocol         string   `json:"protocol"`
+	Models           []string `json:"models"`
+	Available        bool     `json:"available"`
+}
+
+type UpsertRequest struct {
+	Name              string   `json:"name"`
+	APIKey            *string  `json:"api_key"`
+	ClearAPIKey       bool     `json:"clear_api_key"`
+	BaseURL           string   `json:"base_url"`
+	DefaultModel      string   `json:"default_model"`
+	Protocol          string   `json:"protocol"`
+	Models            []string `json:"models"`
+	SetAsAgentDefault bool     `json:"set_as_agent_default"`
+}
+
+type ProbeModelsRequest struct {
+	APIKey   string `json:"api_key"`
+	BaseURL  string `json:"base_url"`
+	Protocol string `json:"protocol"`
+}
+
+var (
+	ErrInvalidInput     = errors.New("invalid provider input")
+	ErrProviderExists   = errors.New("provider already exists")
+	ErrProviderNotFound = errors.New("provider not found")
+	ErrNoLLMProviders   = errors.New("no LLM providers configured")
+
+	providerNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+)
+
+type InvalidInputError struct {
+	Message string
+}
+
+func (e InvalidInputError) Error() string {
+	return e.Message
+}
+
+func (e InvalidInputError) Is(target error) bool {
+	return target == ErrInvalidInput
+}
+
+func InvalidInput(message string) error {
+	return InvalidInputError{Message: message}
+}
+
+func Protocols() []ProtocolInfo {
+	return []ProtocolInfo{
+		{
+			ID:          "anthropic_messages",
+			Label:       "Anthropic Messages (原生)",
+			Description: "Anthropic /messages 协议。",
+		},
+		{
+			ID:          "openai_chat_completions",
+			Label:       "OpenAI Chat Completions (需开启路由)",
+			Description: "OpenAI 兼容 /chat/completions 协议。",
+		},
+		{
+			ID:          "openai_responses_api",
+			Label:       "OpenAI Responses API (需开启路由)",
+			Description: "OpenAI /responses 协议。",
+		},
+		{
+			ID:          "gemini_generate_content",
+			Label:       "Gemini Native generateContent (需开启路由)",
+			Description: "Google Gemini generateContent 协议。",
+		},
+	}
+}
+
+func ProviderFromRequest(req UpsertRequest, existing config.Provider) (config.Provider, error) {
+	protocol := config.NormalizeProtocol(req.Protocol)
+	if !SupportedProtocol(protocol) {
+		return config.Provider{}, InvalidInput("unsupported protocol")
+	}
+
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if baseURL == "" {
+		return config.Provider{}, InvalidInput("base_url is required")
+	}
+	defaultModel := strings.TrimSpace(req.DefaultModel)
+	if defaultModel == "" {
+		return config.Provider{}, InvalidInput("default_model is required")
+	}
+
+	apiKey := existing.APIKey
+	if req.APIKey != nil {
+		apiKey = strings.TrimSpace(*req.APIKey)
+	}
+	if req.ClearAPIKey {
+		apiKey = ""
+	}
+
+	return config.Provider{
+		APIKey:       apiKey,
+		BaseURL:      baseURL,
+		DefaultModel: defaultModel,
+		Protocol:     protocol,
+		Models:       CleanModels(req.Models),
+	}, nil
+}
+
+func ValidateName(name string) error {
+	if !providerNameRe.MatchString(name) {
+		return InvalidInput("provider name must start with a letter or digit and contain only letters, digits, underscore, or dash")
+	}
+	return nil
+}
+
+func ProviderResponse(name string, provider config.Provider) ConfigResponse {
+	protocol := config.NormalizeProtocol(provider.Protocol)
+	if protocol == "" {
+		protocol = provider.Protocol
+	}
+	return ConfigResponse{
+		Name:             name,
+		APIKeyConfigured: provider.APIKey != "",
+		BaseURL:          provider.BaseURL,
+		DefaultModel:     provider.DefaultModel,
+		Protocol:         protocol,
+		Models:           CleanModels(provider.Models),
+		Available:        provider.APIKey != "",
+	}
+}
+
+func ProviderConfigured(provider config.Provider) bool {
+	return strings.TrimSpace(provider.APIKey) != ""
+}
+
+func CleanModels(models []string) []string {
+	seen := map[string]bool{}
+	cleaned := make([]string, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model == "" || seen[model] {
+			continue
+		}
+		seen[model] = true
+		cleaned = append(cleaned, model)
+	}
+	return cleaned
+}
+
+func SupportedProtocol(protocol string) bool {
+	switch protocol {
+	case "anthropic_messages", "openai_chat_completions", "openai_responses_api", "gemini_generate_content":
+		return true
+	default:
+		return false
+	}
+}

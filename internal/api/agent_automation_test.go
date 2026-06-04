@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/modelproviders"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -834,27 +833,17 @@ func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
 		},
 		cfgPath: cfgPath,
 	}
-	body, err := json.Marshal(map[string]any{
-		"api_key":              "sk-updated",
-		"base_url":             "https://api.deepseek.com",
-		"default_model":        "deepseek-v4-pro",
-		"protocol":             "openai_chat_completions",
-		"models":               []string{"deepseek-v4-pro", "deepseek-v4-flash"},
-		"set_as_agent_default": true,
+	apiKey := "sk-updated"
+	_, err := server.UpsertProviderConfig("deepseek", modelproviders.UpsertRequest{
+		APIKey:            &apiKey,
+		BaseURL:           "https://api.deepseek.com",
+		DefaultModel:      "deepseek-v4-pro",
+		Protocol:          "openai_chat_completions",
+		Models:            []string{"deepseek-v4-pro", "deepseek-v4-flash"},
+		SetAsAgentDefault: true,
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPut, "/api/providers/deepseek", bytes.NewReader(body))
-	routeContext := chi.NewRouteContext()
-	routeContext.URLParams.Add("name", "deepseek")
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeContext))
-	rr := httptest.NewRecorder()
-
-	server.UpsertProvider(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d: %s", rr.Code, rr.Body.String())
 	}
 	if server.cfg.Agent.Provider != "deepseek" {
 		t.Fatalf("expected provider deepseek, got %q", server.cfg.Agent.Provider)
