@@ -22,41 +22,28 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
-type ResearchRunStatus string
+type ResearchRunStatus = researchrun.Status
 
 const (
-	ResearchStatusQueued    ResearchRunStatus = "queued"
-	ResearchStatusRunning   ResearchRunStatus = "running"
-	ResearchStatusCompleted ResearchRunStatus = "completed"
-	ResearchStatusCancelled ResearchRunStatus = "cancelled"
-	ResearchStatusError     ResearchRunStatus = "error"
+	ResearchStatusQueued    = researchrun.StatusQueued
+	ResearchStatusRunning   = researchrun.StatusRunning
+	ResearchStatusCompleted = researchrun.StatusCompleted
+	ResearchStatusCancelled = researchrun.StatusCancelled
+	ResearchStatusError     = researchrun.StatusError
 )
 
-type ResearchRun struct {
-	ID          string            `json:"id"`
-	SessionID   string            `json:"session_id,omitempty"`
-	MessageID   string            `json:"message_id,omitempty"`
-	Query       string            `json:"query"`
-	Status      ResearchRunStatus `json:"status"`
-	Mode        string            `json:"mode"`
-	StartedAt   time.Time         `json:"started_at"`
-	CompletedAt *time.Time        `json:"completed_at,omitempty"`
-	Summary     string            `json:"summary,omitempty"`
-	Stats       ResearchRunStats  `json:"stats"`
-}
-
-type ResearchRunStats struct {
-	QueryCount            int `json:"query_count"`
-	SearchResultCount     int `json:"search_result_count"`
-	FetchCount            int `json:"fetch_count"`
-	AcceptedEvidenceCount int `json:"accepted_evidence_count"`
-	RejectedEvidenceCount int `json:"rejected_evidence_count"`
-}
+type ResearchRun = researchrun.Run
+type ResearchRunStats = researchrun.Stats
+type ResearchBudget = researchrun.Budget
+type ResearchEvent = researchrun.Event
+type ResearchRunCreateRequest = researchrun.CreateRequest
+type ResearchRunCreateResponse = researchrun.CreateResponse
+type ResearchSynthesisRetryResponse = researchrun.SynthesisRetryResponse
 
 type ResearchPlan struct {
 	Goal      string              `json:"goal"`
@@ -75,17 +62,6 @@ type llmResearchPlan struct {
 	Goal      string            `json:"goal"`
 	Questions []string          `json:"questions"`
 	Queries   []json.RawMessage `json:"queries"`
-}
-
-type ResearchBudget struct {
-	MaxQueries       int           `json:"max_queries"`
-	MaxSearchResults int           `json:"max_search_results"`
-	MaxFetches       int           `json:"max_fetches"`
-	MaxConcurrency   int           `json:"max_concurrency"`
-	MaxRunSeconds    int           `json:"max_run_seconds"`
-	MaxTokens        int           `json:"max_tokens"`
-	ProviderQuota    int           `json:"provider_quota"`
-	Timeout          time.Duration `json:"-"`
 }
 
 type ResearchEvidence struct {
@@ -148,34 +124,6 @@ type ResearchCitationPolicyReport struct {
 	InvalidCitations []int
 	UnusedCitations  []int
 	Notes            []string
-}
-
-type ResearchEvent struct {
-	ID        string         `json:"id"`
-	RunID     string         `json:"run_id"`
-	Type      string         `json:"type"`
-	CreatedAt time.Time      `json:"created_at"`
-	Sequence  uint64         `json:"sequence"`
-	Payload   map[string]any `json:"payload,omitempty"`
-}
-
-type ResearchRunCreateRequest struct {
-	SessionID  string             `json:"session_id,omitempty"`
-	MessageID  string             `json:"message_id,omitempty"`
-	Query      string             `json:"query"`
-	History    []AgentChatMessage `json:"history,omitempty"`
-	BudgetHint *ResearchBudget    `json:"budget_hint,omitempty"`
-}
-
-type ResearchRunCreateResponse struct {
-	RunID  string            `json:"run_id"`
-	Status ResearchRunStatus `json:"status"`
-}
-
-type ResearchSynthesisRetryResponse struct {
-	RunID  string            `json:"run_id"`
-	Status ResearchRunStatus `json:"status"`
-	Events []ResearchEvent   `json:"events"`
 }
 
 type ResearchRunStore struct {
@@ -1256,94 +1204,40 @@ func robotsPathMatches(path, pattern string) bool {
 	return re.MatchString(path)
 }
 
-func (s *Server) CreateResearchRun(w http.ResponseWriter, r *http.Request) {
-	var req ResearchRunCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
+func (s *Server) CreateResearchRun(ctx context.Context, req ResearchRunCreateRequest) (ResearchRunCreateResponse, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" {
-		http.Error(w, "query is required", http.StatusBadRequest)
-		return
+		return ResearchRunCreateResponse{}, errString("query is required")
 	}
 	run := s.ensureResearchStore().Create(req)
-	ctx, cancel := context.WithCancel(context.Background())
+	runCtx, cancel := context.WithCancel(context.Background())
 	s.researchRuns.SetCancel(run.ID, cancel)
-	go s.runResearchAsync(ctx, run.ID, req)
-	writeJSON(w, http.StatusOK, ResearchRunCreateResponse{RunID: run.ID, Status: run.Status})
+	go s.runResearchAsync(runCtx, run.ID, req)
+	_ = ctx
+	return ResearchRunCreateResponse{RunID: run.ID, Status: run.Status}, nil
 }
 
-func (s *Server) GetResearchRun(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "id")
-	run, ok := s.ensureResearchStore().Get(runID)
-	if !ok {
-		http.Error(w, "research run not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, run)
+func (s *Server) GetResearchRun(runID string) (ResearchRun, bool) {
+	return s.ensureResearchStore().Get(runID)
 }
 
-func (s *Server) StreamResearchRunEvents(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "id")
-	if _, ok := s.ensureResearchStore().Get(runID); !ok {
-		http.Error(w, "research run not found", http.StatusNotFound)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	encoder := json.NewEncoder(w)
-	var after uint64
-	for {
-		events, ok := s.researchRuns.Wait(runID, after, r.Context())
-		if !ok {
-			return
-		}
-		for _, event := range events {
-			if err := encoder.Encode(event); err != nil {
-				return
-			}
-			after = event.Sequence
-			flusher.Flush()
-			if event.Type == "research.done" || event.Type == "research.cancelled" || event.Type == "research.error" {
-				return
-			}
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		default:
-		}
-	}
+func (s *Server) WaitResearchRunEvents(ctx context.Context, runID string, after uint64) ([]ResearchEvent, bool) {
+	return s.ensureResearchStore().Wait(runID, after, ctx)
 }
 
-func (s *Server) CancelResearchRun(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "id")
-	if ok := s.ensureResearchStore().Cancel(runID); !ok {
-		http.Error(w, "research run not found", http.StatusNotFound)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+func (s *Server) CancelResearchRun(runID string) bool {
+	return s.ensureResearchStore().Cancel(runID)
 }
 
-func (s *Server) RetryResearchSynthesis(w http.ResponseWriter, r *http.Request) {
-	runID := chi.URLParam(r, "id")
+func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (ResearchSynthesisRetryResponse, error) {
 	store := s.ensureResearchStore()
 	run, ok := store.Get(runID)
 	if !ok {
-		http.Error(w, "research run not found", http.StatusNotFound)
-		return
+		return ResearchSynthesisRetryResponse{}, errString("research run not found")
 	}
 	evidence := researchEvidenceForSynthesisRetry(store, runID)
 	if len(evidence) == 0 {
-		http.Error(w, "no accepted evidence for synthesis retry", http.StatusBadRequest)
-		return
+		return ResearchSynthesisRetryResponse{}, errString("no accepted evidence for synthesis retry")
 	}
 	conflictReport := checkResearchConflicts(evidence)
 	created := []ResearchEvent{}
@@ -1354,7 +1248,7 @@ func (s *Server) RetryResearchSynthesis(w http.ResponseWriter, r *http.Request) 
 		"evidence_count": len(evidence),
 		"retry":          true,
 	})
-	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(r.Context(), run.Query, evidence, conflictReport)
+	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport)
 	emit("research.answer.delta", map[string]any{"text": answer, "retry": true})
 	emit("research.verification.done", map[string]any{
 		"status":                  verificationReport.Status,
@@ -1386,11 +1280,11 @@ func (s *Server) RetryResearchSynthesis(w http.ResponseWriter, r *http.Request) 
 		"stats":    researchStatsPayload(run.Stats),
 		"retry":    true,
 	})
-	writeJSON(w, http.StatusOK, ResearchSynthesisRetryResponse{
+	return ResearchSynthesisRetryResponse{
 		RunID:  runID,
 		Status: ResearchStatusCompleted,
 		Events: created,
-	})
+	}, nil
 }
 
 func (s *Server) ensureResearchStore() *ResearchRunStore {

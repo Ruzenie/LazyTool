@@ -6,14 +6,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
-type AgentChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
+type AgentChatMessage = contract.AgentMessage
 
 type AgentChatRequest struct {
 	SessionID string             `json:"session_id,omitempty"`

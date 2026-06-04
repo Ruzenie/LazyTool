@@ -18,11 +18,7 @@ type Handlers interface {
 	AgentConfigBackend
 	AgentChat(http.ResponseWriter, *http.Request)
 	AgentSearchStream(http.ResponseWriter, *http.Request)
-	CreateResearchRun(http.ResponseWriter, *http.Request)
-	GetResearchRun(http.ResponseWriter, *http.Request)
-	StreamResearchRunEvents(http.ResponseWriter, *http.Request)
-	CancelResearchRun(http.ResponseWriter, *http.Request)
-	RetryResearchSynthesis(http.ResponseWriter, *http.Request)
+	ResearchBackend
 	SearchAdminBackend
 	SearchBackend
 	AgentSessionsBackend
@@ -52,11 +48,11 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Post("/api/agent/chat", h.AgentChat)
 	r.Post("/api/agent/search-stream", h.AgentSearchStream)
 	r.Post("/api/agent/turns/stream", AgentTurnStreamHandler(h))
-	r.Post("/api/research/runs", h.CreateResearchRun)
-	r.Get("/api/research/runs/{id}", h.GetResearchRun)
-	r.Get("/api/research/runs/{id}/events", h.StreamResearchRunEvents)
-	r.Post("/api/research/runs/{id}/cancel", h.CancelResearchRun)
-	r.Post("/api/research/runs/{id}/retry-synthesis", h.RetryResearchSynthesis)
+	r.Post("/api/research/runs", CreateResearchRunHandler(h))
+	r.Get("/api/research/runs/{id}", GetResearchRunHandler(h))
+	r.Get("/api/research/runs/{id}/events", StreamResearchRunEventsHandler(h))
+	r.Post("/api/research/runs/{id}/cancel", CancelResearchRunHandler(h))
+	r.Post("/api/research/runs/{id}/retry-synthesis", RetryResearchSynthesisHandler(h))
 	r.Get("/api/search/sources", ListSearchSourcesHandler(h))
 	r.Get("/api/search/config", GetSearchConfigHandler(h))
 	r.Put("/api/search/config", UpdateSearchConfigHandler(h))
