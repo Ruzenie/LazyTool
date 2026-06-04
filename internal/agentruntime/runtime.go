@@ -144,7 +144,6 @@ func (r Runtime) Run(ctx context.Context, req contract.AgentTurnRequest, emit fu
 		emitEvent(contract.EventTurnError, terminalPayload(result))
 		return result, err
 	}
-	result.Error = nil
 	emitEvent(contract.EventPipelineCompleted, map[string]any{"kind": string(route.Kind), "handler_kind": string(handlerKind), "fallback": fallback})
 	emitEvent(contract.EventTurnCompleted, map[string]any{"result": result})
 	return result, nil

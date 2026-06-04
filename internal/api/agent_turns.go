@@ -48,7 +48,7 @@ func (s *Server) AgentTurnStream(w http.ResponseWriter, r *http.Request) {
 	reg.Register(contract.IntentKindQA, handler)
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
 	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
-	reg.Register(contract.IntentKindAction, handler)
+	reg.Register(contract.IntentKindAction, agentTurnActionHandler{s: s})
 	reg.Register(contract.IntentKindDiscussion, handler)
 	rt := agentruntime.New(agentruntime.RuntimeOptions{
 		Router:   agrouter.New(nil),

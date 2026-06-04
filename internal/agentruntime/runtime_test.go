@@ -147,13 +147,13 @@ func (h traceDataHandler) Handle(ctx context.Context, turn pipeline.Turn, emit p
 	}, nil
 }
 
-type staleErrorHandler struct{}
+type completedErrorHandler struct{}
 
-func (staleErrorHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
+func (completedErrorHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	return contract.AgentTurnResult{
 		Message: "ok",
 		Route:   turn.Route,
-		Error:   &contract.AgentError{Code: "stale", Message: "should be cleared"},
+		Error:   &contract.AgentError{Code: "recoverable", Message: "shown on completed turn"},
 	}, nil
 }
 
@@ -704,9 +704,9 @@ func TestRuntimeNilEmitDoesNotPanic(t *testing.T) {
 	}
 }
 
-func TestRuntimeSuccessfulHandlerClearsStaleError(t *testing.T) {
+func TestRuntimeSuccessfulHandlerPreservesStructuredCompletedError(t *testing.T) {
 	reg := pipeline.NewRegistry()
-	reg.Register(contract.IntentKindQA, staleErrorHandler{})
+	reg.Register(contract.IntentKindQA, completedErrorHandler{})
 	rt := New(RuntimeOptions{
 		Router:   staticRouter{route: contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: "hi"}},
 		Registry: reg,
@@ -719,13 +719,13 @@ func TestRuntimeSuccessfulHandlerClearsStaleError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Error != nil {
-		t.Fatalf("stale result error was not cleared: %#v", result.Error)
+	if result.Error == nil || result.Error.Code != "recoverable" {
+		t.Fatalf("result error = %#v", result.Error)
 	}
 	completed := events[len(events)-1]
 	eventResult := completed.Payload["result"].(contract.AgentTurnResult)
-	if eventResult.Error != nil {
-		t.Fatalf("stale event result error was not cleared: %#v", eventResult.Error)
+	if eventResult.Error == nil || eventResult.Error.Code != "recoverable" {
+		t.Fatalf("event result error = %#v", eventResult.Error)
 	}
 }
 
