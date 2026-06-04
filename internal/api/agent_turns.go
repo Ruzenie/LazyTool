@@ -15,7 +15,7 @@ func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest
 	handler := agentTurnLegacyHandler{s: s}
 	reg.Register(contract.IntentKindQA, handler)
 	reg.Register(contract.IntentKindSearch, agentTurnSearchHandler{s: s})
-	reg.Register(contract.IntentKindResearch, agentTurnResearchHandler{s: s})
+	reg.Register(contract.IntentKindResearch, handlers.NewResearchHandler(s))
 	reg.Register(contract.IntentKindAction, handlers.NewActionHandler(s))
 	reg.Register(contract.IntentKindDiscussion, handlers.NewDiscussionHandler(s))
 	rt := agentruntime.New(agentruntime.RuntimeOptions{
@@ -40,7 +40,7 @@ func (h agentTurnLegacyHandler) Handle(ctx context.Context, turn pipeline.Turn, 
 				researchRoute.Scope = contract.ScopeNetwork
 				researchRoute.AllowNetwork = true
 				researchRoute.Reason = escalation.Reason
-				return agentTurnResearchHandler{s: h.s}.Handle(ctx, pipeline.Turn{Request: turn.Request, Route: researchRoute}, emit)
+				return handlers.NewResearchHandler(h.s).Handle(ctx, pipeline.Turn{Request: turn.Request, Route: researchRoute}, emit)
 			}
 		}
 		fallthrough

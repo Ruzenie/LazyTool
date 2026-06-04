@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/handlers"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	"github.com/ruzenie/lazy-tool/internal/config"
 )
@@ -163,12 +164,12 @@ func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing
 	cancel()
 	store := NewResearchRunStore()
 	called := false
-	handler := agentTurnResearchHandler{s: &Server{
+	handler := handlers.NewResearchHandler(&Server{
 		researchRuns: store,
 		researchRunner: func(ctx context.Context, runID string, req ResearchRunCreateRequest) {
 			called = true
 		},
-	}}
+	})
 
 	_, err := handler.Handle(ctx, pipeline.Turn{
 		Request: contract.AgentTurnRequest{TurnID: "turn-1", SessionID: "s1", Message: "agent 最新落地"},
@@ -187,7 +188,7 @@ func TestAgentTurnResearchHandlerRespectsCancelledContextBeforeCreate(t *testing
 }
 
 func TestProjectResearchEventToAgentTurnEventPreservesAcceptedEvidencePayload(t *testing.T) {
-	researchEvent := ResearchEvent{
+	researchEvent := handlers.ResearchRunEvent{
 		ID:       "evt-research-1",
 		RunID:    "research-run-1",
 		Type:     "research.evidence.accepted",
@@ -209,7 +210,7 @@ func TestProjectResearchEventToAgentTurnEventPreservesAcceptedEvidencePayload(t 
 		},
 	}
 
-	event := projectResearchEventToAgentTurnEvent("turn-1", researchEvent)
+	event := handlers.ProjectResearchEventToAgentTurnEvent("turn-1", researchEvent)
 	if event.ProtocolVersion != contract.ProtocolVersionV2 || event.TurnID != "turn-1" || event.Type != "research.evidence.accepted" {
 		t.Fatalf("event = %#v", event)
 	}

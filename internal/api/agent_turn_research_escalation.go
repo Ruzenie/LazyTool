@@ -17,7 +17,7 @@ func shouldEscalateToResearch(route contract.AgentRoute, evidence []contract.Age
 	if len(evidence) > 0 || localResearchEscalationBlocked(route, req) {
 		return false, contract.ResearchEscalationReason{}
 	}
-	query := strings.TrimSpace(firstNonEmptyResearchValue(route.Query, req.Message))
+	query := strings.TrimSpace(firstNonEmptyResearchEscalationValue(route.Query, req.Message))
 	if !hasFreshnessResearchSignal(route, query) {
 		return false, contract.ResearchEscalationReason{}
 	}
@@ -34,7 +34,7 @@ func localResearchEscalationBlocked(route contract.AgentRoute, req contract.Agen
 			return true
 		}
 	}
-	query := strings.ToLower(strings.TrimSpace(firstNonEmptyResearchValue(route.Query, req.Message)))
+	query := strings.ToLower(strings.TrimSpace(firstNonEmptyResearchEscalationValue(route.Query, req.Message)))
 	return containsAnyResearchEscalationSignal(query,
 		"本机", "本地", "我电脑", "电脑里", "文件", "目录", "项目里", "任务历史", "讨论历史", "上次", "之前",
 	)
@@ -60,4 +60,13 @@ func containsAnyResearchEscalationSignal(value string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+func firstNonEmptyResearchEscalationValue(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
