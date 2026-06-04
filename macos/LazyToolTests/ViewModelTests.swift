@@ -381,6 +381,111 @@ struct AppAgentSearchUITests {
         #expect(result?.trace.first?.data["result_count"] == .number(2))
     }
 
+    @Test("agent turn research result decodes run artifact and escalation trace")
+    func agentTurnResearchResultDecodesRunArtifactAndEscalationTrace() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-research-1-000006",
+          "turn_id":"turn-research-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:03Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-research-1",
+              "message":"正在进行联网研究。",
+              "route":{
+                "kind":"research",
+                "name":"web_research",
+                "query":"今天最新 AI 搜索产品动态",
+                "scope":"network",
+                "allow_network":true
+              },
+              "artifacts":[{
+                "type":"research.run",
+                "id":"research-run-1",
+                "title":"联网研究",
+                "payload":{
+                  "research_run_id":"research-run-1",
+                  "stream_url":"/api/research/runs/research-run-1/events",
+                  "status":"queued"
+                }
+              }],
+              "proposals":[{
+                "type":"research.follow_run",
+                "id":"turn-research-1-research-follow-run",
+                "title":"查看联网研究进度",
+                "payload":{"research_run_id":"research-run-1"}
+              }],
+              "trace":[{
+                "component":"research",
+                "message":"research run created",
+                "data":{
+                  "reason":"问题依赖最新或当前信息，直接回答证据不足，自动启动联网补研",
+                  "mode":"smart",
+                  "allow_network":true
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let result = event.payload?.result
+
+        #expect(result?.route.kind == "research")
+        #expect(result?.artifacts.first?.payload["research_run_id"] == .string("research-run-1"))
+        #expect(result?.artifacts.first?.payload["stream_url"] == .string("/api/research/runs/research-run-1/events"))
+        #expect(result?.artifacts.first?.payload["status"] == .string("queued"))
+        #expect(result?.proposals.first?.payload["research_run_id"] == .string("research-run-1"))
+        #expect(result?.trace.first?.data["mode"] == .string("smart"))
+        #expect(result?.trace.first?.data["allow_network"] == .bool(true))
+        #expect(result?.trace.first?.data["reason"] == .string("问题依赖最新或当前信息，直接回答证据不足，自动启动联网补研"))
+    }
+
+    @Test("agent turn research event keeps raw projected payload fields")
+    func agentTurnResearchEventKeepsRawProjectedPayloadFields() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-research-1-evt-research-1",
+          "turn_id":"turn-research-1",
+          "sequence":7,
+          "created_at":"2026-06-04T12:00:04Z",
+          "type":"research.evidence.accepted",
+          "payload":{
+            "research_run_id":"research-run-1",
+            "research_event_id":"evt-research-1",
+            "citation_id":3,
+            "evidence_item":{
+              "id":"ev-1",
+              "url":"https://docs.example.com/research",
+              "title":"Research Docs",
+              "citation_id":3
+            },
+            "unknown_research_field":"kept"
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let raw = event.payload?.raw
+
+        #expect(event.type == "research.evidence.accepted")
+        #expect(raw?["research_run_id"] == .string("research-run-1"))
+        #expect(raw?["citation_id"] == .number(3))
+        #expect(raw?["unknown_research_field"] == .string("kept"))
+        if case let .object(evidence)? = raw?["evidence_item"] {
+            #expect(evidence["citation_id"] == .number(3))
+            #expect(evidence["title"] == .string("Research Docs"))
+        } else {
+            Issue.record("expected evidence_item object")
+        }
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
