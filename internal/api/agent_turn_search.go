@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -121,29 +123,47 @@ func (h agentTurnSearchHandler) searchLocal(ctx context.Context, query string, p
 }
 
 func (h agentTurnSearchHandler) searchCompositeLocal(ctx context.Context, query string) ([]search.LocalFileSearchResult, error) {
-	results := []search.LocalFileSearchResult{}
+	providerResults := []search.LocalFileSearchResult{}
+	indexedResults := []search.LocalFileSearchResult{}
 	var firstErr error
 	provider := h.localFileSearchProvider()
 	if provider != nil {
-		providerResults, err := provider.Search(ctx, query, agentTurnSearchLimit)
+		results, err := provider.Search(ctx, query, agentTurnSearchLimit)
 		switch {
 		case err == nil:
-			results = append(results, providerResults...)
+			providerResults = append(providerResults, results...)
 		case errors.Is(err, search.ErrSpotlightUnsupported):
 		case firstErr == nil:
 			firstErr = err
 		}
 	}
-	indexedResults, err := h.searchIndexedLocal(ctx, query, agentTurnSearchParams{})
+	if err := h.refreshDefaultAppSearchSource(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	results, err := h.searchIndexedLocal(ctx, query, agentTurnSearchParams{})
 	if err == nil {
-		results = append(results, indexedResults...)
+		indexedResults = append(indexedResults, results...)
 	} else if firstErr == nil {
 		firstErr = err
 	}
+	results = mergeAgentTurnLocalResults(providerResults, indexedResults)
 	if len(results) > 0 || firstErr == nil {
 		return results, nil
 	}
 	return nil, firstErr
+}
+
+func (h agentTurnSearchHandler) refreshDefaultAppSearchSource(ctx context.Context) error {
+	if h.s == nil || h.s.searchService() == nil {
+		return nil
+	}
+	store := h.s.searchService()
+	source, err := h.s.ensureDefaultAppSearchSource(store)
+	if err != nil {
+		return err
+	}
+	_, err = h.s.indexAppSearchSource(ctx, store, source)
+	return err
 }
 
 func (h agentTurnSearchHandler) searchIndexedLocal(ctx context.Context, query string, params agentTurnSearchParams) ([]search.LocalFileSearchResult, error) {
@@ -263,12 +283,7 @@ func searchEvidenceForAgentTurn(results []search.LocalFileSearchResult) []contra
 		if i >= agentTurnSearchLimit {
 			break
 		}
-		title := strings.TrimSpace(result.Title)
-		uri := strings.TrimSpace(result.URI)
-		path := strings.TrimSpace(result.Path)
-		if title == "" {
-			title = firstNonEmptySearchValue(path, uri, "Local result")
-		}
+		title := safeLocalSearchTitle(result.Title, result.Path, result.URI)
 		source := strings.TrimSpace(result.Source)
 		if source == "" {
 			source = "local"
@@ -291,10 +306,7 @@ func selectedTargetEvidenceForAgentTurn(turn pipeline.Turn) (contract.AgentEvide
 	}
 	target := turn.Request.Context.SelectedTarget
 	id := "selected-target"
-	title := strings.TrimSpace(target.Title)
-	if title == "" {
-		title = "Selected local result"
-	}
+	title := safeLocalSearchTitle(target.Title, target.Path, target.URI)
 	source := firstNonEmptySearchValue(target.SourceTitle, target.Type, "local")
 	return contract.AgentEvidence{
 		ID:      id,
@@ -303,6 +315,25 @@ func selectedTargetEvidenceForAgentTurn(turn pipeline.Turn) (contract.AgentEvide
 		Snippet: safeLocalSearchSnippet(target.Summary, source),
 		Source:  source,
 	}, true
+}
+
+func mergeAgentTurnLocalResults(providerResults, indexedResults []search.LocalFileSearchResult) []search.LocalFileSearchResult {
+	if len(providerResults) == 0 {
+		return append([]search.LocalFileSearchResult(nil), indexedResults...)
+	}
+	if len(indexedResults) == 0 {
+		return append([]search.LocalFileSearchResult(nil), providerResults...)
+	}
+	merged := make([]search.LocalFileSearchResult, 0, len(providerResults)+len(indexedResults))
+	for i := 0; i < len(providerResults) || i < len(indexedResults); i++ {
+		if i < len(providerResults) {
+			merged = append(merged, providerResults[i])
+		}
+		if i < len(indexedResults) {
+			merged = append(merged, indexedResults[i])
+		}
+	}
+	return merged
 }
 
 func localSearchSelectionProposal(turn pipeline.Turn, route contract.AgentRoute, query string, evidence []contract.AgentEvidence) contract.AgentProposal {
@@ -388,6 +419,40 @@ func agentTurnEvidenceID(index int) string {
 
 func opaqueLocalSearchURI(id string) string {
 	return "local://agent-turn/" + strings.TrimSpace(id)
+}
+
+func safeLocalSearchTitle(title, pathValue, uriValue string) string {
+	title = strings.TrimSpace(title)
+	if title != "" && !containsUnsafeLocalReference(title) {
+		return title
+	}
+	for _, value := range []string{title, pathValue, uriValue} {
+		if base := localReferenceBaseName(value); base != "" {
+			return base
+		}
+	}
+	return "Local result"
+}
+
+func localReferenceBaseName(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(value), "file://") {
+		parsed, err := url.Parse(value)
+		if err == nil {
+			value = parsed.Path
+			if unescaped, err := url.PathUnescape(value); err == nil {
+				value = unescaped
+			}
+		}
+	}
+	base := filepath.Base(value)
+	if base == "." || base == string(filepath.Separator) || base == "" || strings.HasPrefix(strings.ToLower(base), "file:") {
+		return ""
+	}
+	return base
 }
 
 func safeLocalSearchSnippet(snippet, source string) string {

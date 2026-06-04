@@ -538,6 +538,7 @@ func TestControlContinueLocalSearchPreservesPreviousSearchRoute(t *testing.T) {
 	route := r.Route(context.Background(), contract.AgentTurnRequest{
 		Message:       "continue",
 		ControlAction: contract.ControlContinueLocalSearch,
+		ForceKind:     contract.IntentKindSearch,
 		Context:       &contract.AgentTurnContext{PreviousRoute: &previous},
 	})
 	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch || route.Query != "original search query" || route.Scope != contract.ScopeLocal || route.AllowNetwork {

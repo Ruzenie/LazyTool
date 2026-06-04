@@ -24,6 +24,11 @@ func New(classifier Classifier) Router {
 
 func (r Router) Route(ctx context.Context, req contract.AgentTurnRequest) contract.AgentRoute {
 	req.Message = strings.TrimSpace(req.Message)
+	if req.ControlAction != "" {
+		if route, ok := routeForControl(req); ok {
+			return route
+		}
+	}
 	if req.ForceKind != "" {
 		normalizedKind := normalizeRouteKind(req.ForceKind)
 		if normalizedKind == "" {

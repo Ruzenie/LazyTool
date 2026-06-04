@@ -11,6 +11,7 @@ import (
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -242,6 +243,51 @@ func TestAgentTurnSearchEvidenceDoesNotExposeRawLocalContent(t *testing.T) {
 	}
 }
 
+func TestAgentTurnSearchSanitizesPathLikeTitles(t *testing.T) {
+	provider := &fakeAgentTurnLocalSearchProvider{results: []search.LocalFileSearchResult{
+		{
+			Title:   "",
+			Path:    "/Users/me/Private/Secret Plan.md",
+			URI:     "file:///Users/me/Private/Secret%20Plan.md",
+			Snippet: "/Users/me/Private/Secret Plan.md",
+			Source:  "fake",
+		},
+		{
+			Title:   "file:///Users/me/Private/Second.md",
+			Path:    "",
+			URI:     "file:///Users/me/Private/Second.md",
+			Snippet: "second hit",
+			Source:  "fake",
+		},
+	}}
+	server := &Server{
+		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		localFileSearchProvider: provider,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"secret plan","force_kind":"search"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != 2 {
+		t.Fatalf("evidence = %#v", result.Evidence)
+	}
+	if result.Evidence[0].Title != "Secret Plan.md" || result.Evidence[1].Title != "Second.md" {
+		t.Fatalf("sanitized titles = %#v", []string{result.Evidence[0].Title, result.Evidence[1].Title})
+	}
+	encoded := rec.Body.String()
+	if strings.Contains(encoded, "file://") || strings.Contains(encoded, "/Users/me") {
+		t.Fatalf("stream leaked title path data: %s", encoded)
+	}
+}
+
 func TestAgentTurnSearchScopedStoreQueryDoesNotCallLLM(t *testing.T) {
 	searchStore := newAgentTurnSearchStore(t, search.SourceFolder, "folder-docs", "Docs", "file:///tmp/docs/scoped.md", "scoped doc", "scoped doc")
 	defer searchStore.Close()
@@ -321,6 +367,40 @@ func TestAgentTurnSearchSelectTargetConsumesSelectedTargetWithoutSearch(t *testi
 	}
 }
 
+func TestAgentTurnSearchSelectTargetSanitizesPathLikeTitle(t *testing.T) {
+	provider := &fakeAgentTurnLocalSearchProvider{}
+	server := &Server{
+		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		localFileSearchProvider: provider,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{
+		"protocol_version":"v2",
+		"message":"select",
+		"control_action":"select_search_target",
+		"context":{
+			"previous_route":{"kind":"search","name":"local_machine_search","query":"original query","scope":"local"},
+			"selected_target":{"type":"file","title":"/Users/me/Private/Chosen.md","uri":"file:///Users/me/Private/Chosen.md","path":"/Users/me/Private/Chosen.md","source_title":"fake","summary":"safe summary"}
+		}
+	}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != 1 || result.Evidence[0].Title != "Chosen.md" {
+		t.Fatalf("selected evidence = %#v", result.Evidence)
+	}
+	if encoded := rec.Body.String(); strings.Contains(encoded, "file://") || strings.Contains(encoded, "/Users/me") {
+		t.Fatalf("selected target leaked local path data: %s", encoded)
+	}
+}
+
 func TestAgentTurnSearchComposesProviderAndIndexedStoreResults(t *testing.T) {
 	searchStore := newAgentTurnSearchStore(t, search.SourceApp, "app-local", "LazyTool", "lazytool://task/search", "Indexed Task", "indexed task")
 	defer searchStore.Close()
@@ -356,6 +436,95 @@ func TestAgentTurnSearchComposesProviderAndIndexedStoreResults(t *testing.T) {
 	}
 }
 
+func TestAgentTurnSearchCompositeKeepsIndexedHitWhenProviderFillsLimit(t *testing.T) {
+	searchStore := newAgentTurnSearchStore(t, search.SourceApp, "app-local", "LazyTool", "lazytool://task/indexed", "Indexed Critical Task", "indexed critical")
+	defer searchStore.Close()
+	provider := &fakeAgentTurnLocalSearchProvider{results: makeProviderSearchResults(10)}
+	server := &Server{
+		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		localFileSearchProvider: provider,
+		searchStore:             searchStore,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"indexed critical","force_kind":"search"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != agentTurnSearchLimit {
+		t.Fatalf("evidence len = %d evidence = %#v", len(result.Evidence), result.Evidence)
+	}
+	titles := make([]string, 0, len(result.Evidence))
+	for _, item := range result.Evidence {
+		titles = append(titles, item.Title)
+	}
+	if !containsString(titles, "Indexed Critical Task") {
+		t.Fatalf("indexed store hit hidden by provider results: %#v", titles)
+	}
+}
+
+func TestAgentTurnSearchUnscopedRefreshesDefaultAppSourceWithoutLLM(t *testing.T) {
+	coreStore, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coreStore.Close()
+	if err := coreStore.SaveTaskResult(core.TaskResult{
+		TaskID:    "review-gap-task",
+		Output:    "indexed app source review gap output",
+		Status:    "success",
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	llm := &discussionMockLLM{responses: []string{`{"queries":["expanded"]}`}}
+	server := &Server{
+		store:                   coreStore,
+		searchStore:             searchStore,
+		llmClient:               llm,
+		localFileSearchProvider: &fakeAgentTurnLocalSearchProvider{},
+		cfg: &config.Config{
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o", RuntimeVersion: "v2", RuntimeV2Enabled: true},
+			Providers: map[string]config.Provider{
+				"openai": {APIKey: "sk-test", DefaultModel: "gpt-4o"},
+			},
+		},
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"review-gap-task","force_kind":"search"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if calls := llm.lastCalls(); len(calls) != 0 {
+		t.Fatalf("unscoped v2 search called LLM: %#v", calls)
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	titles := []string{}
+	for _, item := range result.Evidence {
+		titles = append(titles, item.Title)
+	}
+	if !containsString(titles, "任务 review-gap-task") {
+		t.Fatalf("default app indexed evidence missing: %#v", result.Evidence)
+	}
+}
+
 func newAgentTurnSearchStore(t *testing.T, sourceType search.SourceType, sourceID, sourceTitle, uri, title, text string) *search.Store {
 	t.Helper()
 	searchStore, err := search.NewStore(":memory:")
@@ -381,4 +550,18 @@ func newAgentTurnSearchStore(t *testing.T, sourceType search.SourceType, sourceI
 		t.Fatal(err)
 	}
 	return searchStore
+}
+
+func makeProviderSearchResults(count int) []search.LocalFileSearchResult {
+	results := make([]search.LocalFileSearchResult, 0, count)
+	for i := 0; i < count; i++ {
+		results = append(results, search.LocalFileSearchResult{
+			Title:   "Provider Result " + string(rune('A'+i)),
+			Path:    "/Users/me/Provider.md",
+			URI:     "file:///Users/me/Provider.md",
+			Snippet: "provider hit",
+			Source:  "fake",
+		})
+	}
+	return results
 }
