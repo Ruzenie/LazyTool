@@ -33,18 +33,7 @@ func newDiscussionID() string {
 	return fmt.Sprintf("discussion-%s-%d", time.Now().UTC().Format("20060102150405.000000000"), n)
 }
 
-type AgentModelSelection = discussion.AgentModelSelection
-type StartDiscussionRequest = discussion.StartRequest
-type DiscussionResponse = discussion.Response
-type DiscussionStreamEvent = discussion.StreamEvent
-type DiscussionArtifactRequest = discussion.ArtifactRequest
-type DiscussionArtifactResponse = discussion.ArtifactResponse
-type DiscussionMessageRequest = discussion.MessageRequest
-type DiscussionMessageResponse = discussion.MessageResponse
-type DiscussionStageActionRequest = discussion.StageActionRequest
-type DiscussionStageActionResponse = discussion.StageActionResponse
-
-func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) (DiscussionResponse, error) {
+func (s *Server) RunDiscussion(ctx context.Context, req discussion.StartRequest) (discussion.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -52,7 +41,7 @@ func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) 
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		return DiscussionResponse{}, errString("no LLM providers configured")
+		return discussion.Response{}, errString("no LLM providers configured")
 	}
 
 	maxRounds := req.MaxRounds
@@ -68,7 +57,7 @@ func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) 
 
 	participants, err := s.resolveDiscussionParticipants(req, llmClient)
 	if err != nil {
-		return DiscussionResponse{}, err
+		return discussion.Response{}, err
 	}
 	for _, p := range participants {
 		room.AddParticipant(p)
@@ -76,10 +65,10 @@ func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) 
 
 	result, err := room.Run(ctx, req.Topic)
 	if err != nil {
-		return DiscussionResponse{}, err
+		return discussion.Response{}, err
 	}
 
-	return DiscussionResponse{
+	return discussion.Response{
 		ID:               newDiscussionID(),
 		ConsensusReached: result.ConsensusReached,
 		ConsensusScore:   result.ConsensusScore,
@@ -89,12 +78,12 @@ func (s *Server) RunDiscussion(ctx context.Context, req StartDiscussionRequest) 
 	}, nil
 }
 
-func (s *Server) StreamDiscussion(ctx context.Context, req StartDiscussionRequest, emit func(DiscussionStreamEvent)) error {
+func (s *Server) StreamDiscussion(ctx context.Context, req discussion.StartRequest, emit func(discussion.StreamEvent)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if emit == nil {
-		emit = func(DiscussionStreamEvent) {}
+		emit = func(discussion.StreamEvent) {}
 	}
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
@@ -123,15 +112,15 @@ func (s *Server) StreamDiscussion(ctx context.Context, req StartDiscussionReques
 	}
 
 	id := newDiscussionID()
-	writeEvent := func(event DiscussionStreamEvent) {
+	writeEvent := func(event discussion.StreamEvent) {
 		event.ID = id
 		emit(event)
 	}
 
-	writeEvent(DiscussionStreamEvent{Type: "started", Message: "discussion started"})
+	writeEvent(discussion.StreamEvent{Type: "started", Message: "discussion started"})
 	result, err := room.RunStream(ctx, req.Topic, discussion.RoomStreamCallbacks{
 		OnMessage: func(message discussion.RoundMessage) {
-			writeEvent(DiscussionStreamEvent{
+			writeEvent(discussion.StreamEvent{
 				Type:        "message",
 				Participant: message.Participant,
 				Content:     message.Content,
@@ -139,14 +128,14 @@ func (s *Server) StreamDiscussion(ctx context.Context, req StartDiscussionReques
 			})
 		},
 		OnHeartbeat: func() {
-			writeEvent(DiscussionStreamEvent{Type: "heartbeat"})
+			writeEvent(discussion.StreamEvent{Type: "heartbeat"})
 		},
 	})
 	if err != nil {
 		return err
 	}
 
-	writeEvent(DiscussionStreamEvent{
+	writeEvent(discussion.StreamEvent{
 		Type:             "final",
 		ConsensusReached: result.ConsensusReached,
 		ConsensusScore:   result.ConsensusScore,
@@ -156,11 +145,11 @@ func (s *Server) StreamDiscussion(ctx context.Context, req StartDiscussionReques
 	return nil
 }
 
-func (s *Server) CreateDiscussionSession(ctx context.Context, req StartDiscussionRequest) (discussion.DiscussionSession, error) {
+func (s *Server) CreateDiscussionSession(ctx context.Context, req discussion.StartRequest) (discussion.DiscussionSession, error) {
 	return s.createDiscussionSession(ctx, req)
 }
 
-func (s *Server) createDiscussionSession(ctx context.Context, req StartDiscussionRequest) (discussion.DiscussionSession, error) {
+func (s *Server) createDiscussionSession(ctx context.Context, req discussion.StartRequest) (discussion.DiscussionSession, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -217,7 +206,7 @@ func (s *Server) createDiscussionSession(ctx context.Context, req StartDiscussio
 		if err := ctx.Err(); err != nil {
 			return discussion.DiscussionSession{}, err
 		}
-		resp, ok, err := s.runDiscussionStageAction(session.ID, DiscussionStageActionRequest{Action: "run_round"})
+		resp, ok, err := s.runDiscussionStageAction(session.ID, discussion.StageActionRequest{Action: "run_round"})
 		if err != nil {
 			return discussion.DiscussionSession{}, err
 		}
@@ -250,14 +239,14 @@ func (s *Server) DeleteDiscussionSession(id string) (bool, error) {
 	return true, nil
 }
 
-func (s *Server) PostDiscussionMessage(id string, req DiscussionMessageRequest) (DiscussionMessageResponse, bool, error) {
+func (s *Server) PostDiscussionMessage(id string, req discussion.MessageRequest) (discussion.MessageResponse, bool, error) {
 	content := strings.TrimSpace(req.Content)
 	if content == "" {
-		return DiscussionMessageResponse{}, true, errString("content is required")
+		return discussion.MessageResponse{}, true, errString("content is required")
 	}
 	session, ok := s.discussionStore().Get(id)
 	if !ok {
-		return DiscussionMessageResponse{}, false, nil
+		return discussion.MessageResponse{}, false, nil
 	}
 	classification := classifyDiscussionMessage(req.Mode, content, session)
 	var messageID string
@@ -280,9 +269,9 @@ func (s *Server) PostDiscussionMessage(id string, req DiscussionMessageRequest) 
 		return nil
 	})
 	if err != nil {
-		return DiscussionMessageResponse{}, true, err
+		return discussion.MessageResponse{}, true, err
 	}
-	return DiscussionMessageResponse{
+	return discussion.MessageResponse{
 		SessionID:       id,
 		MessageID:       messageID,
 		Classification:  classification.Type,
@@ -293,7 +282,7 @@ func (s *Server) PostDiscussionMessage(id string, req DiscussionMessageRequest) 
 	}, true, nil
 }
 
-func (s *Server) PostDiscussionStageAction(id string, req DiscussionStageActionRequest) (DiscussionStageActionResponse, bool, error) {
+func (s *Server) PostDiscussionStageAction(id string, req discussion.StageActionRequest) (discussion.StageActionResponse, bool, error) {
 	return s.runDiscussionStageAction(id, req)
 }
 
@@ -301,38 +290,38 @@ func (s *Server) DiscussionRunEvents(id, runID string) []discussion.DiscussionRu
 	return s.discussionStore().GetRun(id, runID)
 }
 
-func (s *Server) CreateDiscussionArtifact(ctx context.Context, req DiscussionArtifactRequest) (DiscussionArtifactResponse, error) {
+func (s *Server) CreateDiscussionArtifact(ctx context.Context, req discussion.ArtifactRequest) (discussion.ArtifactResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	artifactType := strings.TrimSpace(req.ArtifactType)
 	agentID, ok := discussionArtifactAgentID(artifactType)
 	if !ok {
-		return DiscussionArtifactResponse{}, errString("unsupported discussion artifact type")
+		return discussion.ArtifactResponse{}, errString("unsupported discussion artifact type")
 	}
 	topic := strings.TrimSpace(req.Topic)
 	if topic == "" {
-		return DiscussionArtifactResponse{}, errString("topic is required")
+		return discussion.ArtifactResponse{}, errString("topic is required")
 	}
 
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	s.cfgMu.RUnlock()
 	if llmClient == nil {
-		return DiscussionArtifactResponse{}, errString("no LLM providers configured")
+		return discussion.ArtifactResponse{}, errString("no LLM providers configured")
 	}
 
-	defaults, err := discussionParticipantDefaults(StartDiscussionRequest{
+	defaults, err := discussionParticipantDefaults(discussion.StartRequest{
 		Provider: req.Provider,
 		Model:    req.Model,
 	}, llmClient)
 	if err != nil {
-		return DiscussionArtifactResponse{}, err
+		return discussion.ArtifactResponse{}, err
 	}
 
 	participants, err := discussion.ParticipantsFromAgents([]string{agentID}, defaults)
 	if err != nil {
-		return DiscussionArtifactResponse{}, err
+		return discussion.ArtifactResponse{}, err
 	}
 	participant := participants[0]
 	prompt := buildDiscussionArtifactPrompt(req)
@@ -343,11 +332,11 @@ func (s *Server) CreateDiscussionArtifact(ctx context.Context, req DiscussionArt
 	system := fmt.Sprintf("You are %s (role: %s). %s Keep output concise and structured.", participant.Name, participant.Role, participant.System)
 	content, err := llmClient.Chat(ctx, participant.Provider, participant.Model, system, prompt, maxTokens)
 	if err != nil {
-		return DiscussionArtifactResponse{}, err
+		return discussion.ArtifactResponse{}, err
 	}
 	contentJSON := structuredArtifactContent(artifactType, content)
 
-	return DiscussionArtifactResponse{
+	return discussion.ArtifactResponse{
 		ArtifactType: artifactType,
 		Content:      artifactDisplayContent(artifactType, contentJSON, content),
 		ContentJSON:  contentJSON,
@@ -356,16 +345,16 @@ func (s *Server) CreateDiscussionArtifact(ctx context.Context, req DiscussionArt
 	}, nil
 }
 
-func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageActionRequest) (DiscussionStageActionResponse, bool, error) {
+func (s *Server) runDiscussionStageAction(sessionID string, req discussion.StageActionRequest) (discussion.StageActionResponse, bool, error) {
 	action := strings.TrimSpace(req.Action)
 	if action == "" {
-		return DiscussionStageActionResponse{}, true, errString("action is required")
+		return discussion.StageActionResponse{}, true, errString("action is required")
 	}
 	if !isSupportedDiscussionStageAction(action) {
-		return DiscussionStageActionResponse{}, true, errString("unsupported discussion stage action")
+		return discussion.StageActionResponse{}, true, errString("unsupported discussion stage action")
 	}
 	if replay, ok := s.discussionStore().GetReplay(sessionID, action, req.ClientRequestID); ok {
-		return DiscussionStageActionResponse{
+		return discussion.StageActionResponse{
 			SessionID: sessionID,
 			RunID:     replay.RunID,
 			Stage:     string(replay.Stage),
@@ -376,7 +365,7 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 
 	session, ok := s.discussionStore().Get(sessionID)
 	if !ok {
-		return DiscussionStageActionResponse{}, false, nil
+		return discussion.StageActionResponse{}, false, nil
 	}
 	runID := "run-" + time.Now().UTC().Format("20060102150405.000000000")
 	prevRunID := session.ActiveRunID
@@ -398,14 +387,14 @@ func (s *Server) runDiscussionStageAction(sessionID string, req DiscussionStageA
 		return nil
 	})
 	if err != nil {
-		return DiscussionStageActionResponse{}, true, err
+		return discussion.StageActionResponse{}, true, err
 	}
 	// Pause must actually stop the in-flight run, not just flip status.
 	if action == "pause" {
 		s.cancelRun(prevRunID)
 	}
 
-	resp := DiscussionStageActionResponse{
+	resp := discussion.StageActionResponse{
 		SessionID: sessionID,
 		RunID:     runID,
 		Stage:     string(session.Stage),
@@ -745,7 +734,7 @@ func (s *Server) createSessionArtifact(ctx context.Context, sessionID, runID str
 	return nil
 }
 
-func (s *Server) resolveDiscussionParticipants(req StartDiscussionRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
+func (s *Server) resolveDiscussionParticipants(req discussion.StartRequest, llmClient discussion.LLMClient) ([]discussion.Participant, error) {
 	if len(req.Participants) > maxDiscussionParticipants {
 		return nil, fmt.Errorf("too many participants: %d (max %d)", len(req.Participants), maxDiscussionParticipants)
 	}
@@ -835,7 +824,7 @@ func (s *Server) participantsFromAgentCatalog(agentIDs []string, defaults discus
 	return participants, nil
 }
 
-func resolveAgentModelSelections(selections map[string]AgentModelSelection, llmClient discussion.LLMClient) (map[string]discussion.ParticipantDefaults, error) {
+func resolveAgentModelSelections(selections map[string]discussion.AgentModelSelection, llmClient discussion.LLMClient) (map[string]discussion.ParticipantDefaults, error) {
 	if len(selections) == 0 {
 		return nil, nil
 	}
@@ -850,7 +839,7 @@ func resolveAgentModelSelections(selections map[string]AgentModelSelection, llmC
 		if provider == "" && model == "" {
 			continue
 		}
-		defaults, err := discussionParticipantDefaults(StartDiscussionRequest{
+		defaults, err := discussionParticipantDefaults(discussion.StartRequest{
 			Provider: provider,
 			Model:    model,
 		}, llmClient)
@@ -875,7 +864,7 @@ func discussionArtifactAgentID(artifactType string) (string, bool) {
 	}
 }
 
-func buildDiscussionArtifactPrompt(req DiscussionArtifactRequest) string {
+func buildDiscussionArtifactPrompt(req discussion.ArtifactRequest) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "讨论主题：%s\n\n", strings.TrimSpace(req.Topic))
 	if summary := strings.TrimSpace(req.Summary); summary != "" {
@@ -908,7 +897,7 @@ func buildDiscussionArtifactPrompt(req DiscussionArtifactRequest) string {
 	return sb.String()
 }
 
-func discussionParticipantDefaults(req StartDiscussionRequest, llmClient discussion.LLMClient) (discussion.ParticipantDefaults, error) {
+func discussionParticipantDefaults(req discussion.StartRequest, llmClient discussion.LLMClient) (discussion.ParticipantDefaults, error) {
 	provider := strings.TrimSpace(req.Provider)
 	model := strings.TrimSpace(req.Model)
 	if provider == "" && model != "" {
@@ -1332,8 +1321,8 @@ func canRunArtifactAction(stage discussion.DiscussionStage, artifactType discuss
 	}
 }
 
-func artifactRequestFromSession(session discussion.DiscussionSession, artifactType discussion.ArtifactType) DiscussionArtifactRequest {
-	req := DiscussionArtifactRequest{
+func artifactRequestFromSession(session discussion.DiscussionSession, artifactType discussion.ArtifactType) discussion.ArtifactRequest {
+	req := discussion.ArtifactRequest{
 		Topic:        session.Topic,
 		ArtifactType: artifactRequestType(artifactType),
 		Messages:     make([]discussion.RoundMessage, 0, len(session.Messages)),

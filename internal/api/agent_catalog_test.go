@@ -237,7 +237,7 @@ func TestResolveDiscussionParticipantsUsesCustomAgents(t *testing.T) {
 	}
 
 	participants, err := server.resolveDiscussionParticipants(
-		StartDiscussionRequest{AgentIDs: []string{created.ID}},
+		discussion.StartRequest{AgentIDs: []string{created.ID}},
 		&discussionMockLLM{providers: []discussion.ProviderInfo{{Name: "openai", DefaultModel: "gpt-4o", Available: true}}},
 	)
 	if err != nil {

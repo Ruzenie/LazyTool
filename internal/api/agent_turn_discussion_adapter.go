@@ -9,7 +9,7 @@ import (
 
 func (s *Server) StartDiscussionSession(ctx context.Context, req handlers.DiscussionSessionStartRequest) (discussion.DiscussionSession, error) {
 	startImmediately := false
-	return s.createDiscussionSession(ctx, StartDiscussionRequest{
+	return s.createDiscussionSession(ctx, discussion.StartRequest{
 		Topic:            req.Topic,
 		PresetID:         req.PresetID,
 		AgentIDs:         req.AgentIDs,
