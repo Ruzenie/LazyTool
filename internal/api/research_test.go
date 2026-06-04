@@ -271,7 +271,7 @@ func TestRunResearchCompletesWithAcceptedAndRejectedEvidence(t *testing.T) {
 			if event.Payload["query_count"] != 1 || event.Payload["max_fetches"] != 2 {
 				t.Fatalf("plan payload should expose visible budget info, got %#v", event.Payload)
 			}
-			if event.Payload["max_queries"] != 1 || event.Payload["max_concurrency"] != 2 || event.Payload["max_tokens"] != 1200 || event.Payload["provider_quota"] != 1 {
+			if event.Payload["max_queries"] != 1 || event.Payload["max_concurrency"] != 6 || event.Payload["max_tokens"] != 2000 || event.Payload["provider_quota"] != 4 {
 				t.Fatalf("plan payload should expose full budget info, got %#v", event.Payload)
 			}
 		}
@@ -431,11 +431,85 @@ func TestResearchBudgetClipsAllVisibleBudgetFields(t *testing.T) {
 		ProviderQuota:    99,
 	})
 
-	if budget.MaxQueries != 8 || budget.MaxSearchResults != 20 || budget.MaxFetches != 12 || budget.MaxConcurrency != 6 || budget.MaxRunSeconds != 180 || budget.MaxTokens != 4000 || budget.ProviderQuota != 4 {
+	if budget.MaxQueries != 12 || budget.MaxSearchResults != 60 || budget.MaxFetches != 30 || budget.MaxConcurrency != 10 || budget.MaxRunSeconds != 300 || budget.MaxTokens != 8000 || budget.ProviderQuota != 10 {
 		t.Fatalf("budget was not clipped: %#v", budget)
 	}
-	if budget.Timeout != 180*time.Second {
+	if budget.Timeout != 300*time.Second {
 		t.Fatalf("timeout should match clipped max run seconds, got %s", budget.Timeout)
+	}
+}
+
+func TestDeepResearchBudgetExpandsNetworkSearchBudgets(t *testing.T) {
+	budget := deepResearchBudget(defaultResearchBudget(nil))
+
+	if budget.MaxQueries != 12 ||
+		budget.MaxSearchResults != 60 ||
+		budget.MaxFetches != 30 ||
+		budget.MaxConcurrency != 10 ||
+		budget.MaxRunSeconds != 300 ||
+		budget.MaxTokens != 8000 ||
+		budget.ProviderQuota != 10 {
+		t.Fatalf("deep research budget should expand to network search caps: %#v", budget)
+	}
+	if budget.Timeout != 300*time.Second {
+		t.Fatalf("deep timeout should match expanded run seconds, got %s", budget.Timeout)
+	}
+}
+
+func TestRunResearchDeepSearchRunsPlannedQueriesInParallel(t *testing.T) {
+	store := NewResearchRunStore()
+	var calls atomic.Int32
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	server := &Server{
+		researchRuns: store,
+		cfg:          &config.Config{Search: config.SearchConfig{DeepSearchEnabled: true}},
+		researchProvider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+			call := calls.Add(1)
+			current := active.Add(1)
+			for {
+				previous := maxActive.Load()
+				if current <= previous || maxActive.CompareAndSwap(previous, current) {
+					break
+				}
+			}
+			defer active.Add(-1)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(25 * time.Millisecond):
+			}
+			return []webSearchResult{{Title: query, URL: "https://docs.example.com/deep-" + strconv.Itoa(int(call))}}, nil
+		}),
+		researchFetcher: fakeResearchFetcherFunc(func(ctx context.Context, rawURL string) (fetchedDocument, error) {
+			return fetchedDocument{
+				URL:          rawURL,
+				CanonicalURL: rawURL,
+				Title:        "Deep Network Evidence",
+				Domain:       "docs.example.com",
+				Content:      strings.Repeat("deep research agent paper github evidence citations verification network search ", 14),
+				Snippet:      "deep research agent paper github evidence",
+				StatusCode:   http.StatusOK,
+				ContentType:  "text/html",
+			}, nil
+		}),
+	}
+	run := store.Create(researchrun.CreateRequest{Query: "deep research agent paper github"})
+
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{Query: "deep research agent paper github"})
+
+	if calls.Load() != 4 {
+		t.Fatalf("deep network search should execute provider quota of planned queries, got %d", calls.Load())
+	}
+	if maxActive.Load() < 2 {
+		t.Fatalf("deep network search should run planned queries in parallel, max active=%d", maxActive.Load())
+	}
+	events, _ := store.Events(run.ID)
+	if !hasResearchEventPayload(events, "research.plan.created", "deep_search_enabled", true) {
+		t.Fatalf("plan event should expose deep search mode: %#v", events)
+	}
+	if !hasResearchEventPayload(events, "research.plan.created", "provider_quota", 10) {
+		t.Fatalf("deep search should expand provider quota: %#v", events)
 	}
 }
 
@@ -865,6 +939,36 @@ func TestCancelledResearchRunEmitsDetailedSummaryAndStats(t *testing.T) {
 	t.Fatalf("missing research.cancelled event: %#v", eventTypes(events))
 }
 
+func TestInterruptedResearchRunUsesTimeoutErrorForDeadline(t *testing.T) {
+	store := NewResearchRunStore()
+	run := store.Create(researchrun.CreateRequest{Query: "test"})
+	store.Update(run.ID, func(run *researchrun.Run) {
+		run.Stats = researchrun.Stats{
+			QueryCount:        1,
+			SearchResultCount: 5,
+			FetchCount:        5,
+		}
+	})
+	interruptedResearchRun(store, run.ID, context.DeadlineExceeded, func(eventType string, payload map[string]any) {
+		store.Append(run.ID, eventType, payload)
+	})
+
+	got, ok := store.Get(run.ID)
+	if !ok {
+		t.Fatal("run missing")
+	}
+	if got.Status != researchrun.StatusError {
+		t.Fatalf("deadline should mark run as error, got %s", got.Status)
+	}
+	if got.Summary != "联网研究超时：已搜索 1 组 query，读取 5 个网页，采纳 0 个来源，拒绝 0 个。" {
+		t.Fatalf("bad timeout summary: %q", got.Summary)
+	}
+	events, _ := store.Events(run.ID)
+	if !hasResearchEvent(events, "research.error") || hasResearchEvent(events, "research.cancelled") {
+		t.Fatalf("deadline should emit research.error instead of research.cancelled: %#v", eventTypes(events))
+	}
+}
+
 func TestRunResearchEmitsSkippedEventsForInvalidAndDuplicateResults(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{
@@ -1243,6 +1347,77 @@ func TestResearchEvidenceQualityRejectsWeakSourcesAndDomainOverconcentration(t *
 	domainLimit := assessResearchEvidenceQuality("deep research architecture", overconcentrated, "article", 0.8, 2)
 	if domainLimit.Reason != "domain diversity limit" {
 		t.Fatalf("domain diversity reason=%q quality=%#v", domainLimit.Reason, domainLimit)
+	}
+}
+
+func TestRunResearchPrioritizesRelevantAgentLandingEvidenceBeforeFetchBudget(t *testing.T) {
+	store := NewResearchRunStore()
+	var fetched []string
+	server := &Server{
+		researchRuns: store,
+		researchProvider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+			return []webSearchResult{
+				{
+					Title:   "GitHub - fighting41love/funNLP: 中文文本敏感词、语言检测、数据集列表",
+					URL:     "https://github.com/fighting41love/funNLP",
+					Snippet: "NLP tools, dictionaries, datasets, and phone attribution lookup.",
+				},
+				{
+					Title:   "GitHub - jingyaogong/minimind: 从 0 训练 64M 小参数 LLM",
+					URL:     "https://github.com/jingyaogong/minimind",
+					Snippet: "Train a 64M-parameter LLM from scratch.",
+				},
+				{
+					Title:   "AI Agent Production Implementation Architecture",
+					URL:     "https://docs.example.com/ai-agent-production-implementation",
+					Snippet: "Practical deployment architecture, guardrails, tools, workflows, and evaluation for AI agents in production.",
+				},
+			}, nil
+		}),
+		researchFetcher: fakeResearchFetcherFunc(func(ctx context.Context, rawURL string) (fetchedDocument, error) {
+			fetched = append(fetched, rawURL)
+			return fetchedDocument{
+				URL:          rawURL,
+				CanonicalURL: rawURL,
+				Title:        "AI Agent Production Implementation Architecture",
+				Domain:       "docs.example.com",
+				Content:      strings.Repeat("AI agent production implementation deployment architecture guardrails tools workflow evaluation landing practice. ", 12),
+				Snippet:      "AI agent production implementation deployment architecture",
+				StatusCode:   http.StatusOK,
+				ContentType:  "text/html",
+			}, nil
+		}),
+	}
+	run := store.Create(researchrun.CreateRequest{Query: "agent 如何落地"})
+
+	server.runResearch(context.Background(), run.ID, researchrun.CreateRequest{
+		Query: "agent 如何落地",
+		BudgetHint: &researchrun.Budget{
+			MaxQueries:       1,
+			MaxSearchResults: 3,
+			MaxFetches:       1,
+			MaxRunSeconds:    5,
+		},
+	})
+
+	if got, want := fetched, []string{"https://docs.example.com/ai-agent-production-implementation"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("fetch budget should be spent on relevant evidence, got %#v want %#v", got, want)
+	}
+	got, ok := store.Get(run.ID)
+	if !ok {
+		t.Fatal("run missing")
+	}
+	if got.Status != researchrun.StatusCompleted || got.Stats.AcceptedEvidenceCount != 1 {
+		t.Fatalf("relevant agent landing evidence should complete run, got %#v", got)
+	}
+	events, _ := store.Events(run.ID)
+	if !hasResearchEventPayload(events, "research.query.skipped", "reason", "low search result relevance") {
+		t.Fatalf("irrelevant search results should be skipped before fetch: %#v", eventTypes(events))
+	}
+	for _, event := range events {
+		if event.Type == "research.evidence.accepted" && event.Payload["url"] != "https://docs.example.com/ai-agent-production-implementation" {
+			t.Fatalf("unexpected accepted evidence: %#v", event.Payload)
+		}
 	}
 }
 
@@ -2351,21 +2526,304 @@ func TestGitHubRepositoryProviderSearchParsesResults(t *testing.T) {
 	}
 }
 
+func TestParseBingHTMLResultsExtractsLinksAndSnippets(t *testing.T) {
+	htmlBody := `<html><body><ol id="b_results">
+		<li class="b_algo"><h2><a href="https://docs.example.com/research">Deep Research Docs</a></h2><div class="b_caption"><p>Search, retrieval, citations, and verification.</p></div></li>
+		<li class="b_algo"><h2><a href="https://github.com/example/agent">Agent Repository</a></h2><div class="b_caption"><p>Open source implementation.</p></div></li>
+	</ol></body></html>`
+
+	results := parseBingHTMLResults(htmlBody, 1)
+
+	if len(results) != 1 {
+		t.Fatalf("results=%#v", results)
+	}
+	if results[0].Title != "Deep Research Docs" || results[0].URL != "https://docs.example.com/research" {
+		t.Fatalf("bad bing result: %#v", results[0])
+	}
+	if !strings.Contains(results[0].Snippet, "citations") {
+		t.Fatalf("snippet should be parsed: %#v", results[0])
+	}
+}
+
+func TestParseWikipediaAndStackExchangeResults(t *testing.T) {
+	wiki, err := parseWikipediaResults([]byte(`{
+		"query":{"search":[{"title":"Retrieval-augmented generation","snippet":"Combines <span>retrieval</span> with generation."}]}
+	}`), "en", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wiki) != 1 || wiki[0].URL != "https://en.wikipedia.org/wiki/Retrieval-augmented_generation" || !strings.Contains(wiki[0].Snippet, "retrieval") {
+		t.Fatalf("bad wikipedia parse: %#v", wiki)
+	}
+
+	stack, err := parseStackExchangeResults([]byte(`{
+		"items":[{
+			"title":"How to build a RAG agent?",
+			"link":"https://stackoverflow.com/questions/1/rag-agent",
+			"tags":["rag","agents"],
+			"score":12,
+			"answer_count":3,
+			"is_answered":true
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stack) != 1 || stack[0].URL != "https://stackoverflow.com/questions/1/rag-agent" || !strings.Contains(stack[0].Snippet, "Answers: 3") {
+		t.Fatalf("bad stackexchange parse: %#v", stack)
+	}
+}
+
+func TestParseHackerNewsAndSemanticScholarResults(t *testing.T) {
+	hn, err := parseHackerNewsAlgoliaResults([]byte(`{
+		"hits":[{
+			"title":"AI agents in production",
+			"url":"https://example.com/ai-agents-production",
+			"objectID":"123",
+			"author":"pg",
+			"points":42,
+			"num_comments":9
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hn) != 1 || hn[0].URL != "https://example.com/ai-agents-production" || !strings.Contains(hn[0].Snippet, "Comments: 9") {
+		t.Fatalf("bad hackernews parse: %#v", hn)
+	}
+
+	papers, err := parseSemanticScholarResults([]byte(`{
+		"data":[{
+			"title":"Agent Workflow Deployment",
+			"url":"https://www.semanticscholar.org/paper/abc",
+			"abstract":"Evaluation and deployment of agent workflows.",
+			"year":2026,
+			"venue":"ICML",
+			"citationCount":17,
+			"authors":[{"name":"Ada"},{"name":"Grace"}]
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(papers) != 1 || papers[0].URL != "https://www.semanticscholar.org/paper/abc" || !strings.Contains(papers[0].Snippet, "Citations: 17") {
+		t.Fatalf("bad semantic scholar parse: %#v", papers)
+	}
+}
+
+func TestParseOpenAlexCrossrefAndPubMedResults(t *testing.T) {
+	openAlex, err := parseOpenAlexResults([]byte(`{
+		"results":[{
+			"display_name":"Agent Deployment Patterns",
+			"doi":"https://doi.org/10.1000/agent",
+			"publication_year":2026,
+			"cited_by_count":9,
+			"primary_location":{"source":{"display_name":"Journal of Agents"}},
+			"authorships":[{"author":{"display_name":"Ada Lovelace"}}],
+			"abstract_inverted_index":{"Production":[0],"agent":[1],"deployment":[2]}
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(openAlex) != 1 || openAlex[0].URL != "https://doi.org/10.1000/agent" || !strings.Contains(openAlex[0].Snippet, "Production agent deployment") {
+		t.Fatalf("bad openalex parse: %#v", openAlex)
+	}
+
+	crossref, err := parseCrossrefResults([]byte(`{
+		"message":{"items":[{
+			"title":["Agent Workflow Evaluation"],
+			"URL":"https://doi.org/10.1000/workflow",
+			"container-title":["Proceedings"],
+			"is-referenced-by-count":4,
+			"published-online":{"date-parts":[[2025,1,2]]},
+			"author":[{"given":"Grace","family":"Hopper"}]
+		}]}
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crossref) != 1 || crossref[0].URL != "https://doi.org/10.1000/workflow" || !strings.Contains(crossref[0].Snippet, "Grace Hopper") {
+		t.Fatalf("bad crossref parse: %#v", crossref)
+	}
+
+	pubmed, err := parseEuropePMCResults([]byte(`{
+		"resultList":{"result":[{
+			"title":"Clinical AI Agent Evaluation",
+			"doi":"10.1000/clinical-agent",
+			"journalTitle":"Medical AI",
+			"pubYear":"2026",
+			"authorString":"Curie M",
+			"abstractText":"Evaluation of AI agent deployment.",
+			"citedByCount":3
+		}]}
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pubmed) != 1 || pubmed[0].URL != "https://doi.org/10.1000/clinical-agent" || !strings.Contains(pubmed[0].Snippet, "Medical AI") {
+		t.Fatalf("bad pubmed parse: %#v", pubmed)
+	}
+}
+
+func TestParsePackageAndGitLabProviderResults(t *testing.T) {
+	gitlab, err := parseGitLabProjectResults([]byte(`[{
+		"name_with_namespace":"group / agent-runtime",
+		"web_url":"https://gitlab.com/group/agent-runtime",
+		"description":"Agent runtime implementation",
+		"star_count":12,
+		"last_activity_at":"2026-01-02T00:00:00Z"
+	}]`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gitlab) != 1 || gitlab[0].URL != "https://gitlab.com/group/agent-runtime" || !strings.Contains(gitlab[0].Snippet, "Stars: 12") {
+		t.Fatalf("bad gitlab parse: %#v", gitlab)
+	}
+
+	npm, err := parseNPMPackageResults([]byte(`{
+		"objects":[{
+			"package":{
+				"name":"agent-runtime",
+				"description":"Agent runtime tools",
+				"version":"1.2.3",
+				"links":{"npm":"https://www.npmjs.com/package/agent-runtime","repository":"https://github.com/example/agent-runtime"}
+			},
+			"score":{"final":0.93}
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(npm) != 1 || npm[0].URL != "https://www.npmjs.com/package/agent-runtime" || !strings.Contains(npm[0].Snippet, "Version: 1.2.3") {
+		t.Fatalf("bad npm parse: %#v", npm)
+	}
+
+	crates, err := parseCratesPackageResults([]byte(`{
+		"crates":[{
+			"id":"agent-runtime",
+			"name":"agent-runtime",
+			"description":"Agent runtime crate",
+			"max_version":"0.4.0",
+			"downloads":1000,
+			"repository":"https://github.com/example/agent-runtime"
+		}]
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(crates) != 1 || crates[0].URL != "https://crates.io/crates/agent-runtime" || !strings.Contains(crates[0].Snippet, "Downloads: 1000") {
+		t.Fatalf("bad crates parse: %#v", crates)
+	}
+
+	maven, err := parseMavenCentralResults([]byte(`{
+		"response":{"docs":[{
+			"id":"com.example:agent-runtime",
+			"g":"com.example",
+			"a":"agent-runtime",
+			"latestVersion":"2.0.0",
+			"p":"jar",
+			"timestamp":1767225600000
+		}]}
+	}`), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(maven) != 1 || maven[0].URL != "https://central.sonatype.com/artifact/com.example/agent-runtime" || !strings.Contains(maven[0].Snippet, "Version: 2.0.0") {
+		t.Fatalf("bad maven parse: %#v", maven)
+	}
+}
+
+func TestConfiguredResearchProviderBuildsAvailableSourcesAndSkipsMissingKeys(t *testing.T) {
+	provider := defaultResearchProviderFromWebSearchConfig(config.ResearchWebSearchConfig{
+		Providers:        []string{" DDG ", "wikipedia", "stack-overflow", "hn", "semantic", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "searxng", "brave", "serpapi", "google"},
+		SearxNGEndpoints: []string{" ", "https://searx.example/search", "https://searx.example/search"},
+		BraveAPIKey:      " brave-key ",
+		GoogleAPIKey:     " google-key ",
+		GoogleCX:         " cx ",
+		SerpAPIKey:       "",
+		ProxyURL:         "http://127.0.0.1:7890",
+	})
+
+	providers := provider.searchProviders("agent")
+	names := make([]string, 0, len(providers))
+	for _, item := range providers {
+		names = append(names, item.name)
+	}
+	want := []string{"duckduckgo", "wikipedia_en", "wikipedia_zh", "stackoverflow", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "searxng", "brave", "google_cse"}
+	if !equalStringSlicesForTest(names, want) {
+		t.Fatalf("provider names=%#v want %#v", names, want)
+	}
+	if len(provider.searxng) != 1 {
+		t.Fatalf("searxng endpoints should be normalized, got %#v", provider.searxng)
+	}
+	transport, ok := provider.duckDuckGo.client.Transport.(*http.Transport)
+	if !ok || transport.Proxy == nil {
+		t.Fatalf("configured provider should use proxy-capable transport: %#v", provider.duckDuckGo.client.Transport)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://example.com", nil)
+	proxy, err := transport.Proxy(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy == nil || proxy.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("proxy=%v", proxy)
+	}
+}
+
+func TestCrossValidatedSearchResultsRanksDuplicateAndSharedDomains(t *testing.T) {
+	results := crossValidatedSearchResults([]providerSearchResponse{
+		{
+			name: "bing",
+			results: []webSearchResult{
+				{Title: "Solo Result", URL: "https://solo.example/a"},
+				{Title: "Docs Guide", URL: "https://docs.example.com/guide#intro"},
+				{Title: "Docs Other", URL: "https://docs.example.com/other"},
+			},
+		},
+		{
+			name: "duckduckgo",
+			results: []webSearchResult{
+				{Title: "Docs Guide Duplicate", URL: "https://docs.example.com/guide"},
+			},
+		},
+		{
+			name: "wikipedia",
+			results: []webSearchResult{
+				{Title: "Docs Wiki", URL: "https://docs.example.com/wiki"},
+			},
+		},
+	}, 3)
+
+	if len(results) != 3 {
+		t.Fatalf("results=%#v", results)
+	}
+	if results[0].URL != "https://docs.example.com/guide#intro" {
+		t.Fatalf("duplicate cross-provider URL should rank first: %#v", results)
+	}
+	if got, want := results[0].Providers, []string{"bing", "duckduckgo"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("providers=%#v want %#v", got, want)
+	}
+	if normalizedResearchResultDomain(results[1].URL) != "docs.example.com" {
+		t.Fatalf("same-domain multi-provider results should outrank solo domains: %#v", results)
+	}
+}
+
 func TestDefaultResearchProviderFallsBackMergesAndDedupesProviders(t *testing.T) {
-	calls := []string{}
+	calls := make(chan string, 3)
 	provider := defaultResearchProvider{
 		providers: []namedWebSearchProvider{
 			{
 				name: "primary",
 				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-					calls = append(calls, "primary:"+strconv.Itoa(limit))
+					calls <- "primary:" + strconv.Itoa(limit)
 					return nil, errors.New("primary unavailable")
 				}),
 			},
 			{
 				name: "secondary",
 				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-					calls = append(calls, "secondary:"+strconv.Itoa(limit))
+					calls <- "secondary:" + strconv.Itoa(limit)
 					return []webSearchResult{
 						{Title: "Source A", URL: "https://example.com/a"},
 						{Title: "Source A duplicate", URL: "https://example.com/a#section"},
@@ -2375,7 +2833,7 @@ func TestDefaultResearchProviderFallsBackMergesAndDedupesProviders(t *testing.T)
 			{
 				name: "tertiary",
 				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-					calls = append(calls, "tertiary:"+strconv.Itoa(limit))
+					calls <- "tertiary:" + strconv.Itoa(limit)
 					return []webSearchResult{
 						{Title: "Source A duplicate again", URL: "https://example.com/a"},
 						{Title: "Source B", URL: "https://example.com/b"},
@@ -2390,14 +2848,23 @@ func TestDefaultResearchProviderFallsBackMergesAndDedupesProviders(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := calls, []string{"primary:3", "secondary:3", "tertiary:2"}; !equalStringSlicesForTest(got, want) {
-		t.Fatalf("provider calls=%#v want %#v", got, want)
+	gotCalls := map[string]bool{}
+	for i := 0; i < 3; i++ {
+		gotCalls[<-calls] = true
+	}
+	for _, want := range []string{"primary:5", "secondary:5", "tertiary:5"} {
+		if !gotCalls[want] {
+			t.Fatalf("missing provider call %q in %#v", want, gotCalls)
+		}
 	}
 	if len(results) != 3 {
 		t.Fatalf("results=%#v", results)
 	}
 	if results[0].URL != "https://example.com/a" || results[1].URL != "https://example.com/b" || results[2].URL != "https://example.com/c" {
-		t.Fatalf("results should be merged and deduped in provider order: %#v", results)
+		t.Fatalf("results should be merged, deduped, and cross-validated: %#v", results)
+	}
+	if got, want := results[0].Providers, []string{"secondary", "tertiary"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("cross-validated provider list=%#v want %#v", got, want)
 	}
 }
 

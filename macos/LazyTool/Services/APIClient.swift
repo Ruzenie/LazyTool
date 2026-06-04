@@ -1018,6 +1018,8 @@ public struct ResearchEventPayload: Decodable, Equatable {
     public let maxRunSeconds: Int?
     public let maxTokens: Int?
     public let providerQuota: Int?
+    public let deepSearchEnabled: Bool?
+    public let searchMode: String?
     public let evidenceCount: Int?
     public let supportedClaims: Int?
     public let weaklySupportedClaims: Int?
@@ -1059,6 +1061,8 @@ public struct ResearchEventPayload: Decodable, Equatable {
     public let sourceType: String?
     public let sourceWeight: Double?
     public let score: Double?
+    public let searchRelevance: Double?
+    public let searchProviders: [String]?
     public let stats: ResearchRunStats?
     public let retry: Bool?
 
@@ -1074,6 +1078,8 @@ public struct ResearchEventPayload: Decodable, Equatable {
         case maxRunSeconds = "max_run_seconds"
         case maxTokens = "max_tokens"
         case providerQuota = "provider_quota"
+        case deepSearchEnabled = "deep_search_enabled"
+        case searchMode = "search_mode"
         case evidenceCount = "evidence_count"
         case supportedClaims = "supported_claims"
         case weaklySupportedClaims = "weakly_supported_claims"
@@ -1115,6 +1121,8 @@ public struct ResearchEventPayload: Decodable, Equatable {
         case sourceType = "source_type"
         case sourceWeight = "source_weight"
         case score
+        case searchRelevance = "search_relevance"
+        case searchProviders = "search_providers"
         case stats
         case retry
     }
@@ -1132,8 +1140,41 @@ public struct ResearchEvidence: Decodable, Equatable, Identifiable {
     public let status: String
     public let reason: String?
     public let snippet: String?
+    public let searchProviders: [String]?
     public let score: Double
     public let citationID: Int?
+
+    public init(
+        id: String,
+        url: String,
+        canonicalURL: String?,
+        title: String,
+        domain: String,
+        sourceType: String,
+        sourceWeight: Double?,
+        language: String?,
+        status: String,
+        reason: String?,
+        snippet: String?,
+        searchProviders: [String]? = nil,
+        score: Double,
+        citationID: Int?
+    ) {
+        self.id = id
+        self.url = url
+        self.canonicalURL = canonicalURL
+        self.title = title
+        self.domain = domain
+        self.sourceType = sourceType
+        self.sourceWeight = sourceWeight
+        self.language = language
+        self.status = status
+        self.reason = reason
+        self.snippet = snippet
+        self.searchProviders = searchProviders
+        self.score = score
+        self.citationID = citationID
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -1147,6 +1188,7 @@ public struct ResearchEvidence: Decodable, Equatable, Identifiable {
         case status
         case reason
         case snippet
+        case searchProviders = "search_providers"
         case score
         case citationID = "citation_id"
     }

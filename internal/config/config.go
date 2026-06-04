@@ -72,6 +72,17 @@ type SearchConfig struct {
 
 type ResearchConfig struct {
 	SourcePolicy ResearchSourcePolicyConfig `yaml:"source_policy" json:"source_policy"`
+	WebSearch    ResearchWebSearchConfig    `yaml:"web_search" json:"web_search"`
+}
+
+type ResearchWebSearchConfig struct {
+	Providers        []string `yaml:"providers" json:"providers"`
+	ProxyURL         string   `yaml:"proxy_url" json:"proxy_url"`
+	SearxNGEndpoints []string `yaml:"searxng_endpoints" json:"searxng_endpoints"`
+	BraveAPIKey      string   `yaml:"brave_api_key" json:"brave_api_key"`
+	SerpAPIKey       string   `yaml:"serpapi_key" json:"serpapi_key"`
+	GoogleAPIKey     string   `yaml:"google_api_key" json:"google_api_key"`
+	GoogleCX         string   `yaml:"google_cx" json:"google_cx"`
 }
 
 type ResearchSourcePolicyConfig struct {
@@ -278,6 +289,18 @@ func normalizeResearchConfig(research *ResearchConfig) {
 	if research == nil {
 		return
 	}
+	web := &research.WebSearch
+	web.Providers = normalizeResearchProviderNames(web.Providers)
+	if len(web.Providers) == 0 {
+		web.Providers = []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv", "searxng", "brave", "serpapi", "google_cse"}
+	}
+	web.ProxyURL = strings.TrimSpace(web.ProxyURL)
+	web.SearxNGEndpoints = normalizeResearchEndpoints(web.SearxNGEndpoints)
+	web.BraveAPIKey = strings.TrimSpace(web.BraveAPIKey)
+	web.SerpAPIKey = strings.TrimSpace(web.SerpAPIKey)
+	web.GoogleAPIKey = strings.TrimSpace(web.GoogleAPIKey)
+	web.GoogleCX = strings.TrimSpace(web.GoogleCX)
+
 	policy := &research.SourcePolicy
 	policy.AllowDomains = normalizeResearchDomains(policy.AllowDomains)
 	policy.DenyDomains = normalizeResearchDomains(policy.DenyDomains)
@@ -292,6 +315,62 @@ func normalizeResearchConfig(research *ResearchConfig) {
 		}
 		policy.SourceWeights = weights
 	}
+}
+
+func normalizeResearchProviderNames(providers []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, provider := range providers {
+		provider = strings.ToLower(strings.TrimSpace(provider))
+		provider = strings.ReplaceAll(provider, "-", "_")
+		provider = strings.ReplaceAll(provider, " ", "_")
+		switch provider {
+		case "ddg":
+			provider = "duckduckgo"
+		case "stack_overflow", "stackoverflow":
+			provider = "stackexchange"
+		case "google", "google_custom_search":
+			provider = "google_cse"
+		case "hn", "hacker_news":
+			provider = "hackernews"
+		case "semantic", "semanticscholar", "semantic_scholar_graph":
+			provider = "semantic_scholar"
+		case "open_alex":
+			provider = "openalex"
+		case "cross_ref":
+			provider = "crossref"
+		case "pub_med", "europepmc", "europe_pmc":
+			provider = "pubmed"
+		case "git_lab":
+			provider = "gitlab"
+		case "node", "nodejs", "npmjs":
+			provider = "npm"
+		case "crate", "crates_io", "rust":
+			provider = "crates"
+		case "maven_central", "mvn", "java":
+			provider = "maven"
+		}
+		if provider == "" || seen[provider] {
+			continue
+		}
+		seen[provider] = true
+		out = append(out, provider)
+	}
+	return out
+}
+
+func normalizeResearchEndpoints(endpoints []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, endpoint := range endpoints {
+		endpoint = strings.TrimSpace(endpoint)
+		if endpoint == "" || seen[endpoint] {
+			continue
+		}
+		seen[endpoint] = true
+		out = append(out, endpoint)
+	}
+	return out
 }
 
 func normalizeResearchDomains(domains []string) []string {

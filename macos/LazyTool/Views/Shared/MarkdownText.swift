@@ -6,6 +6,9 @@ import SwiftUI
 /// and renders multi-line / list / heading syntax literally, which is why raw
 /// `**` and `#` were showing up. We split the source into block elements and
 /// render each one ourselves so the common cases look right.
+///
+/// Parsed blocks are cached so repeated renders of the same content (e.g.
+/// streaming updates with identical prefixes) avoid re-parsing overhead.
 public struct MarkdownText: View {
     private let content: String
     private let font: Font
@@ -19,12 +22,16 @@ public struct MarkdownText: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(MarkdownBlock.parse(content).enumerated()), id: \.offset) { _, block in
+            ForEach(Array(parsedBlocks.enumerated()), id: \.offset) { _, block in
                 blockView(block)
             }
         }
         .textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var parsedBlocks: [MarkdownBlock] {
+        MarkdownTextCache.shared.blocks(for: content)
     }
 
     @ViewBuilder
@@ -84,5 +91,34 @@ public struct MarkdownText: View {
             attributed[lower..<upper].foregroundColor = Theme.primary
             attributed[lower..<upper].font = .system(size: 11, weight: .semibold)
         }
+    }
+}
+
+/// Simple LRU-ish cache for Markdown block parsing. Content → parsed blocks.
+private final class MarkdownTextCache {
+    static let shared = MarkdownTextCache()
+
+    private var storage: [String: [MarkdownBlock]] = [:]
+    private var accessOrder: [String] = []
+    private let maxCount = 200
+    private let lock = NSLock()
+
+    func blocks(for content: String) -> [MarkdownBlock] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached = storage[content] {
+            // Move to end (most-recently-used)
+            accessOrder.removeAll { $0 == content }
+            accessOrder.append(content)
+            return cached
+        }
+        let parsed = MarkdownBlock.parse(content)
+        storage[content] = parsed
+        accessOrder.append(content)
+        while storage.count > maxCount, let first = accessOrder.first {
+            accessOrder.removeFirst()
+            storage.removeValue(forKey: first)
+        }
+        return parsed
     }
 }

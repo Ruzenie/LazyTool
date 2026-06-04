@@ -10,6 +10,8 @@ public struct AgentHomeView: View {
     /// of the latest one. nil = follow the most recent searched reply.
     @State private var focusedAssistantID: UUID?
     @FocusState private var isInputFocused: Bool
+    /// Tracks the last target we scrolled to so we avoid redundant animations.
+    @State private var lastScrolledTargetID: String?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -402,44 +404,32 @@ public struct AgentHomeView: View {
 
     private var networkResearchButton: some View {
         Button {
-            startNetworkResearch()
+            appState.agentVM.isNetworkSearchEnabled.toggle()
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "globe")
                     .font(.system(size: 13, weight: .semibold))
-                Text(networkResearchButtonTitle)
+                Text("联网搜索")
                     .font(.system(size: 12, weight: .medium))
             }
-            .foregroundStyle(canStartNetworkResearch ? Theme.primary : Theme.textTertiary)
+            .foregroundStyle(appState.agentVM.isNetworkSearchEnabled ? .white : Theme.textTertiary)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .background(Theme.panelBackground)
+            .background(appState.agentVM.isNetworkSearchEnabled ? Theme.primary : Theme.panelBackground)
             .clipShape(Capsule())
             .overlay {
                 Capsule()
-                    .stroke(canStartNetworkResearch ? Theme.primary.opacity(0.3) : Theme.separator, lineWidth: Theme.hairline)
+                    .stroke(appState.agentVM.isNetworkSearchEnabled ? Theme.primary.opacity(0.35) : Theme.separator, lineWidth: Theme.hairline)
             }
         }
         .buttonStyle(.plain)
-        .disabled(!canStartNetworkResearch)
-        .help(networkResearchButtonTitle)
+        .disabled(appState.agentVM.isSending)
+        .help(appState.agentVM.isNetworkSearchEnabled ? "联网搜索已开启：下一条消息将联网检索" : "联网搜索：开启后下一条消息走联网通道")
     }
 
     private var canSend: Bool {
         !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !appState.agentVM.isSending
-    }
-
-    private var canStartNetworkResearch: Bool {
-        !appState.agentVM.isSending &&
-            (!appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                latestSupplementableAssistantMessageID != nil)
-    }
-
-    private var networkResearchButtonTitle: String {
-        appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "联网补充"
-            : "联网查询"
     }
 
     private var draftBinding: Binding<String> {
@@ -552,6 +542,14 @@ public struct AgentHomeView: View {
     }
 
     private func scrollToLatest(_ proxy: ScrollViewProxy) {
+        let targetID: String?
+        if isAwaitingAssistantResponse {
+            targetID = AgentThinkingBubble.viewID
+        } else {
+            targetID = appState.agentVM.messages.last?.id.uuidString
+        }
+        guard let targetID, targetID != lastScrolledTargetID else { return }
+        lastScrolledTargetID = targetID
         withAnimation(.easeOut(duration: 0.18)) {
             if isAwaitingAssistantResponse {
                 proxy.scrollTo(AgentThinkingBubble.viewID, anchor: .bottom)
@@ -562,6 +560,7 @@ public struct AgentHomeView: View {
     }
 
     private func scrollToRequest(_ request: AgentMessageScrollRequest, proxy: ScrollViewProxy) {
+        lastScrolledTargetID = nil
         withAnimation(.easeOut(duration: 0.18)) {
             proxy.scrollTo(request.targetID, anchor: .center)
         }
@@ -619,8 +618,16 @@ public struct AgentHomeView: View {
     private func send() {
         let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
+        let shouldNetworkSearch = appState.agentVM.isNetworkSearchEnabled
+        appState.agentVM.isNetworkSearchEnabled = false
         Task {
-            if let response = await appState.agentVM.send(text) {
+            let response: AppAgentResponse?
+            if shouldNetworkSearch {
+                response = await appState.agentVM.sendResearch(text)
+            } else {
+                response = await appState.agentVM.send(text)
+            }
+            if let response {
                 appState.applyAgentActions(
                     response.actions.filter {
                         !$0.needsUserConfirmation && $0.type != "automation_request"
@@ -1824,7 +1831,8 @@ private struct ResearchRunCard: View {
         case .cancelling: return "联网研究取消中"
         case .completed: return "联网研究完成"
         case .cancelled: return "联网研究已取消"
-        case .failed: return "联网研究失败"
+        case .failed:
+            return state.summary.contains("超时") ? "联网研究超时" : "联网研究失败"
         }
     }
 
@@ -2302,7 +2310,7 @@ private struct ResearchProcessRow: Identifiable {
             icon = "minus.circle"
             color = Theme.textTertiary
         case "research.error":
-            title = "联网研究失败：\(payload?.error ?? "")"
+            title = payload?.summary ?? "联网研究失败：\(payload?.error ?? "")"
             icon = "xmark.octagon"
             color = Theme.danger
         default:

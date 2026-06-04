@@ -342,9 +342,16 @@ public final class AppAgentViewModel {
     public var lastSearchQuery = ""
     public var searchResultSessionID: String?
     public var researchProcesses: [String: AppAgentResearchProcessState] = [:]
+    /// Draft text held when no session is selected; avoids creating an empty
+    /// session just because the user started typing in the input bar.
+    public var pendingDraftText: String = ""
+    /// When true, the next user send will go through the network-research
+    /// pipeline instead of the regular local-search / qa flow.
+    public var isNetworkSearchEnabled = false
 
     private let apiClient: APIClient
     private let persistence: AppAgentSessionPersistence
+    private var restoringResearchRunIDs: Set<String> = []
 
     public init(apiClient: APIClient, persistence: AppAgentSessionPersistence = .live) {
         self.apiClient = apiClient
@@ -365,11 +372,12 @@ public final class AppAgentViewModel {
     }
 
     public var selectedDraftText: String {
-        selectedSession?.draftText ?? ""
+        selectedSession?.draftText ?? pendingDraftText
     }
 
     public func startNewSession() {
         selectedSessionID = nil
+        pendingDraftText = ""
         errorMessage = nil
         resetSearchResultState()
     }
@@ -379,6 +387,9 @@ public final class AppAgentViewModel {
         selectedSessionID = id
         errorMessage = nil
         restoreSearchResultState(for: id)
+        Task {
+            await restoreResearchProcesses(for: id)
+        }
     }
 
     public func deleteSession(_ id: String) {
@@ -413,18 +424,13 @@ public final class AppAgentViewModel {
     }
 
     public func updateSelectedDraft(_ text: String) {
-        // Don't materialize a session just because the input field reported an
-        // empty draft (e.g. on focus/appear). A session is only created once the
-        // user actually types something. This keeps "open app" from spawning an
-        // empty session — sessions start on real input or send.
-        if selectedSessionIndex() == nil,
-           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
+        if let index = selectedSessionIndex() {
+            sessions[index].draftText = text
+            sessions[index].updatedAt = Date()
+            persistSessions()
+        } else {
+            pendingDraftText = text
         }
-        guard let index = ensureSelectedSessionIndex() else { return }
-        sessions[index].draftText = text
-        sessions[index].updatedAt = Date()
-        persistSessions()
     }
 
     public func actionDecision(messageID: UUID, action: AppAgentAction) -> AppAgentActionDecision {
@@ -543,59 +549,7 @@ public final class AppAgentViewModel {
 
     @MainActor
     public func sendResearch(_ text: String) async -> AppAgentResponse? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending else { return nil }
-
-        guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
-        let sessionID = sessions[sessionIndex].id
-        let history = sessions[sessionIndex].messages.suffix(30).map {
-            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
-        }
-        appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
-        updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
-        sessions[sessionIndex].draftText = ""
-
-        isSending = true
-        activeSearchProgress = nil
-        resetSearchResultState()
-        errorMessage = nil
-        defer {
-            isSending = false
-            activeSearchProgress = nil
-        }
-
-        do {
-            let result = try await streamAgentTurnResult(
-                trimmed,
-                sessionID: sessionID,
-                history: history,
-                controlAction: "supplement_with_research",
-                previousRoute: nil,
-                contextParams: [:],
-                allowNetwork: true
-            )
-            if let error = result.error {
-                throw APIClientError.decoding(error.message)
-            }
-            return await applyAgentResponse(
-                result.appAgentResponse,
-                trimmed: trimmed,
-                sessionID: sessionID
-            )
-        } catch {
-            errorMessage = error.localizedDescription
-            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
-            if appendMessage(assistantMessage, toSessionID: sessionID) {
-                Task {
-                    await revealAssistantMessage(
-                        sessionID: sessionID,
-                        messageID: assistantMessage.id,
-                        text: "我暂时无法启动联网研究：\(error.localizedDescription)"
-                    )
-                }
-            }
-            return nil
-        }
+        await send(text, appendUserMessage: true, forceNetwork: true)
     }
 
     @MainActor
@@ -681,11 +635,12 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
-    private func send(_ text: String, appendUserMessage: Bool) async -> AppAgentResponse? {
+    private func send(_ text: String, appendUserMessage: Bool, forceNetwork: Bool = false) async -> AppAgentResponse? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isSending else { return nil }
 
         guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
+        pendingDraftText = ""
         let sessionID = sessions[sessionIndex].id
         let requestMemory = requestMemory(for: trimmed, stored: sessions[sessionIndex].memory)
 
@@ -695,7 +650,6 @@ public final class AppAgentViewModel {
         if appendUserMessage {
             appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
             updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
-            // Clear the input box immediately on send so it never keeps stale text.
             sessions[sessionIndex].draftText = ""
         }
         isSending = true
@@ -708,16 +662,33 @@ public final class AppAgentViewModel {
         }
 
         do {
-            // Always stream through the unified endpoint: the backend classifies
-            // intent and dispatches (research / action / search / qa). Search emits
-            // live step events; other intents resolve in the terminal event. No
-            // client-side intent guessing.
-            let response = try await streamSearch(
-                trimmed,
-                sessionID: sessionID,
-                history: history,
-                memory: requestMemory
-            )
+            let response: AppAgentResponse
+            if forceNetwork {
+                let result = try await streamAgentTurnResult(
+                    trimmed,
+                    sessionID: sessionID,
+                    history: history,
+                    controlAction: "supplement_with_research",
+                    previousRoute: nil,
+                    contextParams: [:],
+                    allowNetwork: true
+                )
+                if let error = result.error {
+                    throw APIClientError.decoding(error.message)
+                }
+                response = result.appAgentResponse
+            } else {
+                // Stream through the unified endpoint: the backend classifies
+                // intent and dispatches (research / action / search / qa). Search
+                // emits live step events; other intents resolve in the terminal
+                // event. No client-side intent guessing.
+                response = try await streamSearch(
+                    trimmed,
+                    sessionID: sessionID,
+                    history: history,
+                    memory: requestMemory
+                )
+            }
             return await applyAgentResponse(
                 response,
                 trimmed: trimmed,
@@ -725,14 +696,16 @@ public final class AppAgentViewModel {
             )
         } catch {
             errorMessage = error.localizedDescription
-            let text = "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
+            let reply = forceNetwork
+                ? "我暂时无法启动联网研究：\(error.localizedDescription)"
+                : "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
             let assistantMessage = AppAgentMessage(role: .assistant, content: "")
             if appendMessage(assistantMessage, toSessionID: sessionID) {
                 Task {
                     await revealAssistantMessage(
                         sessionID: sessionID,
                         messageID: assistantMessage.id,
-                        text: text
+                        text: reply
                     )
                 }
             }
@@ -1130,6 +1103,76 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
+    private func restoreResearchProcesses(for sessionID: String) async {
+        guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
+        let runIDs = uniqueResearchRunIDs(in: session)
+        for runID in runIDs {
+            if let state = researchProcesses[runID], !state.events.isEmpty {
+                continue
+            }
+            if restoringResearchRunIDs.contains(runID) {
+                continue
+            }
+            restoringResearchRunIDs.insert(runID)
+            let query = researchQuery(for: runID, in: session)
+            if researchProcesses[runID] == nil {
+                researchProcesses[runID] = AppAgentResearchProcessState(
+                    runID: runID,
+                    query: query,
+                    status: .running,
+                    isExpanded: true,
+                    summary: "正在恢复联网研究记录"
+                )
+            }
+            do {
+                try await apiClient.streamResearchRunEvents(runID: runID) { [weak self] event in
+                    guard let self else { return }
+                    self.applyResearchEvent(event, query: query, sessionID: sessionID)
+                }
+            } catch {
+                var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
+                state.status = .failed
+                state.isExpanded = true
+                state.summary = "无法恢复联网研究记录：\(error.localizedDescription)"
+                researchProcesses[runID] = state
+            }
+            restoringResearchRunIDs.remove(runID)
+        }
+    }
+
+    private func uniqueResearchRunIDs(in session: AppAgentSession) -> [String] {
+        var seen: Set<String> = []
+        var ids: [String] = []
+        for message in session.messages {
+            guard let runID = message.researchRunID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !runID.isEmpty,
+                  !seen.contains(runID) else { continue }
+            seen.insert(runID)
+            ids.append(runID)
+        }
+        return ids
+    }
+
+    private func researchQuery(for runID: String, in session: AppAgentSession) -> String {
+        if let query = session.messages
+            .compactMap({ message -> String? in
+                guard message.researchRunID == runID else { return nil }
+                let query = message.searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return query.isEmpty ? nil : query
+            })
+            .first {
+            return query
+        }
+        if let index = session.messages.firstIndex(where: { $0.researchRunID == runID && $0.kind == .researchProcess }) {
+            let previous = session.messages[..<index].last { $0.role == .user }?.content.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !previous.isEmpty {
+                return previous
+            }
+        }
+        return "联网研究"
+    }
+
+    @MainActor
     private func streamResearchProcess(runID: String, query: String, sessionID: String) async {
         do {
             try await apiClient.streamResearchRunEvents(runID: runID) { [weak self] event in
@@ -1227,10 +1270,16 @@ public final class AppAgentViewModel {
             return
         }
         let sources = state.evidence.map {
-            AppAgentCitationSource(
+            let providers = $0.searchProviders ?? []
+            let detailParts = [
+                $0.domain,
+                $0.sourceType,
+                providers.isEmpty ? "" : "via " + providers.joined(separator: ", ")
+            ].filter { !$0.isEmpty }
+            return AppAgentCitationSource(
                 id: "\($0.citationID ?? 0)",
                 title: $0.title,
-                detail: [$0.domain, $0.sourceType].filter { !$0.isEmpty }.joined(separator: " / "),
+                detail: detailParts.joined(separator: " / "),
                 snippet: $0.snippet ?? "",
                 uri: $0.canonicalURL ?? $0.url
             )

@@ -48,20 +48,21 @@ type llmResearchPlan struct {
 }
 
 type ResearchEvidence struct {
-	ID           string  `json:"id"`
-	URL          string  `json:"url"`
-	CanonicalURL string  `json:"canonical_url,omitempty"`
-	Title        string  `json:"title"`
-	Domain       string  `json:"domain"`
-	SourceType   string  `json:"source_type"`
-	SourceWeight float64 `json:"source_weight,omitempty"`
-	Language     string  `json:"language,omitempty"`
-	Status       string  `json:"status"`
-	Reason       string  `json:"reason,omitempty"`
-	Snippet      string  `json:"snippet,omitempty"`
-	Score        float64 `json:"score"`
-	CitationID   int     `json:"citation_id,omitempty"`
-	Content      string  `json:"-"`
+	ID              string   `json:"id"`
+	URL             string   `json:"url"`
+	CanonicalURL    string   `json:"canonical_url,omitempty"`
+	Title           string   `json:"title"`
+	Domain          string   `json:"domain"`
+	SourceType      string   `json:"source_type"`
+	SourceWeight    float64  `json:"source_weight,omitempty"`
+	Language        string   `json:"language,omitempty"`
+	Status          string   `json:"status"`
+	Reason          string   `json:"reason,omitempty"`
+	Snippet         string   `json:"snippet,omitempty"`
+	SearchProviders []string `json:"search_providers,omitempty"`
+	Score           float64  `json:"score"`
+	CitationID      int      `json:"citation_id,omitempty"`
+	Content         string   `json:"-"`
 }
 
 type ResearchConflictReport struct {
@@ -460,19 +461,97 @@ type browserRenderClient interface {
 }
 
 type webSearchResult struct {
-	Title   string
-	URL     string
-	Snippet string
+	Title     string
+	URL       string
+	Snippet   string
+	Providers []string
 }
 
 type duckDuckGoHTMLProvider struct {
 	client *http.Client
 }
 
+type bingHTMLProvider struct {
+	client *http.Client
+}
+
+type wikipediaProvider struct {
+	client   *http.Client
+	endpoint string
+	language string
+}
+
+type stackExchangeProvider struct {
+	client   *http.Client
+	endpoint string
+	site     string
+}
+
+type hackerNewsAlgoliaProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type semanticScholarProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type openAlexProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type crossrefProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type europePMCProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type gitLabProjectProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type npmPackageProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type cratesPackageProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type mavenCentralProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
 type defaultResearchProvider struct {
 	duckDuckGo duckDuckGoHTMLProvider
+	bing       bingHTMLProvider
+	wikipedia  wikipediaProvider
+	stackEx    stackExchangeProvider
+	hackerNews hackerNewsAlgoliaProvider
+	semantic   semanticScholarProvider
+	openAlex   openAlexProvider
+	crossref   crossrefProvider
+	pubmed     europePMCProvider
+	gitlab     gitLabProjectProvider
+	npm        npmPackageProvider
+	crates     cratesPackageProvider
+	maven      mavenCentralProvider
 	arxiv      arxivAtomProvider
 	github     githubRepositoryProvider
+	brave      braveSearchAPIProvider
+	serpAPI    serpAPISearchProvider
+	googleCSE  googleCustomSearchProvider
+	searxng    []searxNGProvider
 	providers  []namedWebSearchProvider
 }
 
@@ -481,27 +560,54 @@ type namedWebSearchProvider struct {
 	provider webSearchProvider
 }
 
+type providerSearchResponse struct {
+	index   int
+	name    string
+	results []webSearchResult
+	err     error
+}
+
+type searchResultAggregate struct {
+	result        webSearchResult
+	providers     map[string]bool
+	firstProvider int
+	firstPosition int
+}
+
 func (p defaultResearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
 	if limit <= 0 {
 		limit = 5
 	}
 	providers := p.searchProviders(query)
-	results := []webSearchResult{}
-	seen := map[string]bool{}
-	var lastErr error
-	for _, candidate := range providers {
-		if len(results) >= limit {
-			break
-		}
-		found, err := candidate.provider.Search(ctx, query, limit-len(results))
-		if err != nil {
-			lastErr = fmt.Errorf("%s: %w", candidate.name, err)
-			continue
-		}
-		appendUniqueSearchResults(&results, seen, found, limit)
+	if len(providers) == 0 {
+		return nil, errors.New("no search providers configured")
 	}
+	responses := make(chan providerSearchResponse, len(providers))
+	for providerIndex, candidate := range providers {
+		providerIndex := providerIndex
+		candidate := candidate
+		go func() {
+			found, err := candidate.provider.Search(ctx, query, maxResearchProviderLimit(limit))
+			responses <- providerSearchResponse{index: providerIndex, name: candidate.name, results: found, err: err}
+		}()
+	}
+	collected := make([]providerSearchResponse, len(providers))
+	for range providers {
+		response := <-responses
+		if response.index >= 0 && response.index < len(collected) {
+			collected[response.index] = response
+		}
+	}
+	results := crossValidatedSearchResults(collected, limit)
 	if len(results) > 0 {
 		return results, nil
+	}
+	var lastErr error
+	for i := len(collected) - 1; i >= 0; i-- {
+		if collected[i].err != nil {
+			lastErr = fmt.Errorf("%s: %w", collected[i].name, collected[i].err)
+			break
+		}
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -513,6 +619,146 @@ func (p defaultResearchProvider) searchProviders(query string) []namedWebSearchP
 	if len(p.providers) > 0 {
 		return p.providers
 	}
+	providers := []namedWebSearchProvider{}
+	providers = append(providers, namedWebSearchProvider{name: "bing", provider: p.bing})
+	providers = append(providers, namedWebSearchProvider{name: "duckduckgo", provider: p.duckDuckGo})
+	providers = append(providers, namedWebSearchProvider{name: "wikipedia", provider: p.wikipedia})
+	providers = append(providers, namedWebSearchProvider{name: "stackexchange", provider: p.stackEx})
+	providers = append(providers, namedWebSearchProvider{name: "hackernews", provider: p.hackerNews})
+	providers = append(providers, namedWebSearchProvider{name: "semantic_scholar", provider: p.semantic})
+	providers = append(providers, namedWebSearchProvider{name: "openalex", provider: p.openAlex})
+	providers = append(providers, namedWebSearchProvider{name: "crossref", provider: p.crossref})
+	providers = append(providers, namedWebSearchProvider{name: "pubmed", provider: p.pubmed})
+	providers = append(providers, namedWebSearchProvider{name: "github", provider: p.github})
+	providers = append(providers, namedWebSearchProvider{name: "gitlab", provider: p.gitlab})
+	providers = append(providers, namedWebSearchProvider{name: "npm", provider: p.npm})
+	providers = append(providers, namedWebSearchProvider{name: "crates", provider: p.crates})
+	providers = append(providers, namedWebSearchProvider{name: "maven", provider: p.maven})
+	providers = append(providers, namedWebSearchProvider{name: "arxiv", provider: p.arxiv})
+	for i, provider := range p.searxng {
+		name := "searxng"
+		if len(p.searxng) > 1 {
+			name = fmt.Sprintf("searxng_%d", i+1)
+		}
+		providers = append(providers, namedWebSearchProvider{name: name, provider: provider})
+	}
+	if p.brave.apiKey != "" {
+		providers = append(providers, namedWebSearchProvider{name: "brave", provider: p.brave})
+	}
+	if p.serpAPI.apiKey != "" {
+		providers = append(providers, namedWebSearchProvider{name: "serpapi", provider: p.serpAPI})
+	}
+	if p.googleCSE.apiKey != "" && p.googleCSE.cx != "" {
+		providers = append(providers, namedWebSearchProvider{name: "google_cse", provider: p.googleCSE})
+	}
+	return providers
+}
+
+func maxResearchProviderLimit(limit int) int {
+	if limit <= 0 {
+		return 5
+	}
+	if limit < 5 {
+		return 5
+	}
+	if limit > 10 {
+		return limit
+	}
+	return limit + 3
+}
+
+func crossValidatedSearchResults(responses []providerSearchResponse, limit int) []webSearchResult {
+	domainProviders := map[string]map[string]bool{}
+	aggregates := map[string]*searchResultAggregate{}
+	for providerIndex, response := range responses {
+		providerName := strings.TrimSpace(response.name)
+		if providerName == "" {
+			providerName = fmt.Sprintf("provider_%d", providerIndex+1)
+		}
+		for position, result := range response.results {
+			result.URL = strings.TrimSpace(result.URL)
+			if result.URL == "" {
+				continue
+			}
+			key := normalizeURLForDedup(result.URL)
+			if key == "" {
+				key = strings.ToLower(result.URL)
+			}
+			agg, ok := aggregates[key]
+			if !ok {
+				agg = &searchResultAggregate{
+					result:        result,
+					providers:     map[string]bool{},
+					firstProvider: providerIndex,
+					firstPosition: position,
+				}
+				aggregates[key] = agg
+			}
+			agg.providers[providerName] = true
+			if strings.TrimSpace(agg.result.Title) == "" {
+				agg.result.Title = strings.TrimSpace(result.Title)
+			}
+			if strings.TrimSpace(agg.result.Snippet) == "" {
+				agg.result.Snippet = strings.TrimSpace(result.Snippet)
+			}
+			domain := normalizedResearchResultDomain(result.URL)
+			if domain != "" {
+				if domainProviders[domain] == nil {
+					domainProviders[domain] = map[string]bool{}
+				}
+				domainProviders[domain][providerName] = true
+			}
+		}
+	}
+	ranked := make([]*searchResultAggregate, 0, len(aggregates))
+	for _, agg := range aggregates {
+		agg.result.Providers = sortedResearchProviderNames(agg.providers)
+		ranked = append(ranked, agg)
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		left := searchValidationScore(ranked[i], domainProviders)
+		right := searchValidationScore(ranked[j], domainProviders)
+		if left != right {
+			return left > right
+		}
+		if ranked[i].firstProvider != ranked[j].firstProvider {
+			return ranked[i].firstProvider < ranked[j].firstProvider
+		}
+		return ranked[i].firstPosition < ranked[j].firstPosition
+	})
+	out := make([]webSearchResult, 0, len(ranked))
+	for _, agg := range ranked {
+		out = append(out, agg.result)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func searchValidationScore(agg *searchResultAggregate, domainProviders map[string]map[string]bool) int {
+	return len(agg.providers)*100 + len(domainProviders[normalizedResearchResultDomain(agg.result.URL)])*20 - agg.firstPosition
+}
+
+func sortedResearchProviderNames(providers map[string]bool) []string {
+	out := make([]string, 0, len(providers))
+	for provider := range providers {
+		out = append(out, provider)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func normalizedResearchResultDomain(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	domain := strings.ToLower(parsed.Hostname())
+	return strings.TrimPrefix(domain, "www.")
+}
+
+func (p defaultResearchProvider) legacySearchProviders(query string) []namedWebSearchProvider {
 	providers := []namedWebSearchProvider{}
 	if shouldUseArxivProvider(query) {
 		providers = append(providers, namedWebSearchProvider{name: "arxiv", provider: p.arxiv})
@@ -550,7 +796,7 @@ func (p duckDuckGoHTMLProvider) Search(ctx context.Context, query string, limit 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "LazyTool/0.1 research")
+	setResearchSearchHeaders(req)
 	resp, err := p.httpClient().Do(req)
 	if err != nil {
 		return nil, err
@@ -575,6 +821,1276 @@ func (p duckDuckGoHTMLProvider) httpClient() *http.Client {
 		return p.client
 	}
 	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func (p bingHTMLProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := "https://www.bing.com/search?q=" + url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("bing status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	results := parseBingHTMLResults(string(data), limit)
+	if len(results) == 0 {
+		return nil, errors.New("no bing results")
+	}
+	return results, nil
+}
+
+func (p bingHTMLProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func setResearchSearchHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) LazyTool/0.1 Safari/537.36")
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
+	}
+	if req.Header.Get("Accept-Language") == "" {
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	}
+}
+
+func parseBingHTMLResults(body string, limit int) []webSearchResult {
+	results := []webSearchResult{}
+	blockRe := regexp.MustCompile(`(?is)<li[^>]+class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>`)
+	linkRe := regexp.MustCompile(`(?is)<h2[^>]*>\s*<a[^>]+href=("([^"]*)"|'([^']*)'|([^\s"'>]+))[^>]*>(.*?)</a>`)
+	snippetRe := regexp.MustCompile(`(?is)<p[^>]*>(.*?)</p>`)
+	blocks := blockRe.FindAllStringSubmatch(body, -1)
+	for _, block := range blocks {
+		link := linkRe.FindStringSubmatch(block[1])
+		if len(link) == 0 {
+			continue
+		}
+		rawURL := html.UnescapeString(firstNonEmpty(link[2], link[3], link[4]))
+		title := cleanHTMLText(link[5])
+		if strings.HasPrefix(strings.ToLower(rawURL), "javascript:") || strings.Contains(rawURL, "bing.com/ck/a") {
+			continue
+		}
+		snippet := ""
+		if snippetMatch := snippetRe.FindStringSubmatch(block[1]); len(snippetMatch) > 0 {
+			snippet = cleanHTMLText(snippetMatch[1])
+		}
+		rawURL = strings.TrimSpace(rawURL)
+		if title == "" || rawURL == "" {
+			continue
+		}
+		results = append(results, webSearchResult{Title: title, URL: rawURL, Snippet: clampResearchText(snippet, 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	return results
+}
+
+type wikipediaSearchResponse struct {
+	Query struct {
+		Search []wikipediaSearchItem `json:"search"`
+	} `json:"query"`
+}
+
+type wikipediaSearchItem struct {
+	Title   string `json:"title"`
+	Snippet string `json:"snippet"`
+}
+
+func (p wikipediaProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	language := strings.ToLower(strings.TrimSpace(p.language))
+	if language == "" {
+		language = "en"
+	}
+	if endpoint == "" {
+		endpoint = "https://" + language + ".wikipedia.org/w/api.php"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("action", "query")
+	params.Set("format", "json")
+	params.Set("list", "search")
+	params.Set("srlimit", strconv.Itoa(limit))
+	params.Set("srsearch", query)
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("wikipedia status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseWikipediaResults(data, language, limit)
+}
+
+func (p wikipediaProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseWikipediaResults(data []byte, language string, limit int) ([]webSearchResult, error) {
+	var response wikipediaSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	language = strings.ToLower(strings.TrimSpace(language))
+	if language == "" {
+		language = "en"
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Query.Search {
+		title := strings.TrimSpace(item.Title)
+		if title == "" {
+			continue
+		}
+		pathTitle := strings.ReplaceAll(title, " ", "_")
+		resultURL := "https://" + language + ".wikipedia.org/wiki/" + url.PathEscape(pathTitle)
+		results = append(results, webSearchResult{
+			Title:   title + " - Wikipedia",
+			URL:     resultURL,
+			Snippet: clampResearchText(cleanHTMLText(item.Snippet), 320),
+		})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no wikipedia results")
+	}
+	return results, nil
+}
+
+type stackExchangeSearchResponse struct {
+	Items []stackExchangeSearchItem `json:"items"`
+}
+
+type stackExchangeSearchItem struct {
+	Title       string   `json:"title"`
+	Link        string   `json:"link"`
+	Tags        []string `json:"tags"`
+	Score       int      `json:"score"`
+	AnswerCount int      `json:"answer_count"`
+	IsAnswered  bool     `json:"is_answered"`
+}
+
+func (p stackExchangeProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.stackexchange.com/2.3/search/advanced"
+	}
+	site := strings.TrimSpace(p.site)
+	if site == "" {
+		site = "stackoverflow"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("order", "desc")
+	params.Set("sort", "relevance")
+	params.Set("site", site)
+	params.Set("pagesize", strconv.Itoa(limit))
+	params.Set("q", query)
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("stackexchange status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseStackExchangeResults(data, limit)
+}
+
+func (p stackExchangeProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseStackExchangeResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response stackExchangeSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Items {
+		title := cleanHTMLText(item.Title)
+		resultURL := strings.TrimSpace(item.Link)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if len(item.Tags) > 0 {
+			details = append(details, "Tags: "+strings.Join(item.Tags, ", "))
+		}
+		if item.AnswerCount > 0 {
+			details = append(details, fmt.Sprintf("Answers: %d", item.AnswerCount))
+		}
+		if item.Score != 0 {
+			details = append(details, fmt.Sprintf("Score: %d", item.Score))
+		}
+		if item.IsAnswered {
+			details = append(details, "Answered")
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no stackexchange results")
+	}
+	return results, nil
+}
+
+type hackerNewsAlgoliaResponse struct {
+	Hits []hackerNewsAlgoliaHit `json:"hits"`
+}
+
+type hackerNewsAlgoliaHit struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	StoryTitle  string `json:"story_title"`
+	StoryURL    string `json:"story_url"`
+	ObjectID    string `json:"objectID"`
+	Author      string `json:"author"`
+	Points      int    `json:"points"`
+	NumComments int    `json:"num_comments"`
+}
+
+func (p hackerNewsAlgoliaProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://hn.algolia.com/api/v1/search"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("query", query)
+	params.Set("tags", "story")
+	params.Set("hitsPerPage", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("hackernews status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseHackerNewsAlgoliaResults(data, limit)
+}
+
+func (p hackerNewsAlgoliaProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseHackerNewsAlgoliaResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response hackerNewsAlgoliaResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Hits {
+		title := firstNonEmpty(item.Title, item.StoryTitle)
+		resultURL := firstNonEmpty(item.URL, item.StoryURL)
+		if resultURL == "" && strings.TrimSpace(item.ObjectID) != "" {
+			resultURL = "https://news.ycombinator.com/item?id=" + strings.TrimSpace(item.ObjectID)
+		}
+		title = cleanHTMLText(title)
+		resultURL = strings.TrimSpace(resultURL)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{"Hacker News"}
+		if item.Author != "" {
+			details = append(details, "Author: "+item.Author)
+		}
+		if item.Points > 0 {
+			details = append(details, fmt.Sprintf("Points: %d", item.Points))
+		}
+		if item.NumComments > 0 {
+			details = append(details, fmt.Sprintf("Comments: %d", item.NumComments))
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no hackernews results")
+	}
+	return results, nil
+}
+
+type semanticScholarResponse struct {
+	Data []semanticScholarPaper `json:"data"`
+}
+
+type semanticScholarPaper struct {
+	Title         string                  `json:"title"`
+	URL           string                  `json:"url"`
+	Abstract      string                  `json:"abstract"`
+	Year          int                     `json:"year"`
+	Venue         string                  `json:"venue"`
+	CitationCount int                     `json:"citationCount"`
+	Authors       []semanticScholarAuthor `json:"authors"`
+}
+
+type semanticScholarAuthor struct {
+	Name string `json:"name"`
+}
+
+func (p semanticScholarProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.semanticscholar.org/graph/v1/paper/search"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("query", query)
+	params.Set("limit", strconv.Itoa(limit))
+	params.Set("fields", "title,url,abstract,year,venue,citationCount,authors")
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("semantic_scholar status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseSemanticScholarResults(data, limit)
+}
+
+func (p semanticScholarProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseSemanticScholarResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response semanticScholarResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Data {
+		title := strings.TrimSpace(item.Title)
+		resultURL := strings.TrimSpace(item.URL)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if item.Year > 0 {
+			details = append(details, strconv.Itoa(item.Year))
+		}
+		if venue := strings.TrimSpace(item.Venue); venue != "" {
+			details = append(details, venue)
+		}
+		if item.CitationCount > 0 {
+			details = append(details, fmt.Sprintf("Citations: %d", item.CitationCount))
+		}
+		authors := []string{}
+		for _, author := range item.Authors {
+			if name := strings.TrimSpace(author.Name); name != "" {
+				authors = append(authors, name)
+			}
+			if len(authors) >= 3 {
+				break
+			}
+		}
+		if len(authors) > 0 {
+			details = append(details, "Authors: "+strings.Join(authors, ", "))
+		}
+		if abstract := strings.TrimSpace(item.Abstract); abstract != "" {
+			details = append(details, abstract)
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no semantic scholar results")
+	}
+	return results, nil
+}
+
+type openAlexResponse struct {
+	Results []openAlexWork `json:"results"`
+}
+
+type openAlexWork struct {
+	ID                    string           `json:"id"`
+	DisplayName           string           `json:"display_name"`
+	DOI                   string           `json:"doi"`
+	PublicationYear       int              `json:"publication_year"`
+	CitedByCount          int              `json:"cited_by_count"`
+	AbstractInvertedIndex map[string][]int `json:"abstract_inverted_index"`
+	PrimaryLocation       struct {
+		Source struct {
+			DisplayName string `json:"display_name"`
+		} `json:"source"`
+	} `json:"primary_location"`
+	Authorships []struct {
+		Author struct {
+			DisplayName string `json:"display_name"`
+		} `json:"author"`
+	} `json:"authorships"`
+}
+
+func (p openAlexProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.openalex.org/works"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("search", query)
+	params.Set("per-page", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("openalex status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseOpenAlexResults(data, limit)
+}
+
+func (p openAlexProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseOpenAlexResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response openAlexResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Results {
+		title := strings.TrimSpace(item.DisplayName)
+		resultURL := firstNonEmpty(strings.TrimSpace(item.DOI), strings.TrimSpace(item.ID))
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if item.PublicationYear > 0 {
+			details = append(details, strconv.Itoa(item.PublicationYear))
+		}
+		if venue := strings.TrimSpace(item.PrimaryLocation.Source.DisplayName); venue != "" {
+			details = append(details, venue)
+		}
+		if item.CitedByCount > 0 {
+			details = append(details, fmt.Sprintf("Citations: %d", item.CitedByCount))
+		}
+		authors := []string{}
+		for _, authorship := range item.Authorships {
+			if name := strings.TrimSpace(authorship.Author.DisplayName); name != "" {
+				authors = append(authors, name)
+			}
+			if len(authors) >= 3 {
+				break
+			}
+		}
+		if len(authors) > 0 {
+			details = append(details, "Authors: "+strings.Join(authors, ", "))
+		}
+		if abstract := openAlexAbstractText(item.AbstractInvertedIndex); abstract != "" {
+			details = append(details, abstract)
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no openalex results")
+	}
+	return results, nil
+}
+
+func openAlexAbstractText(index map[string][]int) string {
+	if len(index) == 0 {
+		return ""
+	}
+	words := map[int]string{}
+	maxPosition := -1
+	for word, positions := range index {
+		word = strings.TrimSpace(word)
+		if word == "" {
+			continue
+		}
+		for _, position := range positions {
+			if position < 0 {
+				continue
+			}
+			words[position] = word
+			if position > maxPosition {
+				maxPosition = position
+			}
+		}
+	}
+	if maxPosition < 0 {
+		return ""
+	}
+	out := []string{}
+	for position := 0; position <= maxPosition && len(out) < 80; position++ {
+		if word := words[position]; word != "" {
+			out = append(out, word)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+type crossrefResponse struct {
+	Message struct {
+		Items []crossrefWork `json:"items"`
+	} `json:"message"`
+}
+
+type crossrefWork struct {
+	Title               []string     `json:"title"`
+	URL                 string       `json:"URL"`
+	DOI                 string       `json:"DOI"`
+	ContainerTitle      []string     `json:"container-title"`
+	IsReferencedByCount int          `json:"is-referenced-by-count"`
+	PublishedPrint      crossrefDate `json:"published-print"`
+	PublishedOnline     crossrefDate `json:"published-online"`
+	Published           crossrefDate `json:"published"`
+	Author              []struct {
+		Given  string `json:"given"`
+		Family string `json:"family"`
+	} `json:"author"`
+}
+
+type crossrefDate struct {
+	DateParts [][]int `json:"date-parts"`
+}
+
+func (p crossrefProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://api.crossref.org/works"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("query", query)
+	params.Set("rows", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("crossref status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseCrossrefResults(data, limit)
+}
+
+func (p crossrefProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseCrossrefResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response crossrefResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Message.Items {
+		title := firstTrimmedString(item.Title)
+		resultURL := firstNonEmpty(strings.TrimSpace(item.URL), doiURL(item.DOI))
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if year := firstCrossrefYear(item.PublishedOnline, item.PublishedPrint, item.Published); year > 0 {
+			details = append(details, strconv.Itoa(year))
+		}
+		if venue := firstTrimmedString(item.ContainerTitle); venue != "" {
+			details = append(details, venue)
+		}
+		if item.IsReferencedByCount > 0 {
+			details = append(details, fmt.Sprintf("Citations: %d", item.IsReferencedByCount))
+		}
+		authors := []string{}
+		for _, author := range item.Author {
+			name := strings.TrimSpace(strings.TrimSpace(author.Given) + " " + strings.TrimSpace(author.Family))
+			if name != "" {
+				authors = append(authors, name)
+			}
+			if len(authors) >= 3 {
+				break
+			}
+		}
+		if len(authors) > 0 {
+			details = append(details, "Authors: "+strings.Join(authors, ", "))
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no crossref results")
+	}
+	return results, nil
+}
+
+func firstCrossrefYear(dates ...crossrefDate) int {
+	for _, date := range dates {
+		for _, parts := range date.DateParts {
+			if len(parts) > 0 && parts[0] > 0 {
+				return parts[0]
+			}
+		}
+	}
+	return 0
+}
+
+type europePMCResponse struct {
+	ResultList struct {
+		Results []europePMCItem `json:"result"`
+	} `json:"resultList"`
+}
+
+type europePMCItem struct {
+	Title        string `json:"title"`
+	DOI          string `json:"doi"`
+	PMID         string `json:"pmid"`
+	PMCID        string `json:"pmcid"`
+	JournalTitle string `json:"journalTitle"`
+	PubYear      string `json:"pubYear"`
+	AuthorString string `json:"authorString"`
+	AbstractText string `json:"abstractText"`
+	CitedByCount int    `json:"citedByCount"`
+}
+
+func (p europePMCProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("query", query)
+	params.Set("format", "json")
+	params.Set("pageSize", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("pubmed status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseEuropePMCResults(data, limit)
+}
+
+func (p europePMCProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseEuropePMCResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response europePMCResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.ResultList.Results {
+		title := strings.TrimSpace(item.Title)
+		resultURL := europePMCURL(item)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if year := strings.TrimSpace(item.PubYear); year != "" {
+			details = append(details, year)
+		}
+		if journal := strings.TrimSpace(item.JournalTitle); journal != "" {
+			details = append(details, journal)
+		}
+		if item.CitedByCount > 0 {
+			details = append(details, fmt.Sprintf("Citations: %d", item.CitedByCount))
+		}
+		if authors := strings.TrimSpace(item.AuthorString); authors != "" {
+			details = append(details, "Authors: "+authors)
+		}
+		if abstract := cleanHTMLText(item.AbstractText); abstract != "" {
+			details = append(details, abstract)
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no pubmed results")
+	}
+	return results, nil
+}
+
+func europePMCURL(item europePMCItem) string {
+	if doi := doiURL(item.DOI); doi != "" {
+		return doi
+	}
+	if pmcid := strings.TrimSpace(item.PMCID); pmcid != "" {
+		return "https://europepmc.org/article/PMC/" + url.PathEscape(strings.TrimPrefix(strings.ToUpper(pmcid), "PMC"))
+	}
+	if pmid := strings.TrimSpace(item.PMID); pmid != "" {
+		return "https://pubmed.ncbi.nlm.nih.gov/" + url.PathEscape(pmid) + "/"
+	}
+	return ""
+}
+
+type gitLabProject struct {
+	NameWithNamespace string `json:"name_with_namespace"`
+	WebURL            string `json:"web_url"`
+	Description       string `json:"description"`
+	StarCount         int    `json:"star_count"`
+	LastActivityAt    string `json:"last_activity_at"`
+}
+
+func (p gitLabProjectProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://gitlab.com/api/v4/projects"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("search", query)
+	params.Set("order_by", "stars")
+	params.Set("sort", "desc")
+	params.Set("per_page", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("gitlab status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseGitLabProjectResults(data, limit)
+}
+
+func (p gitLabProjectProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseGitLabProjectResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response []gitLabProject
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response {
+		title := strings.TrimSpace(item.NameWithNamespace)
+		resultURL := strings.TrimSpace(item.WebURL)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if description := strings.TrimSpace(item.Description); description != "" {
+			details = append(details, description)
+		}
+		if item.StarCount > 0 {
+			details = append(details, fmt.Sprintf("Stars: %d", item.StarCount))
+		}
+		if last := strings.TrimSpace(item.LastActivityAt); last != "" {
+			details = append(details, "Updated: "+last)
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no gitlab results")
+	}
+	return results, nil
+}
+
+type npmSearchResponse struct {
+	Objects []npmSearchObject `json:"objects"`
+}
+
+type npmSearchObject struct {
+	Package struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Version     string `json:"version"`
+		Links       struct {
+			NPM        string `json:"npm"`
+			Repository string `json:"repository"`
+			Homepage   string `json:"homepage"`
+		} `json:"links"`
+	} `json:"package"`
+	Score struct {
+		Final float64 `json:"final"`
+	} `json:"score"`
+}
+
+func (p npmPackageProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://registry.npmjs.org/-/v1/search"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("text", query)
+	params.Set("size", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("npm status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseNPMPackageResults(data, limit)
+}
+
+func (p npmPackageProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseNPMPackageResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response npmSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Objects {
+		name := strings.TrimSpace(item.Package.Name)
+		resultURL := firstNonEmpty(strings.TrimSpace(item.Package.Links.NPM), "https://www.npmjs.com/package/"+url.PathEscape(name))
+		if name == "" || resultURL == "" {
+			continue
+		}
+		details := []string{}
+		if description := strings.TrimSpace(item.Package.Description); description != "" {
+			details = append(details, description)
+		}
+		if version := strings.TrimSpace(item.Package.Version); version != "" {
+			details = append(details, "Version: "+version)
+		}
+		if repository := strings.TrimSpace(item.Package.Links.Repository); repository != "" {
+			details = append(details, "Repo: "+repository)
+		}
+		if item.Score.Final > 0 {
+			details = append(details, fmt.Sprintf("Score: %.2f", item.Score.Final))
+		}
+		results = append(results, webSearchResult{Title: name, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no npm results")
+	}
+	return results, nil
+}
+
+type cratesSearchResponse struct {
+	Crates []cratesSearchItem `json:"crates"`
+}
+
+type cratesSearchItem struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Description     string `json:"description"`
+	Documentation   string `json:"documentation"`
+	Repository      string `json:"repository"`
+	MaxVersion      string `json:"max_version"`
+	Downloads       int    `json:"downloads"`
+	RecentDownloads int    `json:"recent_downloads"`
+}
+
+func (p cratesPackageProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://crates.io/api/v1/crates"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("q", query)
+	params.Set("per_page", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("crates status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseCratesPackageResults(data, limit)
+}
+
+func (p cratesPackageProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseCratesPackageResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response cratesSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Crates {
+		name := firstNonEmpty(strings.TrimSpace(item.Name), strings.TrimSpace(item.ID))
+		resultURL := "https://crates.io/crates/" + url.PathEscape(name)
+		if name == "" {
+			continue
+		}
+		details := []string{}
+		if description := strings.TrimSpace(item.Description); description != "" {
+			details = append(details, description)
+		}
+		if version := strings.TrimSpace(item.MaxVersion); version != "" {
+			details = append(details, "Version: "+version)
+		}
+		if item.Downloads > 0 {
+			details = append(details, fmt.Sprintf("Downloads: %d", item.Downloads))
+		}
+		if docs := strings.TrimSpace(item.Documentation); docs != "" {
+			details = append(details, "Docs: "+docs)
+		}
+		if repo := strings.TrimSpace(item.Repository); repo != "" {
+			details = append(details, "Repo: "+repo)
+		}
+		results = append(results, webSearchResult{Title: name, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no crates results")
+	}
+	return results, nil
+}
+
+type mavenCentralResponse struct {
+	Response struct {
+		Docs []mavenCentralDoc `json:"docs"`
+	} `json:"response"`
+}
+
+type mavenCentralDoc struct {
+	ID            string `json:"id"`
+	GroupID       string `json:"g"`
+	ArtifactID    string `json:"a"`
+	LatestVersion string `json:"latestVersion"`
+	Packaging     string `json:"p"`
+	Timestamp     int64  `json:"timestamp"`
+}
+
+func (p mavenCentralProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		endpoint = "https://search.maven.org/solrsearch/select"
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("q", query)
+	params.Set("rows", strconv.Itoa(limit))
+	params.Set("wt", "json")
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	setResearchSearchHeaders(req)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("maven status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseMavenCentralResults(data, limit)
+}
+
+func (p mavenCentralProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseMavenCentralResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response mavenCentralResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Response.Docs {
+		artifactID := strings.TrimSpace(item.ArtifactID)
+		groupID := strings.TrimSpace(item.GroupID)
+		title := firstNonEmpty(strings.TrimSpace(item.ID), strings.TrimSpace(groupID+"."+artifactID))
+		if title == "" {
+			continue
+		}
+		resultURL := "https://central.sonatype.com/artifact/" + url.PathEscape(groupID) + "/" + url.PathEscape(artifactID)
+		details := []string{}
+		if version := strings.TrimSpace(item.LatestVersion); version != "" {
+			details = append(details, "Version: "+version)
+		}
+		if packaging := strings.TrimSpace(item.Packaging); packaging != "" {
+			details = append(details, "Packaging: "+packaging)
+		}
+		if item.Timestamp > 0 {
+			details = append(details, "Updated: "+time.UnixMilli(item.Timestamp).UTC().Format("2006-01-02"))
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no maven results")
+	}
+	return results, nil
+}
+
+func firstTrimmedString(values []string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func doiURL(doi string) string {
+	doi = strings.TrimSpace(doi)
+	if doi == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(doi), "http://") || strings.HasPrefix(strings.ToLower(doi), "https://") {
+		return doi
+	}
+	return "https://doi.org/" + strings.TrimPrefix(doi, "doi:")
 }
 
 type arxivAtomProvider struct {
@@ -824,6 +2340,336 @@ func parseGitHubRepositoryResults(data []byte, limit int) ([]webSearchResult, er
 	}
 	if len(results) == 0 {
 		return nil, errors.New("no github results")
+	}
+	return results, nil
+}
+
+type searxNGProvider struct {
+	client   *http.Client
+	endpoint string
+}
+
+type searxNGResponse struct {
+	Results []searxNGResult `json:"results"`
+}
+
+type searxNGResult struct {
+	Title   string `json:"title"`
+	URL     string `json:"url"`
+	Content string `json:"content"`
+	Engine  string `json:"engine"`
+}
+
+func (p searxNGProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	endpoint := strings.TrimSpace(p.endpoint)
+	if endpoint == "" {
+		return nil, errors.New("empty searxng endpoint")
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	params := parsed.Query()
+	params.Set("q", query)
+	params.Set("format", "json")
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "LazyTool/0.1 research")
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("searxng status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseSearxNGResults(data, limit)
+}
+
+func (p searxNGProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseSearxNGResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response searxNGResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Results {
+		title := strings.TrimSpace(item.Title)
+		resultURL := strings.TrimSpace(item.URL)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		snippet := strings.TrimSpace(item.Content)
+		if item.Engine != "" {
+			snippet = strings.TrimSpace(snippet + " | Engine: " + item.Engine)
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(snippet, 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no searxng results")
+	}
+	return results, nil
+}
+
+type braveSearchAPIProvider struct {
+	client *http.Client
+	apiKey string
+}
+
+type braveSearchResponse struct {
+	Web struct {
+		Results []braveSearchResult `json:"results"`
+	} `json:"web"`
+}
+
+type braveSearchResult struct {
+	Title       string `json:"title"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+}
+
+func (p braveSearchAPIProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	apiKey := strings.TrimSpace(p.apiKey)
+	if apiKey == "" {
+		return nil, errors.New("missing brave api key")
+	}
+	parsed, _ := url.Parse("https://api.search.brave.com/res/v1/web/search")
+	params := parsed.Query()
+	params.Set("q", query)
+	params.Set("count", strconv.Itoa(limit))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Subscription-Token", apiKey)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("brave status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseBraveSearchResults(data, limit)
+}
+
+func (p braveSearchAPIProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseBraveSearchResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response braveSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Web.Results {
+		title := strings.TrimSpace(item.Title)
+		resultURL := strings.TrimSpace(item.URL)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(item.Description, 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no brave results")
+	}
+	return results, nil
+}
+
+type serpAPISearchProvider struct {
+	client *http.Client
+	apiKey string
+}
+
+type serpAPIResponse struct {
+	OrganicResults []serpAPIResult `json:"organic_results"`
+}
+
+type serpAPIResult struct {
+	Title   string `json:"title"`
+	Link    string `json:"link"`
+	Snippet string `json:"snippet"`
+}
+
+func (p serpAPISearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	apiKey := strings.TrimSpace(p.apiKey)
+	if apiKey == "" {
+		return nil, errors.New("missing serpapi key")
+	}
+	parsed, _ := url.Parse("https://serpapi.com/search.json")
+	params := parsed.Query()
+	params.Set("engine", "google")
+	params.Set("q", query)
+	params.Set("num", strconv.Itoa(limit))
+	params.Set("api_key", apiKey)
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("serpapi status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseSerpAPIResults(data, limit)
+}
+
+func (p serpAPISearchProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseSerpAPIResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response serpAPIResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.OrganicResults {
+		title := strings.TrimSpace(item.Title)
+		resultURL := strings.TrimSpace(item.Link)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(item.Snippet, 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no serpapi results")
+	}
+	return results, nil
+}
+
+type googleCustomSearchProvider struct {
+	client *http.Client
+	apiKey string
+	cx     string
+}
+
+type googleCustomSearchResponse struct {
+	Items []googleCustomSearchItem `json:"items"`
+}
+
+type googleCustomSearchItem struct {
+	Title   string `json:"title"`
+	Link    string `json:"link"`
+	Snippet string `json:"snippet"`
+}
+
+func (p googleCustomSearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	apiKey := strings.TrimSpace(p.apiKey)
+	cx := strings.TrimSpace(p.cx)
+	if apiKey == "" || cx == "" {
+		return nil, errors.New("missing google custom search config")
+	}
+	parsed, _ := url.Parse("https://www.googleapis.com/customsearch/v1")
+	params := parsed.Query()
+	params.Set("key", apiKey)
+	params.Set("cx", cx)
+	params.Set("q", query)
+	params.Set("num", strconv.Itoa(min(limit, 10)))
+	parsed.RawQuery = params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("google_cse status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
+	if err != nil {
+		return nil, err
+	}
+	return parseGoogleCustomSearchResults(data, limit)
+}
+
+func (p googleCustomSearchProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 15 * time.Second}
+}
+
+func parseGoogleCustomSearchResults(data []byte, limit int) ([]webSearchResult, error) {
+	var response googleCustomSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, err
+	}
+	results := []webSearchResult{}
+	for _, item := range response.Items {
+		title := strings.TrimSpace(item.Title)
+		resultURL := strings.TrimSpace(item.Link)
+		if title == "" || resultURL == "" {
+			continue
+		}
+		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(item.Snippet, 320)})
+		if len(results) >= limit {
+			break
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no google custom search results")
 	}
 	return results, nil
 }
@@ -1338,21 +3184,31 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 
 	query := strings.TrimSpace(req.Query)
 	budget := defaultResearchBudget(req.BudgetHint)
+	deepNetworkSearch := s.researchDeepSearchEnabled()
+	if deepNetworkSearch {
+		budget = deepResearchBudget(budget)
+	}
 	ctx, cancel := context.WithTimeout(ctx, budget.Timeout)
 	defer cancel()
 
 	emit("research.started", map[string]any{"query": query})
 	plan := s.planResearch(ctx, query, budget)
+	searchMode := "network"
+	if deepNetworkSearch {
+		searchMode = "deep_network"
+	}
 	emit("research.plan.created", map[string]any{
-		"plan":               plan,
-		"query_count":        len(plan.Queries),
-		"max_queries":        budget.MaxQueries,
-		"max_search_results": budget.MaxSearchResults,
-		"max_fetches":        budget.MaxFetches,
-		"max_concurrency":    budget.MaxConcurrency,
-		"max_run_seconds":    budget.MaxRunSeconds,
-		"max_tokens":         budget.MaxTokens,
-		"provider_quota":     budget.ProviderQuota,
+		"plan":                plan,
+		"query_count":         len(plan.Queries),
+		"max_queries":         budget.MaxQueries,
+		"max_search_results":  budget.MaxSearchResults,
+		"max_fetches":         budget.MaxFetches,
+		"max_concurrency":     budget.MaxConcurrency,
+		"max_run_seconds":     budget.MaxRunSeconds,
+		"max_tokens":          budget.MaxTokens,
+		"provider_quota":      budget.ProviderQuota,
+		"deep_search_enabled": deepNetworkSearch,
+		"search_mode":         searchMode,
 	})
 
 	provider := s.webSearchProvider()
@@ -1361,64 +3217,73 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	results := []webSearchResult{}
 	seenResultURL := map[string]bool{}
 	providerCalls := 0
-	for _, planned := range plan.Queries {
-		if len(results) >= budget.MaxSearchResults {
-			emit("research.query.skipped", map[string]any{
-				"query":  planned.Text,
-				"reason": "search result budget reached",
-			})
-			continue
-		}
-		if providerCalls >= budget.ProviderQuota {
-			emit("research.query.skipped", map[string]any{
-				"query":  planned.Text,
-				"reason": "provider quota reached",
-			})
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			cancelledResearchRun(store, runID, emit)
+	if deepNetworkSearch {
+		var interrupted error
+		results, providerCalls, interrupted = collectDeepResearchSearchResults(ctx, provider, plan, budget, emit)
+		if interrupted != nil {
+			interruptedResearchRun(store, runID, interrupted, emit)
 			return
 		}
-		emit("research.query.started", map[string]any{"query_id": planned.ID, "query": planned.Text})
-		providerCalls++
-		found, err := provider.Search(ctx, planned.Text, budget.MaxSearchResults-len(results))
-		if err != nil {
-			emit("research.query.failed", map[string]any{"query": planned.Text, "error": err.Error()})
-			continue
-		}
-		accepted := 0
-		for _, result := range found {
-			normalized := normalizeURLForDedup(result.URL)
-			if normalized == "" {
-				emit("research.query.skipped", map[string]any{
-					"query":  planned.Text,
-					"url":    result.URL,
-					"title":  result.Title,
-					"reason": "invalid url",
-				})
-				continue
-			}
-			if seenResultURL[normalized] {
-				emit("research.query.skipped", map[string]any{
-					"query":  planned.Text,
-					"url":    result.URL,
-					"title":  result.Title,
-					"reason": "duplicate result",
-				})
-				continue
-			}
-			seenResultURL[normalized] = true
-			results = append(results, result)
-			accepted++
+	} else {
+		for _, planned := range plan.Queries {
 			if len(results) >= budget.MaxSearchResults {
-				break
+				emit("research.query.skipped", map[string]any{
+					"query":  planned.Text,
+					"reason": "search result budget reached",
+				})
+				continue
 			}
+			if providerCalls >= budget.ProviderQuota {
+				emit("research.query.skipped", map[string]any{
+					"query":  planned.Text,
+					"reason": "provider quota reached",
+				})
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				interruptedResearchRun(store, runID, err, emit)
+				return
+			}
+			emit("research.query.started", map[string]any{"query_id": planned.ID, "query": planned.Text})
+			providerCalls++
+			found, err := provider.Search(ctx, planned.Text, budget.MaxSearchResults-len(results))
+			if err != nil {
+				emit("research.query.failed", map[string]any{"query": planned.Text, "error": err.Error()})
+				continue
+			}
+			accepted := 0
+			for _, result := range found {
+				normalized := normalizeURLForDedup(result.URL)
+				if normalized == "" {
+					emit("research.query.skipped", map[string]any{
+						"query":  planned.Text,
+						"url":    result.URL,
+						"title":  result.Title,
+						"reason": "invalid url",
+					})
+					continue
+				}
+				if seenResultURL[normalized] {
+					emit("research.query.skipped", map[string]any{
+						"query":  planned.Text,
+						"url":    result.URL,
+						"title":  result.Title,
+						"reason": "duplicate result",
+					})
+					continue
+				}
+				seenResultURL[normalized] = true
+				results = append(results, result)
+				accepted++
+				if len(results) >= budget.MaxSearchResults {
+					break
+				}
+			}
+			emit("research.query.result", map[string]any{
+				"query":        planned.Text,
+				"result_count": accepted,
+			})
 		}
-		emit("research.query.result", map[string]any{
-			"query":        planned.Text,
-			"result_count": accepted,
-		})
 	}
 	store.Update(runID, func(run *researchrun.Run) {
 		run.Stats.QueryCount = providerCalls
@@ -1444,27 +3309,44 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		})
 	}
 	fetchTargets := []webSearchResult{}
-	for _, result := range results {
+	for _, result := range rankResearchSearchResults(query, results) {
+		relevance := researchSearchResultRelevance(query, result)
+		if !shouldFetchResearchSearchResult(query, result) {
+			emit("research.query.skipped", map[string]any{
+				"url":              result.URL,
+				"title":            result.Title,
+				"reason":           "low search result relevance",
+				"search_relevance": relevance,
+				"search_providers": result.Providers,
+			})
+			continue
+		}
 		if len(fetchTargets) >= budget.MaxFetches {
 			emit("research.query.skipped", map[string]any{
-				"url":    result.URL,
-				"title":  result.Title,
-				"reason": "fetch budget reached",
+				"url":              result.URL,
+				"title":            result.Title,
+				"reason":           "fetch budget reached",
+				"search_relevance": relevance,
+				"search_providers": result.Providers,
 			})
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			cancelledResearchRun(store, runID, emit)
+			interruptedResearchRun(store, runID, err, emit)
 			return
 		}
 		fetchTargets = append(fetchTargets, result)
-		emit("research.fetch.started", map[string]any{"url": result.URL, "title": result.Title})
+		emit("research.fetch.started", map[string]any{"url": result.URL, "title": result.Title, "search_providers": result.Providers})
+	}
+	if len(fetchTargets) == 0 {
+		fail(errors.New("搜索候选与问题相关性不足，未读取网页"))
+		return
 	}
 	fetchAttempts = len(fetchTargets)
 	updateEvidenceStats()
 	fetchedResults := fetchResearchDocuments(ctx, fetcher, fetchTargets, budget.MaxConcurrency)
 	if err := ctx.Err(); err != nil {
-		cancelledResearchRun(store, runID, emit)
+		interruptedResearchRun(store, runID, err, emit)
 		return
 	}
 	for _, fetched := range fetchedResults {
@@ -1473,11 +3355,12 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		err := fetched.Err
 		if err != nil {
 			rejected++
-			emit("research.fetch.failed", map[string]any{"url": result.URL, "title": result.Title, "error": err.Error()})
+			emit("research.fetch.failed", map[string]any{"url": result.URL, "title": result.Title, "error": err.Error(), "search_providers": result.Providers})
 			emit("research.evidence.rejected", map[string]any{
-				"url":    result.URL,
-				"title":  result.Title,
-				"reason": err.Error(),
+				"url":              result.URL,
+				"title":            result.Title,
+				"search_providers": result.Providers,
+				"reason":           err.Error(),
 			})
 			updateEvidenceStats()
 			continue
@@ -1485,27 +3368,29 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		fetchURL := firstNonEmpty(doc.CanonicalURL, doc.URL, result.URL)
 		fetchTitle := firstNonEmpty(doc.Title, result.Title, doc.Domain, fetchURL)
 		emit("research.fetch.done", map[string]any{
-			"url":          fetchURL,
-			"title":        fetchTitle,
-			"status_code":  doc.StatusCode,
-			"content_type": doc.ContentType,
-			"language":     doc.Language,
-			"rendered":     doc.Rendered,
+			"url":              fetchURL,
+			"title":            fetchTitle,
+			"status_code":      doc.StatusCode,
+			"content_type":     doc.ContentType,
+			"language":         doc.Language,
+			"rendered":         doc.Rendered,
+			"search_providers": result.Providers,
 		})
 		sourceType := classifyResearchSource(fetchURL)
 		sourceWeight := researchSourceWeightWithPolicy(sourceType, sourcePolicy)
 		if decision := applyResearchSourcePolicy(fetchURL, sourceType, sourcePolicy); !decision.Allowed {
 			rejected++
 			emit("research.evidence.rejected", map[string]any{
-				"url":           fetchURL,
-				"title":         fetchTitle,
-				"domain":        doc.Domain,
-				"source_type":   sourceType,
-				"source_weight": sourceWeight,
-				"content_type":  doc.ContentType,
-				"language":      doc.Language,
-				"rendered":      doc.Rendered,
-				"reason":        decision.Reason,
+				"url":              fetchURL,
+				"title":            fetchTitle,
+				"domain":           doc.Domain,
+				"source_type":      sourceType,
+				"source_weight":    sourceWeight,
+				"content_type":     doc.ContentType,
+				"language":         doc.Language,
+				"rendered":         doc.Rendered,
+				"search_providers": result.Providers,
+				"reason":           decision.Reason,
 			})
 			updateEvidenceStats()
 			continue
@@ -1514,15 +3399,16 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		if contentKey != "" && seenContent[contentKey] {
 			rejected++
 			emit("research.evidence.rejected", map[string]any{
-				"url":           fetchURL,
-				"title":         fetchTitle,
-				"domain":        doc.Domain,
-				"source_type":   sourceType,
-				"source_weight": sourceWeight,
-				"content_type":  doc.ContentType,
-				"language":      doc.Language,
-				"rendered":      doc.Rendered,
-				"reason":        "duplicate content",
+				"url":              fetchURL,
+				"title":            fetchTitle,
+				"domain":           doc.Domain,
+				"source_type":      sourceType,
+				"source_weight":    sourceWeight,
+				"content_type":     doc.ContentType,
+				"language":         doc.Language,
+				"rendered":         doc.Rendered,
+				"search_providers": result.Providers,
+				"reason":           "duplicate content",
 			})
 			updateEvidenceStats()
 			continue
@@ -1539,6 +3425,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 				"content_type":         doc.ContentType,
 				"language":             doc.Language,
 				"rendered":             doc.Rendered,
+				"search_providers":     result.Providers,
 				"reason":               "near duplicate content",
 				"duplicate_similarity": duplicateSimilarity,
 			})
@@ -1562,6 +3449,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 				"content_type":        doc.ContentType,
 				"language":            doc.Language,
 				"rendered":            doc.Rendered,
+				"search_providers":    result.Providers,
 				"score":               score,
 				"reason":              quality.Reason,
 				"content_length":      quality.ContentLength,
@@ -1577,19 +3465,20 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			seenContentSignatures = append(seenContentSignatures, contentSignature)
 		}
 		evidence := ResearchEvidence{
-			ID:           "ev-" + uuid.NewString(),
-			URL:          result.URL,
-			CanonicalURL: fetchURL,
-			Title:        fetchTitle,
-			Domain:       doc.Domain,
-			SourceType:   sourceType,
-			SourceWeight: sourceWeight,
-			Language:     doc.Language,
-			Status:       "accepted",
-			Reason:       "fetched and extracted readable content",
-			Snippet:      firstNonEmpty(doc.Snippet, result.Snippet),
-			Score:        score,
-			Content:      doc.Content,
+			ID:              "ev-" + uuid.NewString(),
+			URL:             result.URL,
+			CanonicalURL:    fetchURL,
+			Title:           fetchTitle,
+			Domain:          doc.Domain,
+			SourceType:      sourceType,
+			SourceWeight:    sourceWeight,
+			Language:        doc.Language,
+			Status:          "accepted",
+			Reason:          "fetched and extracted readable content",
+			Snippet:         firstNonEmpty(doc.Snippet, result.Snippet),
+			SearchProviders: result.Providers,
+			Score:           score,
+			Content:         doc.Content,
 		}
 		acceptedEvidence = append(acceptedEvidence, evidence)
 		if evidence.Domain != "" {
@@ -1605,6 +3494,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			"content_type":          doc.ContentType,
 			"language":              evidence.Language,
 			"rendered":              doc.Rendered,
+			"search_providers":      evidence.SearchProviders,
 			"score":                 evidence.Score,
 			"content_length":        quality.ContentLength,
 			"matched_query_terms":   quality.MatchedQueryTerms,
@@ -1684,6 +3574,261 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	})
 }
 
+type researchEventEmitter func(string, map[string]any)
+
+type researchSearchQueryOutcome struct {
+	index   int
+	planned ResearchPlanQuery
+	found   []webSearchResult
+	err     error
+}
+
+func collectDeepResearchSearchResults(ctx context.Context, provider webSearchProvider, plan ResearchPlan, budget researchrun.Budget, emit researchEventEmitter) ([]webSearchResult, int, error) {
+	if budget.ProviderQuota <= 0 {
+		budget.ProviderQuota = len(plan.Queries)
+	}
+	callCount := min(len(plan.Queries), budget.ProviderQuota)
+	for index := callCount; index < len(plan.Queries); index++ {
+		emit("research.query.skipped", map[string]any{
+			"query":  plan.Queries[index].Text,
+			"reason": "provider quota reached",
+		})
+	}
+	if callCount == 0 {
+		return nil, 0, nil
+	}
+	maxConcurrentQueries := budget.MaxConcurrency
+	if maxConcurrentQueries <= 0 {
+		maxConcurrentQueries = 2
+	}
+	if maxConcurrentQueries > callCount {
+		maxConcurrentQueries = callCount
+	}
+	sem := make(chan struct{}, maxConcurrentQueries)
+	outcomes := make(chan researchSearchQueryOutcome, callCount)
+	for index := 0; index < callCount; index++ {
+		planned := plan.Queries[index]
+		emit("research.query.started", map[string]any{
+			"query_id": planned.ID,
+			"query":    planned.Text,
+			"parallel": true,
+		})
+		go func(index int, planned ResearchPlanQuery) {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				outcomes <- researchSearchQueryOutcome{index: index, planned: planned, err: ctx.Err()}
+				return
+			}
+			if err := ctx.Err(); err != nil {
+				outcomes <- researchSearchQueryOutcome{index: index, planned: planned, err: err}
+				return
+			}
+			found, err := provider.Search(ctx, planned.Text, budget.MaxSearchResults)
+			outcomes <- researchSearchQueryOutcome{index: index, planned: planned, found: found, err: err}
+		}(index, planned)
+	}
+
+	collected := make([]researchSearchQueryOutcome, callCount)
+	for range callCount {
+		select {
+		case outcome := <-outcomes:
+			if outcome.index >= 0 && outcome.index < len(collected) {
+				collected[outcome.index] = outcome
+			}
+		case <-ctx.Done():
+			return nil, callCount, ctx.Err()
+		}
+	}
+
+	results := []webSearchResult{}
+	seenResultURL := map[string]bool{}
+	for _, outcome := range collected {
+		planned := outcome.planned
+		if len(results) >= budget.MaxSearchResults {
+			emit("research.query.skipped", map[string]any{
+				"query":  planned.Text,
+				"reason": "search result budget reached",
+			})
+			continue
+		}
+		if outcome.err != nil {
+			emit("research.query.failed", map[string]any{"query": planned.Text, "error": outcome.err.Error(), "parallel": true})
+			continue
+		}
+		accepted := 0
+		for _, result := range outcome.found {
+			normalized := normalizeURLForDedup(result.URL)
+			if normalized == "" {
+				emit("research.query.skipped", map[string]any{
+					"query":    planned.Text,
+					"url":      result.URL,
+					"title":    result.Title,
+					"reason":   "invalid url",
+					"parallel": true,
+				})
+				continue
+			}
+			if seenResultURL[normalized] {
+				emit("research.query.skipped", map[string]any{
+					"query":    planned.Text,
+					"url":      result.URL,
+					"title":    result.Title,
+					"reason":   "duplicate result",
+					"parallel": true,
+				})
+				continue
+			}
+			seenResultURL[normalized] = true
+			results = append(results, result)
+			accepted++
+			if len(results) >= budget.MaxSearchResults {
+				break
+			}
+		}
+		emit("research.query.result", map[string]any{
+			"query":        planned.Text,
+			"result_count": accepted,
+			"parallel":     true,
+		})
+	}
+	return results, callCount, nil
+}
+
+func rankResearchSearchResults(query string, results []webSearchResult) []webSearchResult {
+	ranked := append([]webSearchResult(nil), results...)
+	sort.SliceStable(ranked, func(i, j int) bool {
+		left := researchSearchResultRelevance(query, ranked[i])
+		right := researchSearchResultRelevance(query, ranked[j])
+		if left != right {
+			return left > right
+		}
+		if len(ranked[i].Providers) != len(ranked[j].Providers) {
+			return len(ranked[i].Providers) > len(ranked[j].Providers)
+		}
+		return i < j
+	})
+	return ranked
+}
+
+func shouldFetchResearchSearchResult(query string, result webSearchResult) bool {
+	tokens := meaningfulResearchQueryTokens(query)
+	if len(tokens) == 0 {
+		return true
+	}
+	if strings.TrimSpace(result.Snippet) == "" {
+		return true
+	}
+	matched := matchedResearchTextConceptCount(searchResultRelevanceText(result), tokens)
+	required := min(2, len(tokens))
+	return matched >= required && researchSearchResultRelevance(query, result) >= 0.5
+}
+
+func researchSearchResultRelevance(query string, result webSearchResult) float64 {
+	tokens := meaningfulResearchQueryTokens(query)
+	if len(tokens) == 0 {
+		return 1
+	}
+	text := searchResultRelevanceText(result)
+	matched := matchedResearchTextConceptCount(text, tokens)
+	if matched == 0 {
+		return 0
+	}
+	score := float64(matched) / float64(len(tokens))
+	titleText := strings.ToLower(result.Title)
+	titleMatches := matchedResearchTextConceptCount(titleText, tokens)
+	if titleMatches > 0 {
+		score += min(0.2, float64(titleMatches)*0.08)
+	}
+	if len(result.Providers) > 1 {
+		score += min(0.12, float64(len(result.Providers)-1)*0.04)
+	}
+	if matched < min(2, len(tokens)) {
+		score = min(score, 0.49)
+	}
+	if score > 1 {
+		return 1
+	}
+	return score
+}
+
+func searchResultRelevanceText(result webSearchResult) string {
+	return strings.ToLower(strings.Join([]string{
+		result.Title,
+		result.Snippet,
+		result.URL,
+		normalizedResearchResultDomain(result.URL),
+	}, " "))
+}
+
+func meaningfulResearchQueryTokens(query string) []string {
+	raw := researchQueryTokens(query)
+	out := []string{}
+	seen := map[string]bool{}
+	for _, token := range raw {
+		token = strings.ToLower(strings.TrimSpace(token))
+		if token == "" || researchQueryStopToken(token) {
+			continue
+		}
+		if seen[token] {
+			continue
+		}
+		seen[token] = true
+		out = append(out, token)
+	}
+	if len(out) > 12 {
+		return out[:12]
+	}
+	return out
+}
+
+func matchedResearchTextConceptCount(text string, tokens []string) int {
+	text = strings.ToLower(text)
+	matched := 0
+	for _, token := range tokens {
+		if researchTextMatchesToken(text, token) {
+			matched++
+		}
+	}
+	return matched
+}
+
+func researchTextMatchesToken(text, token string) bool {
+	for _, candidate := range researchQueryTokenExpansions(token) {
+		candidate = strings.ToLower(strings.TrimSpace(candidate))
+		if candidate != "" && strings.Contains(text, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func researchQueryStopToken(token string) bool {
+	return map[string]bool{
+		"如何": true, "怎么": true, "什么": true, "一下": true, "帮我": true, "请问": true, "请": true,
+		"the": true, "and": true, "for": true, "with": true, "about": true, "what": true, "how": true,
+		"why": true, "when": true, "where": true, "best": true, "practice": true, "practices": true,
+	}[token]
+}
+
+func researchQueryTokenExpansions(token string) []string {
+	switch token {
+	case "落地":
+		return []string{"落地", "实践", "实施", "应用", "部署", "production", "implementation", "implement", "deployment", "deploy", "case study"}
+	case "智能体", "智能代理":
+		return []string{token, "agent", "agents", "ai agent", "autonomous agent"}
+	case "架构":
+		return []string{"架构", "architecture", "framework", "design"}
+	case "方案":
+		return []string{"方案", "solution", "approach", "pattern"}
+	case "案例":
+		return []string{"案例", "case", "case study", "example"}
+	default:
+		return []string{token}
+	}
+}
+
 func cancelledResearchRun(store *ResearchRunStore, runID string, emit func(string, map[string]any)) {
 	completed := time.Now().UTC()
 	stats := currentResearchRunStats(store, runID)
@@ -1694,6 +3839,31 @@ func cancelledResearchRun(store *ResearchRunStore, runID string, emit func(strin
 		run.Summary = summary
 	})
 	emit("research.cancelled", map[string]any{
+		"summary": summary,
+		"stats":   researchStatsPayload(stats),
+	})
+}
+
+func interruptedResearchRun(store *ResearchRunStore, runID string, err error, emit func(string, map[string]any)) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		timedOutResearchRun(store, runID, emit)
+		return
+	}
+	cancelledResearchRun(store, runID, emit)
+}
+
+func timedOutResearchRun(store *ResearchRunStore, runID string, emit func(string, map[string]any)) {
+	completed := time.Now().UTC()
+	stats := currentResearchRunStats(store, runID)
+	summary := timedOutResearchSummary(stats)
+	store.Update(runID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusError
+		run.CompletedAt = &completed
+		run.Summary = summary
+	})
+	emit("research.error", map[string]any{
+		"error":   "research timeout",
+		"reason":  "timeout",
 		"summary": summary,
 		"stats":   researchStatsPayload(stats),
 	})
@@ -1831,41 +4001,72 @@ func cancelledResearchSummary(stats researchrun.Stats) string {
 	)
 }
 
+func timedOutResearchSummary(stats researchrun.Stats) string {
+	if stats.QueryCount == 0 && stats.FetchCount == 0 && stats.AcceptedEvidenceCount == 0 && stats.RejectedEvidenceCount == 0 {
+		return "联网研究超时。"
+	}
+	return fmt.Sprintf(
+		"联网研究超时：已搜索 %d 组 query，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。",
+		stats.QueryCount,
+		stats.FetchCount,
+		stats.AcceptedEvidenceCount,
+		stats.RejectedEvidenceCount,
+	)
+}
+
+func (s *Server) researchDeepSearchEnabled() bool {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
+}
+
 func defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
 	budget := researchrun.Budget{
-		MaxQueries:       4,
-		MaxSearchResults: 8,
-		MaxFetches:       5,
-		MaxConcurrency:   2,
-		MaxRunSeconds:    90,
-		MaxTokens:        1200,
-		ProviderQuota:    1,
-		Timeout:          90 * time.Second,
+		MaxQueries:       6,
+		MaxSearchResults: 24,
+		MaxFetches:       12,
+		MaxConcurrency:   6,
+		MaxRunSeconds:    120,
+		MaxTokens:        2000,
+		ProviderQuota:    4,
+		Timeout:          120 * time.Second,
 	}
 	if hint != nil {
 		if hint.MaxQueries > 0 {
-			budget.MaxQueries = min(hint.MaxQueries, 8)
+			budget.MaxQueries = min(hint.MaxQueries, 12)
 		}
 		if hint.MaxSearchResults > 0 {
-			budget.MaxSearchResults = min(hint.MaxSearchResults, 20)
+			budget.MaxSearchResults = min(hint.MaxSearchResults, 60)
 		}
 		if hint.MaxFetches > 0 {
-			budget.MaxFetches = min(hint.MaxFetches, 12)
+			budget.MaxFetches = min(hint.MaxFetches, 30)
 		}
 		if hint.MaxConcurrency > 0 {
-			budget.MaxConcurrency = min(hint.MaxConcurrency, 6)
+			budget.MaxConcurrency = min(hint.MaxConcurrency, 10)
 		}
 		if hint.MaxRunSeconds > 0 {
-			budget.MaxRunSeconds = min(hint.MaxRunSeconds, 180)
+			budget.MaxRunSeconds = min(hint.MaxRunSeconds, 300)
 			budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 		}
 		if hint.MaxTokens > 0 {
-			budget.MaxTokens = min(hint.MaxTokens, 4000)
+			budget.MaxTokens = min(hint.MaxTokens, 8000)
 		}
 		if hint.ProviderQuota > 0 {
-			budget.ProviderQuota = min(hint.ProviderQuota, 4)
+			budget.ProviderQuota = min(hint.ProviderQuota, 10)
 		}
 	}
+	return budget
+}
+
+func deepResearchBudget(budget researchrun.Budget) researchrun.Budget {
+	budget.MaxQueries = max(budget.MaxQueries, 12)
+	budget.MaxSearchResults = max(budget.MaxSearchResults, 60)
+	budget.MaxFetches = max(budget.MaxFetches, 30)
+	budget.MaxConcurrency = max(budget.MaxConcurrency, 10)
+	budget.MaxRunSeconds = max(budget.MaxRunSeconds, 300)
+	budget.MaxTokens = max(budget.MaxTokens, 8000)
+	budget.ProviderQuota = max(budget.ProviderQuota, min(budget.MaxQueries, 10))
+	budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 	return budget
 }
 
@@ -1911,7 +4112,22 @@ func deterministicResearchQueries(query string) []ResearchPlanQuery {
 			ResearchPlanQuery{Text: query + " site:github.com", SourceHint: "github"},
 		)
 	}
+	if wantsAgentImplementationResearch(lower) {
+		queries = append(queries,
+			ResearchPlanQuery{Text: query + " AI agent 落地 架构 实践 案例", SourceHint: "article"},
+			ResearchPlanQuery{Text: "AI agent implementation architecture best practices production case study", SourceHint: "docs"},
+			ResearchPlanQuery{Text: "enterprise AI agent deployment workflow tools guardrails evaluation", SourceHint: "article"},
+		)
+	}
 	return queries
+}
+
+func wantsAgentImplementationResearch(lower string) bool {
+	return containsAny(lower,
+		"agent", "智能体", "智能代理", "autogpt", "langchain", "crewai",
+	) && containsAny(lower,
+		"落地", "实践", "实施", "应用", "架构", "方案", "案例", "部署", "implementation", "production", "deploy", "deployment", "case study",
+	)
 }
 
 func wantsAcademicResearch(lower string) bool {
@@ -2027,9 +4243,182 @@ func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries i
 func (s *Server) webSearchProvider() webSearchProvider {
 	provider := s.researchProvider
 	if provider == nil {
-		provider = defaultResearchProvider{}
+		s.cfgMu.RLock()
+		var web config.ResearchWebSearchConfig
+		if s.cfg != nil {
+			web = s.cfg.Research.WebSearch
+		}
+		s.cfgMu.RUnlock()
+		provider = defaultResearchProviderFromWebSearchConfig(web)
 	}
 	return cachedResearchProvider{inner: provider, cache: s.ensureResearchCache()}
+}
+
+func defaultResearchProviderFromWebSearchConfig(web config.ResearchWebSearchConfig) defaultResearchProvider {
+	client := researchHTTPClient(web.ProxyURL, 15*time.Second)
+	provider := defaultResearchProvider{
+		duckDuckGo: duckDuckGoHTMLProvider{client: client},
+		bing:       bingHTMLProvider{client: client},
+		wikipedia:  wikipediaProvider{client: client, language: "en"},
+		stackEx:    stackExchangeProvider{client: client, site: "stackoverflow"},
+		hackerNews: hackerNewsAlgoliaProvider{client: client},
+		semantic:   semanticScholarProvider{client: client},
+		openAlex:   openAlexProvider{client: client},
+		crossref:   crossrefProvider{client: client},
+		pubmed:     europePMCProvider{client: client},
+		gitlab:     gitLabProjectProvider{client: client},
+		npm:        npmPackageProvider{client: client},
+		crates:     cratesPackageProvider{client: client},
+		maven:      mavenCentralProvider{client: client},
+		arxiv:      arxivAtomProvider{client: client},
+		github:     githubRepositoryProvider{client: client},
+		brave:      braveSearchAPIProvider{client: client, apiKey: strings.TrimSpace(web.BraveAPIKey)},
+		serpAPI:    serpAPISearchProvider{client: client, apiKey: strings.TrimSpace(web.SerpAPIKey)},
+		googleCSE:  googleCustomSearchProvider{client: client, apiKey: strings.TrimSpace(web.GoogleAPIKey), cx: strings.TrimSpace(web.GoogleCX)},
+	}
+	for _, endpoint := range normalizedResearchSearchList(web.SearxNGEndpoints) {
+		provider.searxng = append(provider.searxng, searxNGProvider{client: client, endpoint: endpoint})
+	}
+	provider.providers = buildConfiguredResearchProviders(provider, normalizedResearchProviderList(web.Providers), client)
+	return provider
+}
+
+func researchHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if proxyURL = strings.TrimSpace(proxyURL); proxyURL != "" {
+		if parsed, err := url.Parse(proxyURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			transport.Proxy = http.ProxyURL(parsed)
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+func buildConfiguredResearchProviders(provider defaultResearchProvider, names []string, client *http.Client) []namedWebSearchProvider {
+	if len(names) == 0 {
+		names = defaultResearchProviderNames()
+	}
+	out := []namedWebSearchProvider{}
+	for _, name := range names {
+		switch name {
+		case "bing":
+			out = append(out, namedWebSearchProvider{name: "bing", provider: provider.bing})
+		case "duckduckgo":
+			out = append(out, namedWebSearchProvider{name: "duckduckgo", provider: provider.duckDuckGo})
+		case "wikipedia":
+			out = append(out,
+				namedWebSearchProvider{name: "wikipedia_en", provider: wikipediaProvider{client: client, language: "en"}},
+				namedWebSearchProvider{name: "wikipedia_zh", provider: wikipediaProvider{client: client, language: "zh"}},
+			)
+		case "stackexchange":
+			out = append(out, namedWebSearchProvider{name: "stackoverflow", provider: provider.stackEx})
+		case "hackernews":
+			out = append(out, namedWebSearchProvider{name: "hackernews", provider: provider.hackerNews})
+		case "semantic_scholar":
+			out = append(out, namedWebSearchProvider{name: "semantic_scholar", provider: provider.semantic})
+		case "openalex":
+			out = append(out, namedWebSearchProvider{name: "openalex", provider: provider.openAlex})
+		case "crossref":
+			out = append(out, namedWebSearchProvider{name: "crossref", provider: provider.crossref})
+		case "pubmed":
+			out = append(out, namedWebSearchProvider{name: "pubmed", provider: provider.pubmed})
+		case "github":
+			out = append(out, namedWebSearchProvider{name: "github", provider: provider.github})
+		case "gitlab":
+			out = append(out, namedWebSearchProvider{name: "gitlab", provider: provider.gitlab})
+		case "npm":
+			out = append(out, namedWebSearchProvider{name: "npm", provider: provider.npm})
+		case "crates":
+			out = append(out, namedWebSearchProvider{name: "crates", provider: provider.crates})
+		case "maven":
+			out = append(out, namedWebSearchProvider{name: "maven", provider: provider.maven})
+		case "arxiv":
+			out = append(out, namedWebSearchProvider{name: "arxiv", provider: provider.arxiv})
+		case "searxng":
+			for i, searx := range provider.searxng {
+				providerName := "searxng"
+				if len(provider.searxng) > 1 {
+					providerName = fmt.Sprintf("searxng_%d", i+1)
+				}
+				out = append(out, namedWebSearchProvider{name: providerName, provider: searx})
+			}
+		case "brave":
+			if provider.brave.apiKey != "" {
+				out = append(out, namedWebSearchProvider{name: "brave", provider: provider.brave})
+			}
+		case "serpapi":
+			if provider.serpAPI.apiKey != "" {
+				out = append(out, namedWebSearchProvider{name: "serpapi", provider: provider.serpAPI})
+			}
+		case "google_cse":
+			if provider.googleCSE.apiKey != "" && provider.googleCSE.cx != "" {
+				out = append(out, namedWebSearchProvider{name: "google_cse", provider: provider.googleCSE})
+			}
+		}
+	}
+	return out
+}
+
+func defaultResearchProviderNames() []string {
+	return []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv", "searxng", "brave", "serpapi", "google_cse"}
+}
+
+func normalizedResearchProviderList(values []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		value = strings.ReplaceAll(value, "-", "_")
+		value = strings.ReplaceAll(value, " ", "_")
+		switch value {
+		case "ddg":
+			value = "duckduckgo"
+		case "stack_overflow", "stackoverflow":
+			value = "stackexchange"
+		case "google", "google_custom_search":
+			value = "google_cse"
+		case "hn", "hacker_news":
+			value = "hackernews"
+		case "semantic", "semanticscholar", "semantic_scholar_graph":
+			value = "semantic_scholar"
+		case "open_alex":
+			value = "openalex"
+		case "cross_ref":
+			value = "crossref"
+		case "pub_med", "europepmc", "europe_pmc":
+			value = "pubmed"
+		case "git_lab":
+			value = "gitlab"
+		case "node", "nodejs", "npmjs":
+			value = "npm"
+		case "crate", "crates_io", "rust":
+			value = "crates"
+		case "maven_central", "mvn", "java":
+			value = "maven"
+		}
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func normalizedResearchSearchList(values []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
 }
 
 func (s *Server) webFetcher() webFetcherClient {
@@ -2450,13 +4839,25 @@ func classifyResearchSource(rawURL string) string {
 		return "docs"
 	case researchHostMatches(host, "github.com"):
 		return "github"
+	case researchHostMatches(host, "gitlab.com"):
+		return "github"
 	case researchHostMatches(host, "arxiv.org"),
 		researchHostMatches(host, "openreview.net"),
 		researchHostMatches(host, "acm.org"),
 		researchHostMatches(host, "ieee.org"),
 		researchHostMatches(host, "semanticscholar.org"),
+		researchHostMatches(host, "openalex.org"),
+		researchHostMatches(host, "doi.org"),
+		researchHostMatches(host, "crossref.org"),
+		researchHostMatches(host, "pubmed.ncbi.nlm.nih.gov"),
+		researchHostMatches(host, "europepmc.org"),
 		strings.HasSuffix(host, ".scholar.google.com"):
 		return "paper"
+	case researchHostMatches(host, "npmjs.com"),
+		researchHostMatches(host, "crates.io"),
+		researchHostMatches(host, "central.sonatype.com"),
+		researchHostMatches(host, "search.maven.org"):
+		return "docs"
 	case researchHostMatches(host, "stackoverflow.com"),
 		researchHostMatches(host, "reddit.com"),
 		researchHostMatches(host, "news.ycombinator.com"),
@@ -2552,8 +4953,8 @@ func scoreResearchEvidence(query string, doc fetchedDocument, sourceType string)
 func scoreResearchEvidenceWithWeight(query string, doc fetchedDocument, sourceType string, sourceWeight float64) float64 {
 	score := 0.5
 	lower := strings.ToLower(doc.Title + " " + doc.Domain + " " + doc.Content[:min(len(doc.Content), 500)])
-	for _, token := range researchQueryTokens(query) {
-		if token != "" && strings.Contains(lower, token) {
+	for _, token := range meaningfulResearchQueryTokens(query) {
+		if researchTextMatchesToken(lower, token) {
 			score += 0.04
 		}
 	}
@@ -2586,12 +4987,13 @@ func assessResearchEvidenceQuality(query string, doc fetchedDocument, sourceType
 		quality.Reason = "domain diversity limit"
 		return quality
 	}
-	if quality.MatchedQueryTerms == 0 && score < 0.68 {
-		quality.Reason = "low query relevance"
-		return quality
-	}
+	requiredMatches := min(2, len(meaningfulResearchQueryTokens(query)))
 	if (sourceType == "community" || sourceType == "social") && quality.MatchedQueryTerms <= 1 && score < 0.62 {
 		quality.Reason = "weak source with low relevance"
+		return quality
+	}
+	if requiredMatches > 0 && quality.MatchedQueryTerms < requiredMatches {
+		quality.Reason = "low query relevance"
 		return quality
 	}
 	return quality
@@ -2599,13 +5001,7 @@ func assessResearchEvidenceQuality(query string, doc fetchedDocument, sourceType
 
 func countResearchQueryMatches(query string, doc fetchedDocument) int {
 	haystack := strings.ToLower(doc.Title + " " + doc.Domain + " " + doc.Content)
-	matched := 0
-	for _, token := range researchQueryTokens(query) {
-		if token != "" && strings.Contains(haystack, token) {
-			matched++
-		}
-	}
-	return matched
+	return matchedResearchTextConceptCount(haystack, meaningfulResearchQueryTokens(query))
 }
 
 func researchQueryTokens(query string) []string {

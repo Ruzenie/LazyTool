@@ -284,6 +284,73 @@ discussion:
 	}
 }
 
+func TestLoadConfigNormalizesResearchWebSearch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.Setenv("TEST_SEARXNG_URL", " https://searx.example/search ")
+	defer os.Unsetenv("TEST_SEARXNG_URL")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers: {}
+research:
+  web_search:
+    providers: [" DDG ", "stack-overflow", "hn", "semantic", "open-alex", "cross-ref", "europepmc", "git-lab", "nodejs", "crates-io", "maven-central", "google", "google-cse", "Wikipedia"]
+    proxy_url: " http://127.0.0.1:7890 "
+    searxng_endpoints: ["", "${TEST_SEARXNG_URL}", "https://searx.example/search"]
+    brave_api_key: " brave "
+    serpapi_key: " serp "
+    google_api_key: " google "
+    google_cx: " cx "
+discussion:
+  max_rounds: 5
+  max_tokens_per_turn: 500
+  consensus_threshold: 0.8
+  judge_model: "claude-haiku-4-5-20251001"
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := cfg.Research.WebSearch
+	if got, want := web.Providers, []string{"duckduckgo", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "gitlab", "npm", "crates", "maven", "google_cse", "wikipedia"}; !equalStringSlices(got, want) {
+		t.Fatalf("providers=%#v want %#v", got, want)
+	}
+	if got, want := web.SearxNGEndpoints, []string{"https://searx.example/search"}; !equalStringSlices(got, want) {
+		t.Fatalf("searxng endpoints=%#v want %#v", got, want)
+	}
+	if web.ProxyURL != "http://127.0.0.1:7890" || web.BraveAPIKey != "brave" || web.SerpAPIKey != "serp" || web.GoogleAPIKey != "google" || web.GoogleCX != "cx" {
+		t.Fatalf("web search config not trimmed: %#v", web)
+	}
+}
+
+func TestLoadConfigDefaultsResearchWebSearchProviders(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers: {}
+discussion:
+  max_rounds: 5
+  max_tokens_per_turn: 500
+  consensus_threshold: 0.8
+  judge_model: "claude-haiku-4-5-20251001"
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv", "searxng", "brave", "serpapi", "google_cse"}
+	if got := cfg.Research.WebSearch.Providers; !equalStringSlices(got, want) {
+		t.Fatalf("default providers=%#v want %#v", got, want)
+	}
+}
+
 func TestLoadConfig_EnvExpansion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
