@@ -525,6 +525,29 @@ func TestControlSelectSearchTargetPreservesPreviousSearch(t *testing.T) {
 	}
 }
 
+func TestControlContinueLocalSearchPreservesPreviousSearchRoute(t *testing.T) {
+	previous := contract.AgentRoute{
+		Kind:       contract.IntentKindSearch,
+		Name:       contract.IntentNameLocalMachineSearch,
+		Query:      "original search query",
+		Scope:      contract.ScopeLocal,
+		Confidence: 0.7,
+		Params:     map[string]any{"source_id": "app-local"},
+	}
+	r := New(fakeClassifier{ok: false})
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message:       "continue",
+		ControlAction: contract.ControlContinueLocalSearch,
+		Context:       &contract.AgentTurnContext{PreviousRoute: &previous},
+	})
+	if route.Kind != contract.IntentKindSearch || route.Name != contract.IntentNameLocalMachineSearch || route.Query != "original search query" || route.Scope != contract.ScopeLocal || route.AllowNetwork {
+		t.Fatalf("continue local route = %#v, want previous search route", route)
+	}
+	if route.Params["source_id"] != "app-local" {
+		t.Fatalf("continue local route params = %#v", route.Params)
+	}
+}
+
 func TestAllowNetworkDoesNotForceResearch(t *testing.T) {
 	cases := []struct {
 		name        string

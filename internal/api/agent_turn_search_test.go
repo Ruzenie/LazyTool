@@ -62,7 +62,7 @@ func TestAgentTurnSearchUsesInjectedLocalProviderAndReturnsSelection(t *testing.
 	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
 		if event.Type == contract.EventSearchStep {
 			sawSearchStep = true
-			if event.Payload["provider"] != "local_file" {
+			if event.Payload["provider"] != "local_composite" {
 				t.Fatalf("search step payload = %#v", event.Payload)
 			}
 		}
@@ -88,8 +88,15 @@ func TestAgentTurnSearchUsesInjectedLocalProviderAndReturnsSelection(t *testing.
 	if result.Evidence[0].Title != "Search Design.md" || result.Evidence[0].URI == "" || result.Evidence[0].Snippet == "" {
 		t.Fatalf("first evidence = %#v", result.Evidence[0])
 	}
+	if strings.Contains(result.Evidence[0].URI, "file://") || strings.Contains(result.Evidence[0].URI, "/Users/me") {
+		t.Fatalf("first evidence leaked local URI/path = %#v", result.Evidence[0])
+	}
 	if len(result.Proposals) == 0 || result.Proposals[0].Type != "search.select_target" {
 		t.Fatalf("proposals = %#v", result.Proposals)
+	}
+	encoded := rec.Body.String()
+	if strings.Contains(encoded, "file://") || strings.Contains(encoded, "/Users/me") {
+		t.Fatalf("stream leaked local path data: %s", encoded)
 	}
 	if strings.Contains(strings.ToLower(result.Message), "research") {
 		t.Fatalf("unexpected research mention: %q", result.Message)
@@ -178,8 +185,21 @@ func TestAgentTurnSearchContinueLocalSearchReusesPreviousRouteQuery(t *testing.T
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	var routeDecided contract.AgentRoute
+	var completed contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventRouteDecided {
+			routeDecided = decodeEventPayload[contract.AgentRoute](t, event.Payload, "route")
+		}
+		if event.Type == contract.EventTurnCompleted {
+			completed = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
 	if len(provider.queries) != 1 || provider.queries[0] != "original query" {
 		t.Fatalf("provider queries = %#v", provider.queries)
+	}
+	if routeDecided.Query != "original query" || completed.Route.Query != "original query" {
+		t.Fatalf("route_decided=%#v completed_route=%#v", routeDecided, completed.Route)
 	}
 }
 
@@ -214,10 +234,151 @@ func TestAgentTurnSearchEvidenceDoesNotExposeRawLocalContent(t *testing.T) {
 		t.Fatalf("evidence = %#v", result.Evidence)
 	}
 	encoded := rec.Body.String()
-	if strings.Contains(encoded, "raw file content") {
+	if strings.Contains(encoded, "raw file content") || strings.Contains(encoded, "file://") || strings.Contains(encoded, "/Users/me") {
 		t.Fatalf("stream leaked raw content: %s", encoded)
 	}
 	if result.Evidence[0].Snippet != "matched title only" {
 		t.Fatalf("evidence snippet = %#v", result.Evidence[0])
 	}
+}
+
+func TestAgentTurnSearchScopedStoreQueryDoesNotCallLLM(t *testing.T) {
+	searchStore := newAgentTurnSearchStore(t, search.SourceFolder, "folder-docs", "Docs", "file:///tmp/docs/scoped.md", "scoped doc", "scoped doc")
+	defer searchStore.Close()
+	llm := &discussionMockLLM{responses: []string{`{"queries":["expanded query"]}`}}
+	server := &Server{
+		cfg: &config.Config{
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o", RuntimeVersion: "v2", RuntimeV2Enabled: true},
+			Providers: map[string]config.Provider{
+				"openai": {APIKey: "sk-test", DefaultModel: "gpt-4o"},
+			},
+		},
+		llmClient:   llm,
+		searchStore: searchStore,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{
+		"protocol_version":"v2",
+		"message":"scoped doc",
+		"force_kind":"search",
+		"context":{"params":{"source_id":"folder-docs"}}
+	}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if calls := llm.lastCalls(); len(calls) != 0 {
+		t.Fatalf("scoped v2 search called LLM: %#v", calls)
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != 1 || result.Evidence[0].Title != "scoped doc" {
+		t.Fatalf("result evidence = %#v", result.Evidence)
+	}
+}
+
+func TestAgentTurnSearchSelectTargetConsumesSelectedTargetWithoutSearch(t *testing.T) {
+	provider := &fakeAgentTurnLocalSearchProvider{results: []search.LocalFileSearchResult{
+		{Title: "Should Not Run.md", Path: "/Users/me/Should Not Run.md", URI: "file:///Users/me/Should%20Not%20Run.md", Snippet: "provider should not run", Source: "fake"},
+	}}
+	server := &Server{
+		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		localFileSearchProvider: provider,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{
+		"protocol_version":"v2",
+		"message":"select",
+		"control_action":"select_search_target",
+		"context":{
+			"previous_route":{"kind":"search","name":"local_machine_search","query":"original query","scope":"local"},
+			"selected_target":{"type":"file","title":"Chosen.md","uri":"file:///Users/me/Chosen.md","path":"/Users/me/Chosen.md","source_title":"fake","summary":"/Users/me/Chosen.md raw summary"}
+		}
+	}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(provider.queries) != 0 {
+		t.Fatalf("select target reran provider queries = %#v", provider.queries)
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != 1 || result.Evidence[0].Title != "Chosen.md" {
+		t.Fatalf("selected evidence = %#v", result.Evidence)
+	}
+	encoded := rec.Body.String()
+	if strings.Contains(encoded, "file://") || strings.Contains(encoded, "/Users/me") {
+		t.Fatalf("selected target leaked local path data: %s", encoded)
+	}
+}
+
+func TestAgentTurnSearchComposesProviderAndIndexedStoreResults(t *testing.T) {
+	searchStore := newAgentTurnSearchStore(t, search.SourceApp, "app-local", "LazyTool", "lazytool://task/search", "Indexed Task", "indexed task")
+	defer searchStore.Close()
+	provider := &fakeAgentTurnLocalSearchProvider{results: []search.LocalFileSearchResult{
+		{Title: "Provider.md", Path: "/Users/me/Provider.md", URI: "file:///Users/me/Provider.md", Snippet: "provider hit", Source: "fake"},
+	}}
+	server := &Server{
+		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		localFileSearchProvider: provider,
+		searchStore:             searchStore,
+	}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"indexed task","force_kind":"search"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(provider.queries) != 1 {
+		t.Fatalf("provider queries = %#v", provider.queries)
+	}
+	var result contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			result = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if len(result.Evidence) != 2 {
+		t.Fatalf("evidence = %#v", result.Evidence)
+	}
+	titles := []string{result.Evidence[0].Title, result.Evidence[1].Title}
+	if !containsString(titles, "Provider.md") || !containsString(titles, "Indexed Task") {
+		t.Fatalf("evidence titles = %#v", titles)
+	}
+}
+
+func newAgentTurnSearchStore(t *testing.T, sourceType search.SourceType, sourceID, sourceTitle, uri, title, text string) *search.Store {
+	t.Helper()
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := search.Source{ID: sourceID, Type: sourceType, Title: sourceTitle, Path: "/tmp/" + sourceID, Enabled: true}
+	if err := searchStore.UpsertSource(source); err != nil {
+		searchStore.Close()
+		t.Fatal(err)
+	}
+	document := search.Document{
+		ID:          sourceID + "-doc",
+		SourceID:    source.ID,
+		URI:         uri,
+		Title:       title,
+		ContentHash: "hash-" + sourceID,
+		ModifiedAt:  time.Now(),
+	}
+	chunks := []search.Chunk{{ID: sourceID + "-chunk", DocumentID: document.ID, Ordinal: 0, Heading: "title", Text: text}}
+	if err := searchStore.ReplaceDocument(document, chunks); err != nil {
+		searchStore.Close()
+		t.Fatal(err)
+	}
+	return searchStore
 }

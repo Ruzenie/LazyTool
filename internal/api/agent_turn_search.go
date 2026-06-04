@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -11,6 +12,8 @@ import (
 )
 
 const agentTurnSearchLimit = 8
+
+var localAbsolutePathPattern = regexp.MustCompile(`(^|[\s"'(:])/[^\s]+`)
 
 type agentTurnSearchHandler struct {
 	s *Server
@@ -25,16 +28,33 @@ type agentTurnSearchParams struct {
 func (h agentTurnSearchHandler) Handle(ctx context.Context, turn pipeline.Turn, emit pipeline.EventSink) (contract.AgentTurnResult, error) {
 	route := localSearchRouteForTurn(turn)
 	query := agentTurnSearchQuery(turn)
-	params := agentTurnSearchParamsFromTurn(turn)
 	emit(contract.EventPipelineStarted, map[string]any{"kind": string(contract.IntentKindSearch), "handler": "local_search"})
+	if evidence, ok := selectedTargetEvidenceForAgentTurn(turn); ok {
+		emit(contract.EventSearchStep, map[string]any{
+			"phase":     "selected",
+			"provider":  "selected_target",
+			"query":     query,
+			"selection": true,
+		})
+		return contract.AgentTurnResult{
+			Message:  "Selected local result.",
+			Evidence: []contract.AgentEvidence{evidence},
+			Trace: []contract.TraceItem{
+				{Component: "router", Message: "search target selected", Data: map[string]any{"kind": string(route.Kind), "name": route.Name, "scope": route.Scope}},
+				{Component: "search", Message: "used selected target without rerunning search", Data: map[string]any{"query": query}},
+			},
+		}, nil
+	}
+
+	params := agentTurnSearchParamsFromTurn(turn)
 	emit(contract.EventSearchStep, map[string]any{
-		"phase":       "started",
-		"provider":    agentTurnSearchProviderName(params),
-		"query":       query,
-		"scoped":      params.hasScope(),
-		"source_id":   params.SourceID,
-		"path_prefix": params.PathPrefix,
-		"document_id": params.DocumentID,
+		"phase":           "started",
+		"provider":        agentTurnSearchProviderName(params),
+		"query":           query,
+		"scoped":          params.hasScope(),
+		"source_id":       params.SourceID,
+		"has_path_prefix": params.PathPrefix != "",
+		"document_id":     params.DocumentID,
 	})
 
 	results, err := h.searchLocal(ctx, query, params)
@@ -97,24 +117,45 @@ func (h agentTurnSearchHandler) searchLocal(ctx context.Context, query string, p
 	if params.hasScope() {
 		return h.searchIndexedLocal(ctx, query, params)
 	}
+	return h.searchCompositeLocal(ctx, query)
+}
+
+func (h agentTurnSearchHandler) searchCompositeLocal(ctx context.Context, query string) ([]search.LocalFileSearchResult, error) {
+	results := []search.LocalFileSearchResult{}
+	var firstErr error
 	provider := h.localFileSearchProvider()
-	if provider == nil {
-		return []search.LocalFileSearchResult{}, nil
+	if provider != nil {
+		providerResults, err := provider.Search(ctx, query, agentTurnSearchLimit)
+		switch {
+		case err == nil:
+			results = append(results, providerResults...)
+		case errors.Is(err, search.ErrSpotlightUnsupported):
+		case firstErr == nil:
+			firstErr = err
+		}
 	}
-	return provider.Search(ctx, query, agentTurnSearchLimit)
+	indexedResults, err := h.searchIndexedLocal(ctx, query, agentTurnSearchParams{})
+	if err == nil {
+		results = append(results, indexedResults...)
+	} else if firstErr == nil {
+		firstErr = err
+	}
+	if len(results) > 0 || firstErr == nil {
+		return results, nil
+	}
+	return nil, firstErr
 }
 
 func (h agentTurnSearchHandler) searchIndexedLocal(ctx context.Context, query string, params agentTurnSearchParams) ([]search.LocalFileSearchResult, error) {
 	if h.s == nil || h.s.searchService() == nil {
 		return []search.LocalFileSearchResult{}, nil
 	}
-	response, err := h.s.querySearchPlanned(ctx, h.s.searchService(), search.QueryRequest{
+	response, err := h.s.searchService().Query(ctx, search.QueryRequest{
 		Query:      query,
 		Limit:      agentTurnSearchLimit,
 		SourceID:   params.SourceID,
 		PathPrefix: params.PathPrefix,
 		DocumentID: params.DocumentID,
-		PathOnly:   true,
 	})
 	if err != nil {
 		return nil, err
@@ -213,7 +254,7 @@ func agentTurnSearchProviderName(params agentTurnSearchParams) string {
 	if params.hasScope() {
 		return "indexed_local"
 	}
-	return "local_file"
+	return "local_composite"
 }
 
 func searchEvidenceForAgentTurn(results []search.LocalFileSearchResult) []contract.AgentEvidence {
@@ -232,15 +273,36 @@ func searchEvidenceForAgentTurn(results []search.LocalFileSearchResult) []contra
 		if source == "" {
 			source = "local"
 		}
+		id := agentTurnEvidenceID(i)
 		evidence = append(evidence, contract.AgentEvidence{
-			ID:      agentTurnEvidenceID(i),
+			ID:      id,
 			Title:   title,
-			URI:     firstNonEmptySearchValue(uri, path),
-			Snippet: strings.TrimSpace(result.Snippet),
+			URI:     opaqueLocalSearchURI(id),
+			Snippet: safeLocalSearchSnippet(result.Snippet, source),
 			Source:  source,
 		})
 	}
 	return evidence
+}
+
+func selectedTargetEvidenceForAgentTurn(turn pipeline.Turn) (contract.AgentEvidence, bool) {
+	if turn.Request.ControlAction != contract.ControlSelectSearchTarget || turn.Request.Context == nil || turn.Request.Context.SelectedTarget == nil {
+		return contract.AgentEvidence{}, false
+	}
+	target := turn.Request.Context.SelectedTarget
+	id := "selected-target"
+	title := strings.TrimSpace(target.Title)
+	if title == "" {
+		title = "Selected local result"
+	}
+	source := firstNonEmptySearchValue(target.SourceTitle, target.Type, "local")
+	return contract.AgentEvidence{
+		ID:      id,
+		Title:   title,
+		URI:     opaqueLocalSearchURI(id),
+		Snippet: safeLocalSearchSnippet(target.Summary, source),
+		Source:  source,
+	}, true
 }
 
 func localSearchSelectionProposal(turn pipeline.Turn, route contract.AgentRoute, query string, evidence []contract.AgentEvidence) contract.AgentProposal {
@@ -261,7 +323,7 @@ func localSearchSelectionProposal(turn pipeline.Turn, route contract.AgentRoute,
 		Payload: map[string]any{
 			"control_action": contract.ControlSelectSearchTarget,
 			"query":          query,
-			"previous_route": route,
+			"previous_route": safeLocalSearchProposalRoute(route),
 			"targets":        targets,
 		},
 	}
@@ -275,7 +337,7 @@ func localSearchMissProposals(turn pipeline.Turn, route contract.AgentRoute, que
 		Payload: map[string]any{
 			"control_action": contract.ControlContinueLocalSearch,
 			"query":          query,
-			"previous_route": route,
+			"previous_route": safeLocalSearchProposalRoute(route),
 		},
 	}}
 	if turn.Request.AllowNetwork {
@@ -292,6 +354,24 @@ func localSearchMissProposals(turn pipeline.Turn, route contract.AgentRoute, que
 	return proposals
 }
 
+func safeLocalSearchProposalRoute(route contract.AgentRoute) contract.AgentRoute {
+	route.AllowNetwork = false
+	if route.Params != nil {
+		params := map[string]any{}
+		for _, key := range []string{"source_id", "document_id"} {
+			if value := strings.TrimSpace(stringMapValue(route.Params, key)); value != "" {
+				params[key] = value
+			}
+		}
+		if len(params) > 0 {
+			route.Params = params
+		} else {
+			route.Params = nil
+		}
+	}
+	return route
+}
+
 func localSearchMissMessage(allowNetwork bool) string {
 	if allowNetwork {
 		return "Local search did not find enough evidence. You can refine the local query or explicitly supplement with research."
@@ -304,6 +384,29 @@ func agentTurnEvidenceID(index int) string {
 		index = 0
 	}
 	return "local-" + string(rune('a'+index))
+}
+
+func opaqueLocalSearchURI(id string) string {
+	return "local://agent-turn/" + strings.TrimSpace(id)
+}
+
+func safeLocalSearchSnippet(snippet, source string) string {
+	snippet = strings.TrimSpace(snippet)
+	if snippet != "" && !containsUnsafeLocalReference(snippet) {
+		return snippet
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "local"
+	}
+	return "Local match from " + source + "."
+}
+
+func containsUnsafeLocalReference(value string) bool {
+	lower := strings.ToLower(value)
+	return strings.Contains(lower, "file://") ||
+		strings.Contains(lower, `:\`) ||
+		localAbsolutePathPattern.MatchString(value)
 }
 
 func agentTurnProposalID(turnID, suffix string) string {

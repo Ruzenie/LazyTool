@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
@@ -76,7 +77,7 @@ func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) 
 	case req.ControlAction == contract.ControlSupplementWithResearch || scope == contract.ScopeNetwork:
 		return contract.AgentRoute{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Query: query, Scope: contract.ScopeNetwork, AllowNetwork: true, Confidence: 1, Reason: "controlled research route"}, true
 	case req.ControlAction == contract.ControlContinueLocalSearch || scope == contract.ScopeLocal:
-		return contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: query, Scope: contract.ScopeLocal, Confidence: 1, Reason: "controlled local search route"}, true
+		return routeForContinueLocalSearch(req), true
 	case req.ControlAction == contract.ControlStartDiscussion:
 		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "controlled discussion route"}, true
 	default:
@@ -103,6 +104,21 @@ func routeForSelectSearchTarget(req contract.AgentTurnRequest) contract.AgentRou
 		route = *req.Context.PreviousRoute
 	}
 	return normalizeControlledRoute(req, route, "select search target")
+}
+
+func routeForContinueLocalSearch(req contract.AgentTurnRequest) contract.AgentRoute {
+	route := contract.AgentRoute{
+		Kind:       contract.IntentKindSearch,
+		Name:       contract.IntentNameLocalMachineSearch,
+		Query:      strings.TrimSpace(req.Message),
+		Scope:      contract.ScopeLocal,
+		Confidence: 1,
+		Reason:     "controlled local search route",
+	}
+	if req.Context != nil && req.Context.PreviousRoute != nil && normalizeRouteKind(req.Context.PreviousRoute.Kind) == contract.IntentKindSearch {
+		return normalizeControlledRoute(req, *req.Context.PreviousRoute, "continue local search")
+	}
+	return route
 }
 
 func normalizeControlledRoute(req contract.AgentTurnRequest, route contract.AgentRoute, reason string) contract.AgentRoute {
@@ -193,6 +209,7 @@ func sanitizeNetworkFields(route *contract.AgentRoute) {
 	case contract.IntentKindSearch:
 		route.Scope = contract.ScopeLocal
 		route.AllowNetwork = false
+		route.Params = sanitizeSearchRouteParams(route.Params)
 	case contract.IntentKindResearch:
 		route.Scope = contract.ScopeNetwork
 		route.AllowNetwork = true
@@ -202,6 +219,29 @@ func sanitizeNetworkFields(route *contract.AgentRoute) {
 		}
 		route.AllowNetwork = false
 	}
+}
+
+func sanitizeSearchRouteParams(params map[string]any) map[string]any {
+	if params == nil {
+		return nil
+	}
+	out := make(map[string]any, len(params))
+	for key, value := range params {
+		if key == "path_prefix" {
+			text, ok := value.(string)
+			if ok {
+				trimmed := strings.TrimSpace(text)
+				if strings.HasPrefix(strings.ToLower(trimmed), "file://") || filepath.IsAbs(trimmed) {
+					continue
+				}
+			}
+		}
+		out[key] = value
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func defaultName(kind contract.IntentKind) string {
