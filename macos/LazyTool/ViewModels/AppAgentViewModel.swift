@@ -556,6 +556,54 @@ public final class AppAgentViewModel {
         return await send(previousUser.content, appendUserMessage: false)
     }
 
+    @MainActor
+    public func supplementAssistantMessageWithResearch(_ messageID: UUID) async -> AppAgentResponse? {
+        guard !isSending,
+              let sessionIndex = sessionIndex(containingMessageID: messageID),
+              let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }),
+              sessions[sessionIndex].messages[messageIndex].role == .assistant,
+              sessions[sessionIndex].messages[messageIndex].kind != .researchProcess,
+              let previousUser = sessions[sessionIndex].messages[..<messageIndex].last(where: { $0.role == .user }) else {
+            return nil
+        }
+        let assistantMessage = sessions[sessionIndex].messages[messageIndex]
+        let sessionID = sessions[sessionIndex].id
+        let query = researchSupplementQuery(for: assistantMessage, fallback: previousUser.content)
+        guard !query.isEmpty else { return nil }
+
+        isSending = true
+        activeSearchProgress = nil
+        resetSearchResultState()
+        errorMessage = nil
+        defer {
+            isSending = false
+            activeSearchProgress = nil
+        }
+
+        do {
+            let result = try await streamAgentTurnResult(
+                query,
+                sessionID: sessionID,
+                history: historyItems(forSessionID: sessionID),
+                controlAction: "supplement_with_research",
+                previousRoute: inferredPreviousRoute(for: assistantMessage, query: query),
+                contextParams: [:],
+                allowNetwork: true
+            )
+            if let error = result.error {
+                throw APIClientError.decoding(error.message)
+            }
+            return await applyAgentResponse(
+                result.appAgentResponse,
+                trimmed: query,
+                sessionID: sessionID
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
     public func deleteMessage(_ messageID: UUID) {
         guard let sessionIndex = selectedSessionIndex(),
               let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
@@ -684,14 +732,16 @@ public final class AppAgentViewModel {
         sessionID: String,
         history: [AppAgentHistoryItem],
         controlAction: String,
-        previousRoute: AgentTurnRoute,
-        contextParams: [String: String]
+        previousRoute: AgentTurnRoute?,
+        contextParams: [String: String],
+        allowNetwork: Bool? = nil
     ) async throws -> AgentTurnResult {
         var finalResult: AgentTurnResult?
         try await apiClient.streamAgentTurn(
             message,
             sessionID: sessionID,
             history: history,
+            allowNetwork: allowNetwork,
             controlAction: controlAction,
             previousRoute: previousRoute,
             contextParams: contextParams
@@ -890,6 +940,12 @@ public final class AppAgentViewModel {
         return sessions.firstIndex { $0.id == selectedSessionID }
     }
 
+    private func sessionIndex(containingMessageID messageID: UUID) -> Int? {
+        sessions.firstIndex { session in
+            session.messages.contains { $0.id == messageID }
+        }
+    }
+
     private func sessionID(containingMessageID messageID: UUID) -> String? {
         sessions.first { session in
             session.messages.contains { $0.id == messageID }
@@ -945,6 +1001,30 @@ public final class AppAgentViewModel {
             return "已限定到\(targetKind) \(target)，找到 1 条来源。"
         }
         return "已限定到\(targetKind) \(target)，找到 \(sourceCount) 条来源。"
+    }
+
+    private func researchSupplementQuery(for message: AppAgentMessage, fallback: String) -> String {
+        let searchQuery = message.searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if message.searchPerformed && !searchQuery.isEmpty {
+            return searchQuery
+        }
+        return fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func inferredPreviousRoute(for message: AppAgentMessage, query: String) -> AgentTurnRoute {
+        if message.searchPerformed {
+            return AgentTurnRoute(
+                kind: "search",
+                name: "local_machine_search",
+                query: query,
+                scope: "local"
+            )
+        }
+        return AgentTurnRoute(
+            kind: "qa",
+            name: "general_qa",
+            query: query
+        )
     }
 
     @MainActor

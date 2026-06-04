@@ -153,6 +153,11 @@ public struct AgentHomeView: View {
                                     _ = await appState.agentVM.rethinkAssistantMessage(messageID)
                                 }
                             },
+                            onSupplementWithResearch: { messageID in
+                                Task {
+                                    _ = await appState.agentVM.supplementAssistantMessageWithResearch(messageID)
+                                }
+                            },
                             onSelectSearchChoice: { choice in
                                 Task {
                                     await appState.agentVM.selectSearchChoice(choice)
@@ -1360,6 +1365,7 @@ private struct AgentMessageBubble: View {
     let onExecuteAutomation: (UUID, AppAgentAction, Bool) -> Void
     let onDeleteMessage: (UUID) -> Void
     let onRethinkMessage: (UUID) -> Void
+    let onSupplementWithResearch: (UUID) -> Void
     let onSelectSearchChoice: (SearchChoice) -> Void
     let onToggleResearch: (String) -> Void
     let onToggleResearchDebug: (String) -> Void
@@ -1385,6 +1391,9 @@ private struct AgentMessageBubble: View {
                         feedback: actionFeedback,
                         onCopy: copyMessage,
                         onRethink: { onRethinkMessage(message.id) },
+                        onSupplementWithResearch: message.role == .assistant
+                            ? { onSupplementWithResearch(message.id) }
+                            : nil,
                         onDelete: { isDeleteConfirmationVisible = true }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -1540,6 +1549,7 @@ private struct AgentMessageActionBar: View {
     let feedback: AppAgentMessageActionFeedback?
     let onCopy: () -> Void
     let onRethink: () -> Void
+    let onSupplementWithResearch: (() -> Void)?
     let onDelete: () -> Void
 
     var body: some View {
@@ -1561,6 +1571,9 @@ private struct AgentMessageActionBar: View {
             AgentMessageIconButton(icon: "doc.on.doc", help: "复制", action: onCopy)
             if role == .assistant {
                 AgentMessageIconButton(icon: "arrow.clockwise", help: "重新思考", action: onRethink)
+                if let onSupplementWithResearch {
+                    AgentMessageIconButton(icon: "globe", help: "联网补充", action: onSupplementWithResearch)
+                }
             }
             AgentMessageIconButton(icon: "trash", help: "删除", role: .destructive, action: onDelete)
         }

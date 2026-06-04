@@ -1142,6 +1142,48 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("supplementAssistantMessageWithResearch starts controlled research turn")
+    func supplementAssistantMessageWithResearchStartsControlledResearchTurn() async throws {
+        let userID = UUID()
+        let assistantID = UUID()
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-research-000001","turn_id":"turn-research","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-research","message":"正在进行联网研究。","route":{"kind":"research","name":"web_research","query":"agent 如何落地","scope":"network","allow_network":true},"artifacts":[{"type":"research.run","id":"research-run-1","title":"联网研究","payload":{"research_run_id":"research-run-1","query":"agent 如何落地"}}]}}}
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-1/events"] = Data()
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(id: userID, role: .user, content: "agent 如何落地"),
+                    AppAgentMessage(id: assistantID, role: .assistant, content: "可以从规划、工具和记忆落地。")
+                ]
+            )
+        ]
+        vm.selectedSessionID = "s1"
+
+        let response = await vm.supplementAssistantMessageWithResearch(assistantID)
+
+        #expect(response?.pipeline == "research")
+        #expect(response?.researchRunID == "research-run-1")
+        #expect(vm.messages.filter { $0.id == userID }.count == 1)
+        #expect(vm.messages.contains { $0.id == assistantID })
+        #expect(vm.messages.last?.kind == .researchProcess)
+        #expect(vm.messages.last?.researchRunID == "research-run-1")
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
+        #expect(body["message"] as? String == "agent 如何落地")
+        #expect(body["control_action"] as? String == "supplement_with_research")
+        #expect(body["allow_network"] as? Bool == true)
+        let context = try #require(body["context"] as? [String: Any])
+        let route = try #require(context["previous_route"] as? [String: Any])
+        #expect(route["kind"] as? String == "qa")
+        #expect(route["name"] as? String == "general_qa")
+    }
+
+    @MainActor
     @Test("send writes response memory and clears selected draft")
     func sendWritesResponseMemoryAndClearsSelectedDraft() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
@@ -1412,6 +1454,38 @@ struct AppAgentViewModelTests {
         #expect(params["topic"] as? String == "Agent 落地方案")
         #expect(route["kind"] as? String == "discussion")
         #expect(events.first?.type == "turn.completed")
+    }
+
+    @MainActor
+    @Test("streamAgentTurn sends research supplement control")
+    func streamAgentTurnSendsResearchSupplementControl() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-1-000001","turn_id":"turn-1","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-1","message":"正在进行联网研究。","route":{"kind":"research","name":"web_research","query":"agent 如何落地","scope":"network","allow_network":true},"artifacts":[{"type":"research.run","id":"research-run-1","title":"联网研究","payload":{"research_run_id":"research-run-1","query":"agent 如何落地"}}]}}}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        var events: [AgentTurnEvent] = []
+
+        try await client.streamAgentTurn(
+            "agent 如何落地",
+            sessionID: "s1",
+            history: [AppAgentHistoryItem(role: "user", content: "agent 如何落地")],
+            allowNetwork: true,
+            controlAction: "supplement_with_research",
+            previousRoute: AgentTurnRoute(kind: "qa", name: "general_qa", query: "agent 如何落地")
+        ) { event in
+            events.append(event)
+        }
+
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
+        #expect(body["message"] as? String == "agent 如何落地")
+        #expect(body["session_id"] as? String == "s1")
+        #expect(body["allow_network"] as? Bool == true)
+        #expect(body["control_action"] as? String == "supplement_with_research")
+        let context = try #require(body["context"] as? [String: Any])
+        let route = try #require(context["previous_route"] as? [String: Any])
+        #expect(route["kind"] as? String == "qa")
+        #expect(events.first?.payload?.result?.researchRunID == "research-run-1")
     }
 
     @MainActor
