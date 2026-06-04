@@ -1184,6 +1184,87 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("sendResearch sends draft through controlled research turn")
+    func sendResearchSendsDraftThroughControlledResearchTurn() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-research-000001","turn_id":"turn-research","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-research","message":"正在进行联网研究。","route":{"kind":"research","name":"web_research","query":"如何开发一个管理系统","scope":"network","allow_network":true},"artifacts":[{"type":"research.run","id":"research-run-1","title":"联网研究","payload":{"research_run_id":"research-run-1","query":"如何开发一个管理系统"}}]}}}
+        """.data(using: .utf8)!
+        recorder.responses["/api/research/runs/research-run-1/events"] = Data()
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", draftText: "如何开发一个管理系统")]
+        vm.selectedSessionID = "s1"
+
+        let response = await vm.sendResearch("如何开发一个管理系统")
+
+        #expect(response?.pipeline == "research")
+        #expect(response?.researchRunID == "research-run-1")
+        #expect(vm.selectedDraftText == "")
+        #expect(vm.messages.first?.role == .user)
+        #expect(vm.messages.first?.content == "如何开发一个管理系统")
+        #expect(vm.messages.last?.kind == .researchProcess)
+        #expect(vm.messages.last?.researchRunID == "research-run-1")
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
+        #expect(body["message"] as? String == "如何开发一个管理系统")
+        #expect(body["control_action"] as? String == "supplement_with_research")
+        #expect(body["allow_network"] as? Bool == true)
+        #expect(!body.keys.contains("context"))
+    }
+
+    @MainActor
+    @Test("send clears stale search memory for explicit new question")
+    func sendClearsStaleSearchMemoryForExplicitNewQuestion() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/search-stream"] = """
+        {"type":"done","response":{"message":"ok","actions":[],"knowledge":[],"search_performed":false,"pipeline":"qa","memory":{"last_pipeline":"qa"}}}
+        """.data(using: .utf8)!
+        let staleChoice = SearchChoice(
+            id: "choice-exp",
+            kind: "folder",
+            sourceID: "folder-docs",
+            sourceTitle: "实验目录",
+            documentID: nil,
+            pathPrefix: "实验一",
+            title: "实验一",
+            relativePath: "实验一",
+            parentPath: nil,
+            snippet: "实验一报告",
+            updatedAt: Date(timeIntervalSince1970: 0),
+            score: 0
+        )
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                memory: AppAgentMemory(
+                    lastPipeline: "search",
+                    lastSearchQuery: "实验一在哪",
+                    lastResolvedTargets: [
+                        AppAgentMemoryTarget(type: "file", title: "实验一", path: "实验一/实验报告.md")
+                    ],
+                    lastSearchChoices: [staleChoice],
+                    lastSelectedTarget: AppAgentMemoryTarget(type: "folder", title: "实验一", path: "实验一")
+                )
+            )
+        ]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("偷懒工具的搜索模块在哪")
+
+        let body = try #require(recorder.requests["/api/agent/search-stream"])
+        #expect(body["message"] as? String == "偷懒工具的搜索模块在哪")
+        let memory = try #require(body["memory"] as? [String: Any])
+        #expect(memory["last_search_query"] == nil)
+        #expect((memory["last_resolved_targets"] as? [Any])?.isEmpty == true)
+        #expect((memory["last_search_choices"] as? [Any])?.isEmpty == true)
+        #expect(memory["last_selected_target"] == nil)
+    }
+
+    @MainActor
     @Test("send writes response memory and clears selected draft")
     func sendWritesResponseMemoryAndClearsSelectedDraft() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()

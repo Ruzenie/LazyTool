@@ -358,10 +358,19 @@ public struct AgentHomeView: View {
             }
             .shadow(color: Color.black.opacity(0.08), radius: 22, x: 0, y: 12)
 
-            searchModeToggle
+            inputControlBar
         }
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
+    }
+
+    private var inputControlBar: some View {
+        HStack(spacing: 8) {
+            searchModeToggle
+            networkResearchButton
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: 820)
     }
 
     private var searchModeToggle: some View {
@@ -391,9 +400,46 @@ public struct AgentHomeView: View {
         .help(appState.agentVM.searchConfig.deepSearchEnabled ? "深度检索已开启：深入文件正文内容" : "深度检索已关闭：仅匹配文件路径与名称")
     }
 
+    private var networkResearchButton: some View {
+        Button {
+            startNetworkResearch()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "globe")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(networkResearchButtonTitle)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(canStartNetworkResearch ? Theme.primary : Theme.textTertiary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(Theme.panelBackground)
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(canStartNetworkResearch ? Theme.primary.opacity(0.3) : Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!canStartNetworkResearch)
+        .help(networkResearchButtonTitle)
+    }
+
     private var canSend: Bool {
         !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !appState.agentVM.isSending
+    }
+
+    private var canStartNetworkResearch: Bool {
+        !appState.agentVM.isSending &&
+            (!appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                latestSupplementableAssistantMessageID != nil)
+    }
+
+    private var networkResearchButtonTitle: String {
+        appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "联网补充"
+            : "联网查询"
     }
 
     private var draftBinding: Binding<String> {
@@ -473,6 +519,12 @@ public struct AgentHomeView: View {
 
     private var latestAssistantMessageID: UUID? {
         appState.agentVM.messages.last(where: { $0.role == .assistant })?.id
+    }
+
+    private var latestSupplementableAssistantMessageID: UUID? {
+        appState.agentVM.messages.last(where: {
+            $0.role == .assistant && $0.kind != .researchProcess
+        })?.id
     }
 
     private var activeSearchMessage: AppAgentMessage? {
@@ -569,6 +621,28 @@ public struct AgentHomeView: View {
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
         Task {
             if let response = await appState.agentVM.send(text) {
+                appState.applyAgentActions(
+                    response.actions.filter {
+                        !$0.needsUserConfirmation && $0.type != "automation_request"
+                    }
+                )
+            }
+        }
+    }
+
+    private func startNetworkResearch() {
+        let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !appState.agentVM.isSending else { return }
+        Task {
+            let response: AppAgentResponse?
+            if !text.isEmpty {
+                response = await appState.agentVM.sendResearch(text)
+            } else if let messageID = latestSupplementableAssistantMessageID {
+                response = await appState.agentVM.supplementAssistantMessageWithResearch(messageID)
+            } else {
+                response = nil
+            }
+            if let response {
                 appState.applyAgentActions(
                     response.actions.filter {
                         !$0.needsUserConfirmation && $0.type != "automation_request"

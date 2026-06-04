@@ -978,6 +978,28 @@ func TestAgentChatExplicitNewSearchOverridesOldMemory(t *testing.T) {
 	}
 }
 
+func TestAgentResearchIntentRecognizesNetworkQueryAndIgnoresOldMemory(t *testing.T) {
+	routeMessage, forceResearch := resolveAgentResearchFollowupMessage(agentapi.ChatRequest{
+		Message: "如何开发一个管理系统，请联网查询",
+		Memory: agentapi.SessionMemory{
+			LastPipeline:    "search",
+			LastSearchQuery: "实验一在哪",
+			LastResolvedTargets: []agentapi.MemoryTarget{{
+				Type:  "file",
+				Title: "实验一",
+				Path:  "实验一/实验报告.md",
+			}},
+		},
+	})
+
+	if !forceResearch {
+		t.Fatal("联网查询 should force research")
+	}
+	if routeMessage != "如何开发一个管理系统" {
+		t.Fatalf("routeMessage=%q, want clean current topic", routeMessage)
+	}
+}
+
 func TestAgentChatActionDoesNotOverwriteSearchMemory(t *testing.T) {
 	req := agentapi.ChatRequest{
 		Message: "停止其他应用",

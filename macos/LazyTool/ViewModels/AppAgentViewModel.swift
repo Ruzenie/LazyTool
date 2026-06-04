@@ -542,6 +542,63 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
+    public func sendResearch(_ text: String) async -> AppAgentResponse? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSending else { return nil }
+
+        guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
+        let sessionID = sessions[sessionIndex].id
+        let history = sessions[sessionIndex].messages.suffix(30).map {
+            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
+        }
+        appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
+        updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
+        sessions[sessionIndex].draftText = ""
+
+        isSending = true
+        activeSearchProgress = nil
+        resetSearchResultState()
+        errorMessage = nil
+        defer {
+            isSending = false
+            activeSearchProgress = nil
+        }
+
+        do {
+            let result = try await streamAgentTurnResult(
+                trimmed,
+                sessionID: sessionID,
+                history: history,
+                controlAction: "supplement_with_research",
+                previousRoute: nil,
+                contextParams: [:],
+                allowNetwork: true
+            )
+            if let error = result.error {
+                throw APIClientError.decoding(error.message)
+            }
+            return await applyAgentResponse(
+                result.appAgentResponse,
+                trimmed: trimmed,
+                sessionID: sessionID
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            let assistantMessage = AppAgentMessage(role: .assistant, content: "")
+            if appendMessage(assistantMessage, toSessionID: sessionID) {
+                Task {
+                    await revealAssistantMessage(
+                        sessionID: sessionID,
+                        messageID: assistantMessage.id,
+                        text: "我暂时无法启动联网研究：\(error.localizedDescription)"
+                    )
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
     public func rethinkAssistantMessage(_ messageID: UUID) async -> AppAgentResponse? {
         guard !isSending,
               let sessionIndex = selectedSessionIndex(),
@@ -630,7 +687,7 @@ public final class AppAgentViewModel {
 
         guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
         let sessionID = sessions[sessionIndex].id
-        let requestMemory = sessions[sessionIndex].memory
+        let requestMemory = requestMemory(for: trimmed, stored: sessions[sessionIndex].memory)
 
         let history = sessions[sessionIndex].messages.suffix(30).map {
             AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
@@ -724,6 +781,36 @@ public final class AppAgentViewModel {
             throw APIClientError.invalidResponse
         }
         return response
+    }
+
+    private func requestMemory(for message: String, stored: AppAgentMemory) -> AppAgentMemory {
+        guard shouldPreserveSearchMemory(for: message) else {
+            var memory = stored
+            memory.lastSearchQuery = nil
+            memory.lastResolvedTargets = []
+            memory.lastSearchChoices = []
+            memory.lastSelectedTarget = nil
+            memory.activeTask = nil
+            return memory
+        }
+        return stored
+    }
+
+    private func shouldPreserveSearchMemory(for message: String) -> Bool {
+        let compact = compactSearchFollowUpText(message)
+        guard !compact.isEmpty, compact.count <= 12 else { return false }
+        return [
+            "在哪里", "在哪", "哪里", "位置", "路径", "哪个文件",
+            "哪一个", "哪个", "展开", "继续", "详细点", "说清楚"
+        ].contains { compact.contains($0) }
+    }
+
+    private func compactSearchFollowUpText(_ message: String) -> String {
+        let separators = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        return message
+            .lowercased()
+            .components(separatedBy: separators)
+            .joined()
     }
 
     @MainActor
