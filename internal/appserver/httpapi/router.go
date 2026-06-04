@@ -10,10 +10,9 @@ import (
 type Handlers interface {
 	AgentTurnRunner
 	AutomationBackend
+	DevicesBackend
 	TasksBackend
 
-	ListDevices(http.ResponseWriter, *http.Request)
-	GetDevice(http.ResponseWriter, *http.Request)
 	GetAgentConfig(http.ResponseWriter, *http.Request)
 	UpdateAgentConfig(http.ResponseWriter, *http.Request)
 	AgentChat(http.ResponseWriter, *http.Request)
@@ -80,8 +79,8 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
-	r.Get("/api/devices", h.ListDevices)
-	r.Get("/api/devices/{id}", h.GetDevice)
+	r.Get("/api/devices", ListDevicesHandler(h))
+	r.Get("/api/devices/{id}", GetDeviceHandler(h))
 	r.Get("/api/agent/config", h.GetAgentConfig)
 	r.Put("/api/agent/config", h.UpdateAgentConfig)
 	r.Post("/api/agent/chat", h.AgentChat)
