@@ -49,6 +49,15 @@ func (a fakeAdapter) Execute(ctx context.Context, preview Preview) (Receipt, err
 	return a.receipt, nil
 }
 
+type recordingBridgeAdapter struct {
+	previews []Preview
+}
+
+func (a *recordingBridgeAdapter) Execute(ctx context.Context, preview Preview) (Receipt, error) {
+	a.previews = append(a.previews, clonePreview(preview))
+	return Receipt{Status: "success", Summary: "executed " + preview.Summary}, nil
+}
+
 func TestBridgePreviewRequiresLocalDevice(t *testing.T) {
 	bridge := NewBridge(NewStore(t.TempDir()), fakePermissionChecker{status: map[Permission]bool{}}, nil)
 	_, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "remote-1"})
@@ -236,6 +245,80 @@ func TestBridgeExecuteRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestBridgeExecuteRequiresExactPreviewIDAndDoesNotCallAdapter(t *testing.T) {
+	adapter := &recordingBridgeAdapter{}
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{"browser.open_url": adapter})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID + "-changed", Confirmed: true})
+	if !errors.Is(err, ErrPreviewNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if len(adapter.previews) != 0 {
+		t.Fatalf("adapter should not be called for wrong preview id: %#v", adapter.previews)
+	}
+}
+
+func TestBridgeExecuteUsesStoredPreviewNotMutatedReturnedPreview(t *testing.T) {
+	adapter := &recordingBridgeAdapter{}
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{"browser.open_url": adapter})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.Parameters["url"] = "https://mutated.example"
+	preview.Input["url"] = "https://mutated.example"
+	if _, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://other.example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(adapter.previews) != 1 {
+		t.Fatalf("adapter calls = %d", len(adapter.previews))
+	}
+	executed := adapter.previews[0]
+	if executed.ID != preview.ID || executed.Parameters["url"] != "https://example.com" || executed.Input["url"] != "https://example.com" || executed.InputFingerprint != "https://example.com" {
+		t.Fatalf("executed preview = %#v", executed)
+	}
+}
+
+func TestBridgeExecuteExpiredPreviewReturnsNotFoundAndDoesNotCallAdapter(t *testing.T) {
+	adapter := &recordingBridgeAdapter{}
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{"browser.open_url": adapter})
+	preview, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview.ExpiresAt = time.Now().Add(-time.Minute)
+	store.SavePreview(preview)
+
+	_, err = bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID, Confirmed: true})
+	if !errors.Is(err, ErrPreviewNotFound) {
+		t.Fatalf("got %v", err)
+	}
+	if len(adapter.previews) != 0 {
+		t.Fatalf("adapter should not be called for expired preview: %#v", adapter.previews)
+	}
+}
+
 func TestBridgeExecuteRequiresConfirmationWhenWhitelistRevokedAfterPreview(t *testing.T) {
 	store := NewStore(t.TempDir())
 	key := WhitelistKey{
@@ -301,6 +384,45 @@ func TestBridgeExecuteSuccessAudits(t *testing.T) {
 		InputFingerprint: "https://example.com",
 	}) {
 		t.Fatal("low risk action should be whitelisted with tool metadata")
+	}
+}
+
+func TestBridgeWhitelistedExecuteWithoutConfirmationAuditsPreviewID(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionAutomation: true,
+		PermissionNetwork:    true,
+	}}, map[string]Adapter{
+		"browser.open_url": fakeAdapter{receipt: Receipt{Status: "success", Summary: "opened"}},
+	})
+	first, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: first.ID, Confirmed: true, RememberForLowRisk: true}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := bridge.Preview(Intent{Capability: "browser.open_url", DeviceID: "local-mac", Parameters: map[string]string{"url": "https://example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Whitelisted || second.RequiresConfirmation {
+		t.Fatalf("expected whitelisted preview without confirmation: %#v", second)
+	}
+
+	receipt, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: second.ID, Confirmed: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.PreviewID != second.ID {
+		t.Fatalf("receipt preview id = %q, want %q", receipt.PreviewID, second.ID)
+	}
+	audit, err := store.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) < 2 || audit[0].PreviewID != second.ID {
+		t.Fatalf("latest audit should use second preview id: %#v", audit)
 	}
 }
 

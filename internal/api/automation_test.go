@@ -152,6 +152,29 @@ func TestAutomationExecuteHandlerReturnsReceiptWithError(t *testing.T) {
 	}
 }
 
+func TestAutomationExecuteRequiresExactPreviewID(t *testing.T) {
+	server := &Server{
+		automationBridge: automation.NewBridge(
+			automation.NewStore(t.TempDir()),
+			testPermissions{},
+			map[string]automation.Adapter{"browser.open_url": fakeAutomationAdapter{}},
+		),
+	}
+	preview := createAutomationPreview(t, server, `{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"https://example.com"}}}`)
+
+	body := bytes.NewBufferString(`{"preview_id":"` + preview.ID + "-changed" + `","confirmed":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/execute", body)
+	rec := httptest.NewRecorder()
+	server.ExecuteAutomation(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), automation.ErrPreviewNotFound.Error()) {
+		t.Fatalf("body %q does not mention preview not found", rec.Body.String())
+	}
+}
+
 func TestListTasksReturnsEmptyArray(t *testing.T) {
 	store, err := core.NewStore(t.TempDir() + "/tasks.db")
 	if err != nil {
