@@ -1,6 +1,14 @@
 package contract
 
-import "fmt"
+import (
+	"fmt"
+	"net/url"
+	"path"
+	"reflect"
+	"regexp"
+	"strings"
+	"unicode"
+)
 
 type SearchParams struct {
 	SourceID   string `json:"source_id,omitempty"`
@@ -28,6 +36,127 @@ type ResearchParams struct {
 	SourceHint    string         `json:"source_hint,omitempty"`
 	FreshnessHint string         `json:"freshness_hint,omitempty"`
 	BudgetHint    map[string]any `json:"budget_hint,omitempty"`
+}
+
+type ResearchRunParams struct {
+	ResearchRunID string `json:"research_run_id,omitempty"`
+	StreamURL     string `json:"stream_url,omitempty"`
+	Status        string `json:"status,omitempty"`
+}
+
+type ResearchEscalationMode string
+
+const (
+	ResearchEscalationUserOverride ResearchEscalationMode = "user_override"
+	ResearchEscalationSmart        ResearchEscalationMode = "smart"
+)
+
+type ResearchEscalationReason struct {
+	Reason       string                 `json:"reason,omitempty"`
+	Mode         ResearchEscalationMode `json:"mode,omitempty"`
+	AllowNetwork bool                   `json:"allow_network"`
+}
+
+type ResearchSourceHint string
+
+const (
+	ResearchSourceHintGeneral ResearchSourceHint = "general"
+	ResearchSourceHintPaper   ResearchSourceHint = "paper"
+	ResearchSourceHintGitHub  ResearchSourceHint = "github"
+	ResearchSourceHintDocs    ResearchSourceHint = "docs"
+)
+
+type ResearchSourceHints struct {
+	SourceHint    ResearchSourceHint `json:"source_hint,omitempty"`
+	FreshnessHint string             `json:"freshness_hint,omitempty"`
+	SourceTitle   string             `json:"source_title,omitempty"`
+	SourceURI     string             `json:"source_uri,omitempty"`
+	Domains       []string           `json:"domains,omitempty"`
+	Tags          []string           `json:"tags,omitempty"`
+}
+
+var (
+	embeddedUnixAbsolutePathPattern    = regexp.MustCompile(`(^|[\s"'(\[{=,;])/[^\s"']+`)
+	embeddedWindowsAbsolutePathPattern = regexp.MustCompile(`(?i)(^|[\s"'(\[{=,;])[a-z]:[\\/][^\s"']+`)
+)
+
+func (p ResearchRunParams) ToMap() map[string]any {
+	out := map[string]any{}
+	if value := strings.TrimSpace(p.ResearchRunID); value != "" {
+		out["research_run_id"] = value
+	}
+	if value := strings.TrimSpace(p.StreamURL); value != "" {
+		out["stream_url"] = value
+	}
+	if value := strings.TrimSpace(p.Status); value != "" {
+		out["status"] = value
+	}
+	return out
+}
+
+func UserResearchEscalation(reason string, allowNetwork bool) ResearchEscalationReason {
+	return ResearchEscalationReason{
+		Reason:       strings.TrimSpace(reason),
+		Mode:         ResearchEscalationUserOverride,
+		AllowNetwork: allowNetwork,
+	}
+}
+
+func SmartResearchEscalation(reason string, allowNetwork bool) ResearchEscalationReason {
+	return ResearchEscalationReason{
+		Reason:       strings.TrimSpace(reason),
+		Mode:         ResearchEscalationSmart,
+		AllowNetwork: allowNetwork,
+	}
+}
+
+func (r ResearchEscalationReason) ToMap() map[string]any {
+	out := map[string]any{"allow_network": r.AllowNetwork}
+	if value := strings.TrimSpace(r.Reason); value != "" {
+		out["reason"] = value
+	}
+	if r.Mode != "" {
+		out["mode"] = string(r.Mode)
+	}
+	return out
+}
+
+func (r ResearchEscalationReason) ToTraceData() map[string]any {
+	return r.ToMap()
+}
+
+func (h ResearchSourceHints) ToMap() map[string]any {
+	out := map[string]any{}
+	if value, ok := safeResearchString(string(h.SourceHint)); ok {
+		out["source_hint"] = value
+	}
+	if value, ok := safeResearchString(h.FreshnessHint); ok {
+		out["freshness_hint"] = value
+	}
+	if value, ok := safeResearchTitle(h.SourceTitle); ok {
+		out["source_title"] = value
+	}
+	if value, ok := safeResearchString(h.SourceURI); ok {
+		out["source_uri"] = value
+	}
+	if values := safeResearchStringSlice(h.Domains); len(values) > 0 {
+		out["domains"] = values
+	}
+	if values := safeResearchStringSlice(h.Tags); len(values) > 0 {
+		out["tags"] = values
+	}
+	return out
+}
+
+func (p ResearchParams) ToMap() map[string]any {
+	out := ResearchSourceHints{
+		SourceHint:    ResearchSourceHint(p.SourceHint),
+		FreshnessHint: p.FreshnessHint,
+	}.ToMap()
+	if value, ok := sanitizeResearchValue(p.BudgetHint); ok {
+		out["budget_hint"] = value
+	}
+	return out
 }
 
 func (p ActionParams) ToMap() map[string]any {
@@ -92,4 +221,169 @@ func DecodeActionParams(raw map[string]any) (ActionParams, error) {
 		return ActionParams{}, err
 	}
 	return ActionParams{Capability: capability, Target: target, URL: urlValue, PID: pid, Shortcut: shortcut, DeviceID: deviceID}, nil
+}
+
+func safeResearchStringSlice(values []string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if safe, ok := safeResearchString(value); ok {
+			out = append(out, safe)
+		}
+	}
+	return out
+}
+
+func safeResearchString(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || looksLikeLocalReference(value) {
+		return "", false
+	}
+	return value, true
+}
+
+func safeResearchTitle(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", false
+	}
+	if !looksLikeLocalReference(value) {
+		return value, true
+	}
+	if base := localReferenceBaseName(value); base != "" {
+		return base, true
+	}
+	return "", false
+}
+
+func sanitizeResearchValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case nil:
+		return nil, false
+	case string:
+		return safeResearchString(typed)
+	case []string:
+		values := safeResearchStringSlice(typed)
+		if len(values) == 0 {
+			return nil, false
+		}
+		return values, true
+	case []any:
+		values := make([]any, 0, len(typed))
+		for _, item := range typed {
+			if safe, ok := sanitizeResearchValue(item); ok {
+				values = append(values, safe)
+			}
+		}
+		if len(values) == 0 {
+			return nil, false
+		}
+		return values, true
+	case map[string]any:
+		out := map[string]any{}
+		for key, item := range typed {
+			if _, ok := safeResearchString(key); !ok {
+				continue
+			}
+			if safe, ok := sanitizeResearchValue(item); ok {
+				out[key] = safe
+			}
+		}
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	default:
+		return sanitizeResearchReflectValue(reflect.ValueOf(value))
+	}
+}
+
+func looksLikeLocalReference(value string) bool {
+	value = strings.TrimSpace(value)
+	lower := strings.ToLower(value)
+	if embeddedUnixAbsolutePathPattern.MatchString(value) || embeddedWindowsAbsolutePathPattern.MatchString(value) {
+		return true
+	}
+	if strings.Contains(lower, "file://") || strings.Contains(value, "~/") || strings.Contains(value, `~\`) {
+		return true
+	}
+	if strings.Contains(value, "/Users/") || strings.Contains(value, "/private/") || strings.Contains(value, "/tmp/") || strings.Contains(value, "/var/") {
+		return true
+	}
+	if strings.HasPrefix(value, "/") {
+		return true
+	}
+	if len(value) >= 3 && unicode.IsLetter(rune(value[0])) && value[1] == ':' && (value[2] == '\\' || value[2] == '/') {
+		return true
+	}
+	return strings.Contains(value, `:\`)
+}
+
+func sanitizeResearchReflectValue(value reflect.Value) (any, bool) {
+	if !value.IsValid() {
+		return nil, false
+	}
+	for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+		if value.IsNil() {
+			return nil, false
+		}
+		value = value.Elem()
+	}
+	switch value.Kind() {
+	case reflect.String:
+		return safeResearchString(value.String())
+	case reflect.Map:
+		if value.Type().Key().Kind() != reflect.String {
+			return nil, false
+		}
+		out := map[string]any{}
+		iter := value.MapRange()
+		for iter.Next() {
+			key := iter.Key().String()
+			if _, ok := safeResearchString(key); !ok {
+				continue
+			}
+			if safe, ok := sanitizeResearchValue(iter.Value().Interface()); ok {
+				out[key] = safe
+			}
+		}
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	case reflect.Slice, reflect.Array:
+		out := make([]any, 0, value.Len())
+		for i := 0; i < value.Len(); i++ {
+			if safe, ok := sanitizeResearchValue(value.Index(i).Interface()); ok {
+				out = append(out, safe)
+			}
+		}
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	default:
+		return value.Interface(), true
+	}
+}
+
+func localReferenceBaseName(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(value); err == nil && strings.EqualFold(parsed.Scheme, "file") {
+		if unescaped, err := url.PathUnescape(parsed.Path); err == nil {
+			value = unescaped
+		} else {
+			value = parsed.Path
+		}
+	}
+	value = strings.TrimPrefix(value, "file://")
+	value = strings.ReplaceAll(value, "\\", "/")
+	value = strings.TrimRight(value, "/")
+	base := path.Base(value)
+	if base == "." || base == "/" {
+		return ""
+	}
+	return base
 }
