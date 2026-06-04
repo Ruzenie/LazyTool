@@ -9,6 +9,7 @@ import (
 
 type Handlers interface {
 	AgentTurnRunner
+	AutomationBackend
 
 	ListDevices(http.ResponseWriter, *http.Request)
 	GetDevice(http.ResponseWriter, *http.Request)
@@ -44,10 +45,6 @@ type Handlers interface {
 	ListTasks(http.ResponseWriter, *http.Request)
 	CreateTask(http.ResponseWriter, *http.Request)
 	DeleteTask(http.ResponseWriter, *http.Request)
-	CreateAutomationPreview(http.ResponseWriter, *http.Request)
-	ExecuteAutomation(http.ResponseWriter, *http.Request)
-	ListAutomationPermissions(http.ResponseWriter, *http.Request)
-	ListAutomationAudit(http.ResponseWriter, *http.Request)
 	ListTools(http.ResponseWriter, *http.Request)
 	ListToolAudit(http.ResponseWriter, *http.Request)
 	GetTool(http.ResponseWriter, *http.Request)
@@ -120,10 +117,10 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/tasks", h.ListTasks)
 	r.Post("/api/tasks", h.CreateTask)
 	r.Delete("/api/tasks/{id}", h.DeleteTask)
-	r.Post("/api/automation/preview", h.CreateAutomationPreview)
-	r.Post("/api/automation/execute", h.ExecuteAutomation)
-	r.Get("/api/automation/permissions", h.ListAutomationPermissions)
-	r.Get("/api/automation/audit", h.ListAutomationAudit)
+	r.Post("/api/automation/preview", CreateAutomationPreviewHandler(h))
+	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
+	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))
+	r.Get("/api/automation/audit", ListAutomationAuditHandler(h))
 	r.Get("/api/tools", h.ListTools)
 	r.Get("/api/tools/audit", h.ListToolAudit)
 	r.Get("/api/tools/{name}", h.GetTool)
