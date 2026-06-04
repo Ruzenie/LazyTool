@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/ruzenie/lazy-tool/internal/api"
+	"github.com/ruzenie/lazy-tool/internal/appserver/httpapi"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
@@ -52,5 +53,5 @@ func (s *Server) Router() http.Handler {
 	if s == nil || s.apiServer == nil {
 		return http.NewServeMux()
 	}
-	return s.apiServer.Router()
+	return httpapi.NewRouter(s.apiServer)
 }
