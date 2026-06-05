@@ -294,9 +294,9 @@ public struct AppAgentResearchProcessState: Equatable {
         runID: String,
         query: String,
         status: AppAgentResearchStatus = .running,
-        isExpanded: Bool = true,
+        isExpanded: Bool = false,
         events: [ResearchRunEvent] = [],
-        summary: String = "正在进行联网研究",
+        summary: String = "正在进行联网搜索",
         answer: String? = nil,
         evidence: [ResearchEvidence] = [],
         selectedEvidenceID: String? = nil,
@@ -352,6 +352,7 @@ public final class AppAgentViewModel {
     private let apiClient: APIClient
     private let persistence: AppAgentSessionPersistence
     private var restoringResearchRunIDs: Set<String> = []
+    private var expiredResearchRunIDs: Set<String> = []
 
     public init(apiClient: APIClient, persistence: AppAgentSessionPersistence = .live) {
         self.apiClient = apiClient
@@ -620,7 +621,20 @@ public final class AppAgentViewModel {
               let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
             return
         }
+        let removedMessage = sessions[sessionIndex].messages[messageIndex]
+        let runIDToRemove = removedMessage.researchRunID
         sessions[sessionIndex].messages.remove(at: messageIndex)
+        // If the removed message is the final text reply of a research run,
+        // also remove the paired research-process placeholder so they stay
+        // bound together.
+        if removedMessage.kind == .text,
+           removedMessage.role == .assistant,
+           let runID = runIDToRemove?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !runID.isEmpty {
+            sessions[sessionIndex].messages.removeAll {
+                $0.kind == .researchProcess && $0.researchRunID == runID
+            }
+        }
         sessions[sessionIndex].updatedAt = Date()
         actionDecisions = actionDecisions.filter { key, _ in
             guard let actionMessageID = key.split(separator: "|").first else { return true }
@@ -697,7 +711,7 @@ public final class AppAgentViewModel {
         } catch {
             errorMessage = error.localizedDescription
             let reply = forceNetwork
-                ? "我暂时无法启动联网研究：\(error.localizedDescription)"
+                ? "我暂时无法启动联网搜索：\(error.localizedDescription)"
                 : "我暂时无法连接应用驱动 AI：\(error.localizedDescription)"
             let assistantMessage = AppAgentMessage(role: .assistant, content: "")
             if appendMessage(assistantMessage, toSessionID: sessionID) {
@@ -1107,6 +1121,9 @@ public final class AppAgentViewModel {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         let runIDs = uniqueResearchRunIDs(in: session)
         for runID in runIDs {
+            if expiredResearchRunIDs.contains(runID) {
+                continue
+            }
             if let state = researchProcesses[runID], !state.events.isEmpty {
                 continue
             }
@@ -1114,6 +1131,7 @@ public final class AppAgentViewModel {
                 continue
             }
             restoringResearchRunIDs.insert(runID)
+            defer { restoringResearchRunIDs.remove(runID) }
             let query = researchQuery(for: runID, in: session)
             if researchProcesses[runID] == nil {
                 researchProcesses[runID] = AppAgentResearchProcessState(
@@ -1121,7 +1139,7 @@ public final class AppAgentViewModel {
                     query: query,
                     status: .running,
                     isExpanded: true,
-                    summary: "正在恢复联网研究记录"
+                    summary: "正在恢复联网搜索记录"
                 )
             }
             do {
@@ -1130,14 +1148,38 @@ public final class AppAgentViewModel {
                     self.applyResearchEvent(event, query: query, sessionID: sessionID)
                 }
             } catch {
+                if isMissingResearchRunError(error) {
+                    expiredResearchRunIDs.insert(runID)
+                    discardExpiredResearchProcess(runID: runID, sessionID: sessionID)
+                    continue
+                }
                 var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
                 state.status = .failed
                 state.isExpanded = true
-                state.summary = "无法恢复联网研究记录：\(error.localizedDescription)"
+                state.summary = "无法恢复联网搜索记录：\(error.localizedDescription)"
                 researchProcesses[runID] = state
             }
-            restoringResearchRunIDs.remove(runID)
         }
+    }
+
+    private func isMissingResearchRunError(_ error: Error) -> Bool {
+        guard let clientError = error as? APIClientError else { return false }
+        if case .httpStatus(404, _) = clientError {
+            return true
+        }
+        return false
+    }
+
+    private func discardExpiredResearchProcess(runID: String, sessionID: String) {
+        researchProcesses.removeValue(forKey: runID)
+        guard let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let originalCount = sessions[sessionIndex].messages.count
+        sessions[sessionIndex].messages.removeAll {
+            $0.kind == .researchProcess && $0.researchRunID == runID
+        }
+        guard sessions[sessionIndex].messages.count != originalCount else { return }
+        sessions[sessionIndex].updatedAt = Date()
+        persistSessions()
     }
 
     private func uniqueResearchRunIDs(in session: AppAgentSession) -> [String] {
@@ -1169,7 +1211,7 @@ public final class AppAgentViewModel {
                 return previous
             }
         }
-        return "联网研究"
+        return "联网搜索"
     }
 
     @MainActor
@@ -1182,7 +1224,7 @@ public final class AppAgentViewModel {
         } catch {
             var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
             state.status = .failed
-            state.summary = "联网研究失败：\(error.localizedDescription)"
+            state.summary = "联网搜索失败：\(error.localizedDescription)"
             state.isExpanded = true
             researchProcesses[runID] = state
             if appendMessage(AppAgentMessage(role: .assistant, content: ""), toSessionID: sessionID) {
@@ -1242,13 +1284,13 @@ public final class AppAgentViewModel {
             state.status = .cancelled
             state.isExpanded = false
             if state.summary.isEmpty {
-                state.summary = "已取消联网研究。"
+                state.summary = "已取消联网搜索。"
             }
             researchProcesses[event.runID] = state
         case "research.error":
             state.status = .failed
             state.isExpanded = true
-            state.summary = event.payload?.summary ?? event.payload?.error.map { "联网研究失败：\($0)" } ?? state.summary
+            state.summary = event.payload?.summary ?? event.payload?.error.map { "联网搜索失败：\($0)" } ?? state.summary
             researchProcesses[event.runID] = state
         default:
             if state.status != .cancelling {
@@ -1352,7 +1394,7 @@ public final class AppAgentViewModel {
     public func cancelResearchProcess(_ runID: String) async {
         if var state = researchProcesses[runID] {
             state.status = .cancelling
-            state.summary = researchSummary(from: state, prefix: "正在取消联网研究")
+            state.summary = researchSummary(from: state, prefix: "正在取消联网搜索")
             researchProcesses[runID] = state
         }
         do {
@@ -1402,7 +1444,7 @@ public final class AppAgentViewModel {
     }
 
     private func researchSummary(from state: AppAgentResearchProcessState) -> String {
-        researchSummary(from: state, prefix: "已完成联网研究")
+        researchSummary(from: state, prefix: "已完成联网搜索")
     }
 
     private func sessionID(containingResearchRunID runID: String) -> String? {
@@ -1436,7 +1478,7 @@ public final class AppAgentViewModel {
             return "\(prefix)：搜索 \(stats.queryCount) 组 query，发现 \(stats.searchResultCount) 条候选，读取 \(stats.fetchCount) 个网页，采纳 \(stats.acceptedEvidenceCount) 个来源，拒绝 \(stats.rejectedEvidenceCount) 个。"
         }
         let fallback = state.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        if fallback.isEmpty || fallback == "正在进行联网研究" {
+        if fallback.isEmpty || fallback == "正在进行联网搜索" {
             return "\(prefix)。"
         }
         return fallback

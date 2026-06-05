@@ -12,23 +12,85 @@ public struct AgentHomeView: View {
     @FocusState private var isInputFocused: Bool
     /// Tracks the last target we scrolled to so we avoid redundant animations.
     @State private var lastScrolledTargetID: String?
+    @State private var railHoveredID: UUID?
+    @State private var railPanelHoveredID: UUID?
+    @State private var railPanelHovering = false
+    @State private var railHideTask: Task<Void, Never>?
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            header
-            conversationArea
+        ZStack {
+            VStack(spacing: 0) {
+                header
+                conversationArea
+            }
+            .padding(.trailing, 18)
+            .padding(.bottom, 18)
+
+            if shouldShowSearchResults {
+                GeometryReader { geo in
+                    let mode = AppAgentQuestionRailVisualState.displayMode(hoveredID: railHoveredID)
+                    let overlayWidth = AgentQuestionRailOverlay.width(for: mode)
+                    let padding = AgentQuestionRailOverlay.trailingPadding(for: mode)
+                    let x = geo.size.width - padding - overlayWidth / 2
+                    let y = geo.size.height / 2
+                    AgentQuestionRailOverlay(
+                        items: questionRailItems,
+                        activeID: currentQuestionRailActiveID,
+                        hoveredID: $railHoveredID,
+                        panelHoveredID: $railPanelHoveredID,
+                        onHoverBegin: { item in
+                            railHideTask?.cancel()
+                            railPanelHoveredID = nil
+                            withAnimation(.easeOut(duration: 0.08)) {
+                                railHoveredID = item.id
+                            }
+                        },
+                        onHoverEnd: {
+                            scheduleRailHide()
+                        },
+                        onPanelHoverChanged: { hovering in
+                            railPanelHovering = hovering
+                            if hovering {
+                                railHideTask?.cancel()
+                            } else {
+                                scheduleRailHide()
+                            }
+                        },
+                        onSelect: { item in
+                            selectQuestionRailItem(item)
+                            self.railHoveredID = nil
+                            self.railPanelHoveredID = nil
+                        }
+                    )
+                    .frame(width: overlayWidth)
+                    .position(x: x, y: y)
+                    .transition(.opacity)
+                }
+            }
         }
-        .padding(.trailing, 18)
-        .padding(.bottom, 18)
         .onAppear {
             isInputFocused = true
             Task {
                 await appState.agentVM.loadConfig()
                 await appState.agentVM.loadSearchConfig()
+            }
+        }
+    }
+
+    private func scheduleRailHide() {
+        railHideTask?.cancel()
+        railHideTask = Task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            await MainActor.run {
+                guard !railPanelHovering else { return }
+                withAnimation(.easeOut(duration: 0.08)) {
+                    railHoveredID = nil
+                    railPanelHoveredID = nil
+                }
             }
         }
     }
@@ -74,14 +136,6 @@ public struct AgentHomeView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if shouldShowSearchResults {
-                AgentQuestionRail(
-                    items: questionRailItems,
-                    activeID: currentQuestionRailActiveID,
-                    onSelect: selectQuestionRailItem
-                )
-                .frame(width: 42)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: shouldShowSearchResults) { _, visible in
@@ -89,6 +143,8 @@ public struct AgentHomeView: View {
                 selectedTab = .answer
                 activeQuestionID = nil
                 focusedAssistantID = nil
+                railHoveredID = nil
+                railPanelHoveredID = nil
             }
         }
     }
@@ -441,7 +497,9 @@ public struct AgentHomeView: View {
 
     private var isAwaitingAssistantResponse: Bool {
         appState.agentVM.activeSearchProgress != nil ||
-            (appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user)
+            (appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user) ||
+            (appState.agentVM.messages.last?.role == .assistant &&
+             (appState.agentVM.messages.last?.content.count ?? 0) < 30)
     }
 
     private var shouldShowSearchResults: Bool {
@@ -810,144 +868,173 @@ private struct AgentMessageViewportReader: View {
     }
 }
 
-private struct AgentQuestionRail: View {
+private struct AgentQuestionRailOverlay: View {
+    static let railWidth = AppAgentQuestionRailLayout.railWidth
+
     let items: [AgentQuestionRailItem]
     let activeID: UUID?
+    @Binding var hoveredID: UUID?
+    @Binding var panelHoveredID: UUID?
+    let onHoverBegin: (AgentQuestionRailItem) -> Void
+    let onHoverEnd: () -> Void
+    let onPanelHoverChanged: (Bool) -> Void
     let onSelect: (AgentQuestionRailItem) -> Void
 
-    @State private var hoveredID: UUID?
-    @State private var isPanelHovering = false
-    @State private var hideTask: Task<Void, Never>?
+    static func width(for mode: AppAgentQuestionRailVisualState.DisplayMode) -> CGFloat {
+        AppAgentQuestionRailLayout.width(for: mode)
+    }
+
+    static func trailingPadding(for mode: AppAgentQuestionRailVisualState.DisplayMode) -> CGFloat {
+        AppAgentQuestionRailLayout.trailingPadding(for: mode)
+    }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            VStack(spacing: 19) {
-                ForEach(items) { item in
-                    let isActive = item.id == activeID
-                    let isHovering = item.id == hoveredID
-                    Button {
-                        onSelect(item)
-                    } label: {
-                        AgentQuestionRailMarker(
-                            isActive: isActive,
-                            isHovering: isHovering
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        handleMarkerHover(hovering, item: item)
-                    }
-                    .help(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
-                }
-            }
-
+        switch AppAgentQuestionRailVisualState.displayMode(hoveredID: hoveredID) {
+        case .rail:
+            AgentQuestionRailMarkerColumn(
+                items: items,
+                activeID: activeID,
+                hoveredID: $hoveredID,
+                onHoverBegin: onHoverBegin,
+                onHoverEnd: onHoverEnd,
+                onSelect: onSelect
+            )
+        case .panel:
             if let hoveredID {
                 AgentQuestionRailHoverPanel(
                     items: items,
                     activeID: activeID,
-                    hoveredID: hoveredID
+                    hoveredID: hoveredID,
+                    panelHoveredID: $panelHoveredID,
+                    onSelect: onSelect
                 )
-                .offset(x: -33)
-                .transition(.opacity)
+                .onHover(perform: onPanelHoverChanged)
+            }
+        }
+    }
+}
+
+private struct AgentQuestionRailMarkerColumn: View {
+    let items: [AgentQuestionRailItem]
+    let activeID: UUID?
+    @Binding var hoveredID: UUID?
+    let onHoverBegin: (AgentQuestionRailItem) -> Void
+    let onHoverEnd: () -> Void
+    let onSelect: (AgentQuestionRailItem) -> Void
+
+    var body: some View {
+        let highlightedID = AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: hoveredID,
+            panelHoveredID: nil
+        )
+
+        VStack(spacing: 19) {
+            ForEach(items) { item in
+                let isHighlighted = item.id == highlightedID
+                let isHovering = item.id == hoveredID
+                Button {
+                    onSelect(item)
+                } label: {
+                    AgentQuestionRailMarker(
+                        isHighlighted: isHighlighted,
+                        isHovering: isHovering
+                    )
+                }
+                .buttonStyle(.plain)
                 .onHover { hovering in
-                    isPanelHovering = hovering
                     if hovering {
-                        hideTask?.cancel()
+                        onHoverBegin(item)
                     } else {
-                        scheduleHide()
+                        onHoverEnd()
                     }
                 }
             }
         }
         .frame(maxHeight: .infinity)
+        .frame(width: AgentQuestionRailOverlay.railWidth)
         .background(Color.clear)
-        .onChange(of: items) { _, nextItems in
-            guard let hoveredID,
-                  nextItems.contains(where: { $0.id == hoveredID }) else {
-                self.hoveredID = nil
-                return
-            }
-        }
-    }
-
-    private func handleMarkerHover(_ hovering: Bool, item: AgentQuestionRailItem) {
-        if hovering {
-            hideTask?.cancel()
-            withAnimation(.easeOut(duration: 0.08)) {
-                hoveredID = item.id
-            }
-        } else {
-            scheduleHide()
-        }
-    }
-
-    private func scheduleHide() {
-        hideTask?.cancel()
-        hideTask = Task {
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            await MainActor.run {
-                guard !isPanelHovering else { return }
-                withAnimation(.easeOut(duration: 0.08)) {
-                    hoveredID = nil
-                }
-            }
-        }
     }
 }
 
 private struct AgentQuestionRailMarker: View {
-    let isActive: Bool
+    let isHighlighted: Bool
     let isHovering: Bool
 
     var body: some View {
         ZStack {
             Capsule()
-                .fill(isActive ? Theme.primarySoft.opacity(0.88) : Color.clear)
-                .frame(width: 28, height: 16)
-
-            Capsule()
-                .fill(isActive ? Theme.primary : Theme.textTertiary.opacity(isHovering ? 0.68 : 0.34))
-                .frame(width: isActive ? 18 : 12, height: 4)
+                .fill(isHighlighted ? Theme.primary : Theme.textTertiary.opacity(isHovering ? 0.62 : 0.34))
+                .frame(width: isHighlighted ? 12 : 8, height: 3)
         }
-        .frame(width: 30, height: 18)
+        .frame(width: 34, height: 22)
         .contentShape(Rectangle())
     }
 }
 
 private struct AgentQuestionRailHoverPanel: View {
+    static let panelWidth = AppAgentQuestionRailLayout.panelWidth
+
     let items: [AgentQuestionRailItem]
     let activeID: UUID?
     let hoveredID: UUID
+    @Binding var panelHoveredID: UUID?
+    let onSelect: (AgentQuestionRailItem) -> Void
 
     var body: some View {
+        let highlightedID = AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: hoveredID,
+            panelHoveredID: panelHoveredID,
+            mode: .panel
+        )
+
         VStack(alignment: .leading, spacing: 0) {
             ForEach(items) { item in
-                let isCurrent = item.id == activeID || item.id == hoveredID
+                let isHighlighted = item.id == highlightedID
+
                 HStack(spacing: 12) {
                     Text(item.preview.isEmpty ? "跳转到这轮问答" : item.preview)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isCurrent ? Theme.primary : Theme.textSecondary)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isHighlighted ? Theme.primary : Theme.textSecondary.opacity(0.78))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     Capsule()
-                        .fill(isCurrent ? Theme.primary : Theme.textTertiary.opacity(0.5))
-                        .frame(width: isCurrent ? 18 : 11, height: 4)
+                        .fill(isHighlighted ? Theme.primary : Theme.primary.opacity(0.22))
+                        .frame(width: isHighlighted ? 12 : 8, height: 3)
+                        .frame(width: AppAgentQuestionRailLayout.markerLaneWidth)
                 }
-                .frame(height: 34)
+                .padding(.leading, 12)
+                .padding(.trailing, AppAgentQuestionRailLayout.panelRowTrailingPadding)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onSelect(item)
+                }
+                .onHover { hovering in
+                    panelHoveredID = hovering ? item.id : nil
+                    if hovering {
+                        NSCursor.pointingHand.push()
+                    } else {
+                        NSCursor.pop()
+                    }
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(width: 260)
-        .background(Theme.panelBackground)
+        .padding(.leading, 14)
+        .padding(.trailing, AppAgentQuestionRailLayout.panelOuterTrailingPadding)
+        .padding(.vertical, 12)
+        .frame(width: Self.panelWidth)
+        .background(Color(hex: 0xF8FBFF))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
+        .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
-        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 10)
+                .stroke(Theme.primary.opacity(0.18), lineWidth: Theme.hairline)
+        )
+        .shadow(color: Theme.primary.opacity(0.12), radius: 24, x: 0, y: 12)
+        .shadow(color: Color.black.opacity(0.08), radius: 18, x: 0, y: 10)
     }
 }
 
@@ -1351,17 +1438,27 @@ private struct AgentThinkingBubble: View {
                     ForEach(progress.steps) { step in
                         HStack(spacing: 8) {
                             stepIcon(for: step.phase)
-                            Text(step.title)
-                                .font(.system(size: 12, weight: step.phase == .thinking ? .semibold : .medium))
-                                .foregroundStyle(step.phase == .thinking ? Theme.textPrimary : Theme.textSecondary)
+                            if step.phase == .thinking {
+                                WaveHighlightText(
+                                    text: step.title,
+                                    font: .system(size: 12, weight: .semibold),
+                                    baseColor: Theme.textPrimary
+                                )
+                            } else {
+                                Text(step.title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.textSecondary)
+                            }
                         }
                     }
                 } else {
                     HStack(spacing: 9) {
                         ThinkingDots()
-                        Text("思考中")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.textSecondary)
+                        WaveHighlightText(
+                            text: "思考中",
+                            font: .system(size: 13, weight: .medium),
+                            baseColor: Theme.textSecondary
+                        )
                     }
                 }
             }
@@ -1412,20 +1509,65 @@ private struct AgentThinkingBubble: View {
 
 private struct ThinkingDots: View {
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.16)) { timeline in
-            let activeIndex = Int(timeline.date.timeIntervalSinceReferenceDate * 4) % 3
-            HStack(spacing: 4) {
+        TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+            let beat = Int(timeline.date.timeIntervalSinceReferenceDate * 3) % 3
+            HStack(spacing: 5) {
                 ForEach(0..<3, id: \.self) { index in
+                    let isActive = index == beat
                     Circle()
-                        .fill(Theme.primary.opacity(index == activeIndex ? 1 : 0.32))
+                        .fill(Theme.primary)
                         .frame(width: 5, height: 5)
-                        .offset(y: index == activeIndex ? -2 : 1)
-                        .animation(.spring(response: 0.28, dampingFraction: 0.72), value: activeIndex)
+                        .scaleEffect(isActive ? 1.2 : 0.92)
+                        .offset(y: isActive ? -2 : 0)
+                        .opacity(isActive ? 1.0 : 0.42)
+                        .animation(.easeOut(duration: 0.28), value: beat)
                 }
             }
             .frame(width: 28, height: 12)
         }
-        .frame(width: 28, height: 12)
+    }
+}
+
+/// A text view with a scanning shimmer — a bright beam sweeps left-to-right
+/// across the text like a spotlight. Uses TimelineView + LinearGradient as
+/// foregroundStyle (no GeometryReader, no mask) so it is high-performance
+/// even when the surrounding text updates every 14 ms during streaming.
+private struct WaveHighlightText: View {
+    let text: String
+    let font: Font
+    let baseColor: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.05)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let phase = (t.truncatingRemainder(dividingBy: 2.0)) / 2.0
+            Text(text)
+                .font(font)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
+                        startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
+                        endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
+                    )
+                )
+        }
+    }
+}
+
+/// A small rotating globe icon used to signal active network research.
+private struct SpinningGlobe: View {
+    @State private var rotation = 0.0
+
+    var body: some View {
+        Image(systemName: "globe")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Theme.primary)
+            .rotationEffect(.degrees(rotation))
+            .onAppear {
+                withAnimation(.linear(duration: 2.5).repeatForever(autoreverses: false)) {
+                    rotation = 360
+                }
+            }
     }
 }
 
@@ -1529,7 +1671,18 @@ private struct AgentMessageBubble: View {
                             ResearchRunPlaceholderCard(runID: message.researchRunID)
                         }
                     } else {
-                        MarkdownText(message.content)
+                        if message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            HStack(spacing: 8) {
+                                ThinkingDots()
+                                WaveHighlightText(
+                                    text: "思考中",
+                                    font: .system(size: 13, weight: .medium),
+                                    baseColor: Theme.textSecondary
+                                )
+                            }
+                        } else {
+                            MarkdownText(message.content)
+                        }
                         if message.searchPerformed && !citationSources.isEmpty {
                             AgentInlineSourceList(
                                 sources: citationSources,
@@ -1698,7 +1851,7 @@ private struct ResearchRunPlaceholderCard: View {
                 .background(Theme.raisedBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text("联网研究过程")
+                Text("联网搜索过程")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Text(runID.map { "运行记录 \($0)" } ?? "运行记录暂不可用")
@@ -1722,17 +1875,32 @@ private struct ResearchRunCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: statusIcon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(statusColor)
-                    .frame(width: 24, height: 24)
-                    .background(statusColor.opacity(0.1))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                if state.status == .running {
+                    SpinningGlobe()
+                        .frame(width: 24, height: 24)
+                        .background(statusColor.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                } else {
+                    Image(systemName: statusIcon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(statusColor)
+                        .frame(width: 24, height: 24)
+                        .background(statusColor.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(statusTitle)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
+                    if state.status == .running {
+                        WaveHighlightText(
+                            text: statusTitle,
+                            font: .system(size: 12, weight: .semibold),
+                            baseColor: Theme.textPrimary
+                        )
+                    } else {
+                        Text(statusTitle)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
                     Text(summaryText)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.textSecondary)
@@ -1748,7 +1916,7 @@ private struct ResearchRunCard: View {
                             .frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plain)
-                    .help("取消联网研究")
+                    .help("取消联网搜索")
                 }
                 if canRetry {
                     Button(action: onRetry) {
@@ -1825,16 +1993,24 @@ private struct ResearchRunCard: View {
 
     private var statusTitle: String {
         switch state.status {
-        case .running: return "联网研究中"
-        case .cancelling: return "联网研究取消中"
-        case .completed: return "联网研究完成"
-        case .cancelled: return "联网研究已取消"
+        case .running: return "联网搜索中"
+        case .cancelling: return "联网搜索取消中"
+        case .completed: return "联网搜索完成"
+        case .cancelled: return "联网搜索已取消"
         case .failed:
-            return state.summary.contains("超时") ? "联网研究超时" : "联网研究失败"
+            return state.summary.contains("超时") ? "联网搜索超时" : "联网搜索失败"
         }
     }
 
     private var summaryText: String {
+        // Prefer the latest meaningful event title; fall back to the summary
+        // field so the header always reflects current activity.
+        if let latest = state.events.last {
+            let row = ResearchProcessRow(event: latest)
+            if !row.title.isEmpty {
+                return row.title
+            }
+        }
         if !state.summary.isEmpty {
             return state.summary
         }
@@ -1853,7 +2029,7 @@ private struct ResearchRunCard: View {
     }
 
     private var retryHelpText: String {
-        state.evidence.isEmpty ? "重试联网研究" : "基于已采纳证据重新综合答案"
+        state.evidence.isEmpty ? "重试联网搜索" : "基于已采纳证据重新综合答案"
     }
 
     private var statusIcon: String {
@@ -1881,13 +2057,16 @@ private struct ResearchRunCard: View {
             return [
                 ResearchProcessRow(
                     id: "research-placeholder-\(state.runID)",
-                    title: "准备联网研究「\(state.query)」",
+                    title: "准备联网搜索「\(state.query)」",
                     icon: "sparkle.magnifyingglass",
                     color: Theme.primary
                 )
             ]
         }
-        return state.events.map { event in
+        // Show only the latest 3 events in the collapsed header; the full
+        // list is available in the debug panel if needed.
+        let latest = state.events.suffix(3)
+        return latest.map { event in
             ResearchProcessRow(event: event)
         }
     }
@@ -1922,7 +2101,7 @@ private struct ResearchBudgetInlineBar: View {
             }
         }
         .padding(.leading, 23)
-        .accessibilityLabel("联网研究预算")
+        .accessibilityLabel("联网搜索预算")
     }
 
     private var items: [ResearchBudgetInlineItem] {
@@ -2309,15 +2488,15 @@ private struct ResearchProcessRow: Identifiable {
             icon = "checkmark.shield"
             color = Theme.success
         case "research.done":
-            title = payload?.summary ?? "联网研究完成"
+            title = payload?.summary ?? "联网搜索完成"
             icon = "checkmark.circle.fill"
             color = Theme.success
         case "research.cancelled":
-            title = payload?.summary ?? "联网研究已取消"
+            title = payload?.summary ?? "联网搜索已取消"
             icon = "minus.circle"
             color = Theme.textTertiary
         case "research.error":
-            title = payload?.summary ?? "联网研究失败：\(payload?.error ?? "")"
+            title = payload?.summary ?? "联网搜索失败：\(payload?.error ?? "")"
             icon = "xmark.octagon"
             color = Theme.danger
         default:

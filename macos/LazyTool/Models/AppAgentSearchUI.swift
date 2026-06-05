@@ -153,6 +153,75 @@ public enum AppAgentSearchResult {
     }
 }
 
+public enum AppAgentQuestionRailVisualState {
+    public enum DisplayMode: Equatable {
+        case rail
+        case panel
+    }
+
+    public static func highlightedID(
+        activeID: UUID?,
+        railHoveredID: UUID?,
+        panelHoveredID: UUID?
+    ) -> UUID? {
+        panelHoveredID ?? railHoveredID ?? activeID
+    }
+
+    public static func highlightedID(
+        activeID: UUID?,
+        railHoveredID: UUID?,
+        panelHoveredID: UUID?,
+        mode: DisplayMode
+    ) -> UUID? {
+        switch mode {
+        case .rail:
+            panelHoveredID ?? railHoveredID ?? activeID
+        case .panel:
+            panelHoveredID ?? railHoveredID
+        }
+    }
+
+    public static func displayMode(hoveredID: UUID?) -> DisplayMode {
+        hoveredID == nil ? .rail : .panel
+    }
+}
+
+public enum AppAgentQuestionRailLayout {
+    public static let railWidth: CGFloat = 42
+    public static let railTrailingPadding: CGFloat = 12
+    public static let panelWidth: CGFloat = 242
+    public static let panelTrailingPadding: CGFloat = 8
+    public static let panelOuterTrailingPadding: CGFloat = 3
+    public static let markerLaneWidth: CGFloat = 12
+
+    public static var panelRowTrailingPadding: CGFloat {
+        cursorCenterTrailingOffset(for: .rail) - panelTrailingPadding - panelOuterTrailingPadding - markerLaneWidth / 2
+    }
+
+    public static func width(for mode: AppAgentQuestionRailVisualState.DisplayMode) -> CGFloat {
+        switch mode {
+        case .rail: railWidth
+        case .panel: panelWidth
+        }
+    }
+
+    public static func trailingPadding(for mode: AppAgentQuestionRailVisualState.DisplayMode) -> CGFloat {
+        switch mode {
+        case .rail: railTrailingPadding
+        case .panel: panelTrailingPadding
+        }
+    }
+
+    public static func cursorCenterTrailingOffset(for mode: AppAgentQuestionRailVisualState.DisplayMode) -> CGFloat {
+        switch mode {
+        case .rail:
+            railTrailingPadding + railWidth / 2
+        case .panel:
+            panelTrailingPadding + panelOuterTrailingPadding + panelRowTrailingPadding + markerLaneWidth / 2
+        }
+    }
+}
+
 public enum AppAgentMessageActionFeedback: Equatable {
     case copied
 

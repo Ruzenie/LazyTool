@@ -65,39 +65,51 @@ struct AgentConversationView: View {
 /// Animated "assistant is thinking" indicator shown while a headless turn's
 /// process is running but has not yet emitted a reply.
 struct ThinkingIndicator: View {
-    // Driving each dot off a single @State bool with a per-dot delayed,
-    // auto-reversing repeatForever animation is the reliable way to get a wave
-    // in SwiftUI: the framework interpolates each Circle's animatable opacity
-    // continuously, rather than re-evaluating a shared phase in body.
-    @State private var animating = false
+    @State private var isBreathing = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(Theme.textTertiary)
-                    .frame(width: 6, height: 6)
-                    .opacity(animating ? 1.0 : 0.3)
-                    .animation(
-                        .easeInOut(duration: 0.6)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.2),
-                        value: animating
-                    )
+        HStack(spacing: 10) {
+            TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+                let beat = Int(timeline.date.timeIntervalSinceReferenceDate * 3) % 3
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let isActive = index == beat
+                        Circle()
+                            .fill(Theme.textTertiary)
+                            .frame(width: 5, height: 5)
+                            .scaleEffect(isActive ? 1.2 : 0.92)
+                            .offset(y: isActive ? -2 : 0)
+                            .opacity(isActive ? 1.0 : 0.42)
+                            .animation(.easeOut(duration: 0.28), value: beat)
+                    }
+                }
+                .frame(width: 28, height: 12)
             }
+
             Text("思考中")
-                .font(.system(size: 11))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
+                .opacity(isBreathing ? 0.4 : 1.0)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(Theme.cardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
+                .stroke(Theme.primary.opacity(isBreathing ? 0.22 : 0.06), lineWidth: Theme.hairline)
         }
-        .onAppear { animating = true }
+        .shadow(
+            color: Theme.primary.opacity(isBreathing ? 0.06 : 0.0),
+            radius: isBreathing ? 12 : 4,
+            x: 0,
+            y: 4
+        )
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                isBreathing = true
+            }
+        }
     }
 }
 

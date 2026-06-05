@@ -132,6 +132,68 @@ struct AppAgentSearchUITests {
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: []))
     }
 
+    @Test("question rail highlight follows the prompt under interaction")
+    func questionRailHighlightFollowsPromptUnderInteraction() {
+        let activeID = UUID()
+        let railHoveredID = UUID()
+        let panelHoveredID = UUID()
+
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: nil,
+            panelHoveredID: nil
+        ) == activeID)
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: railHoveredID,
+            panelHoveredID: nil
+        ) == railHoveredID)
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: railHoveredID,
+            panelHoveredID: panelHoveredID
+        ) == panelHoveredID)
+    }
+
+    @Test("question rail panel highlight is owned by pointer prompt")
+    func questionRailPanelHighlightIsOwnedByPointerPrompt() {
+        let activeID = UUID()
+        let railHoveredID = UUID()
+        let panelHoveredID = UUID()
+
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: nil,
+            panelHoveredID: nil,
+            mode: .panel
+        ) == nil)
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: railHoveredID,
+            panelHoveredID: nil,
+            mode: .panel
+        ) == railHoveredID)
+        #expect(AppAgentQuestionRailVisualState.highlightedID(
+            activeID: activeID,
+            railHoveredID: railHoveredID,
+            panelHoveredID: panelHoveredID,
+            mode: .panel
+        ) == panelHoveredID)
+    }
+
+    @Test("question rail uses one visual surface for idle and hover")
+    func questionRailUsesOneVisualSurfaceForIdleAndHover() {
+        #expect(AppAgentQuestionRailVisualState.displayMode(hoveredID: nil) == .rail)
+        #expect(AppAgentQuestionRailVisualState.displayMode(hoveredID: UUID()) == .panel)
+    }
+
+    @Test("question rail panel cursor aligns with idle rail cursor")
+    func questionRailPanelCursorAlignsWithIdleRailCursor() {
+        #expect(AppAgentQuestionRailLayout.cursorCenterTrailingOffset(for: .rail) == AppAgentQuestionRailLayout.cursorCenterTrailingOffset(for: .panel))
+        #expect(AppAgentQuestionRailLayout.cursorCenterTrailingOffset(for: .rail) == 33)
+        #expect(AppAgentQuestionRailLayout.panelRowTrailingPadding >= 0)
+    }
+
     @Test("media renderer accepts remote URLs and base64 data URLs")
     func mediaRendererAcceptsRemoteURLAndBase64DataURL() {
         let remote = SearchMediaResult(
@@ -1837,6 +1899,48 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("restoring expired research run removes stale process card without failing")
+    func restoringExpiredResearchRunRemovesStaleProcessCardWithoutFailing() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.statusCodes["/api/research/runs/research-run-1/events"] = 404
+        recorder.responses["/api/research/runs/research-run-1/events"] = "not found".data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(role: .user, content: "联网调研 agent 如何落地"),
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "",
+                        kind: .researchProcess,
+                        researchRunID: "research-run-1"
+                    ),
+                    AppAgentMessage(
+                        role: .assistant,
+                        content: "旧的最终综合答案",
+                        searchPerformed: true,
+                        searchQuery: "agent 如何落地",
+                        researchRunID: "research-run-1"
+                    )
+                ]
+            )
+        ]
+
+        vm.selectSession("s1")
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        #expect(vm.researchProcesses["research-run-1"] == nil)
+        #expect(vm.errorMessage == nil)
+        let messages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
+        #expect(!messages.contains { $0.kind == .researchProcess && $0.researchRunID == "research-run-1" })
+        #expect(messages.contains { $0.content == "旧的最终综合答案" })
+        #expect(!messages.contains { $0.content.contains("无法恢复联网研究记录") })
+    }
+
+    @MainActor
     @Test("select research evidence keeps stable detail selection")
     func selectResearchEvidenceKeepsStableDetailSelection() throws {
         let vm = makeIsolatedAppAgentViewModel()
@@ -2456,6 +2560,7 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
     final class Recorder: @unchecked Sendable {
         let id = UUID().uuidString
         var responses: [String: Data] = [:]
+        var statusCodes: [String: Int] = [:]
         var requests: [String: [String: Any]] = [:]
         var responseDelay: TimeInterval = 0
     }
@@ -2486,7 +2591,8 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
             Thread.sleep(forTimeInterval: recorder.responseDelay)
         }
         let data = recorder.responses[url.path] ?? Data()
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        let statusCode = recorder.statusCodes[url.path] ?? 200
+        let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
