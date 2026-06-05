@@ -16,6 +16,7 @@ type Handlers interface {
 	AgentConfigBackend
 	AgentBackend
 	ResearchBackend
+	ResearchAdminBackend
 	SearchAdminBackend
 	SearchBackend
 	AgentSessionsBackend
@@ -43,6 +44,8 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/research/runs/{id}/events", StreamResearchRunEventsHandler(h))
 	r.Post("/api/research/runs/{id}/cancel", CancelResearchRunHandler(h))
 	r.Post("/api/research/runs/{id}/retry-synthesis", RetryResearchSynthesisHandler(h))
+	r.Get("/api/research/config", GetResearchConfigHandler(h))
+	r.Put("/api/research/config", UpdateResearchConfigHandler(h))
 	r.Get("/api/search/sources", ListSearchSourcesHandler(h))
 	r.Get("/api/search/config", GetSearchConfigHandler(h))
 	r.Put("/api/search/config", UpdateSearchConfigHandler(h))

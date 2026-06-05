@@ -3119,9 +3119,9 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (rese
 		"evidence_count": len(evidence),
 		"retry":          true,
 	})
-	retryBudget := defaultResearchBudget(nil)
+	retryBudget := s.defaultResearchBudget(nil)
 	if s.researchDeepSearchEnabled() {
-		retryBudget = deepResearchBudget(retryBudget)
+		retryBudget = s.deepResearchBudget(retryBudget)
 	}
 	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport, retryBudget.MaxTokens)
 	emit("research.answer.delta", map[string]any{"text": answer, "retry": true})
@@ -3229,10 +3229,10 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	}
 
 	query := strings.TrimSpace(req.Query)
-	budget := defaultResearchBudget(req.BudgetHint)
+	budget := s.defaultResearchBudget(req.BudgetHint)
 	deepNetworkSearch := s.researchDeepSearchEnabled()
 	if deepNetworkSearch {
-		budget = deepResearchBudget(budget)
+		budget = s.deepResearchBudget(budget)
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget.Timeout)
 	defer cancel()
@@ -4322,41 +4322,78 @@ func (s *Server) researchDeepSearchEnabled() bool {
 	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
 }
 
+func (s *Server) defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
+	return researchBudgetFromConfigWithFallback(s.researchBudgetConfig(false), config.DefaultResearchBudget(), hint)
+}
+
 func defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
+	return researchBudgetFromConfigWithFallback(config.DefaultResearchBudget(), config.DefaultResearchBudget(), hint)
+}
+
+func researchBudgetFromConfigWithFallback(cfg, fallback config.ResearchBudgetConfig, hint *researchrun.Budget) researchrun.Budget {
+	cfg = config.NormalizeResearchBudget(cfg, fallback)
 	budget := researchrun.Budget{
-		MaxQueries:       8,
-		MaxSearchResults: 36,
-		MaxFetches:       16,
-		MaxConcurrency:   6,
-		MaxRunSeconds:    150,
-		MaxTokens:        4000,
-		ProviderQuota:    6,
-		Timeout:          150 * time.Second,
+		MaxQueries:       cfg.MaxQueries,
+		MaxSearchResults: cfg.MaxSearchResults,
+		MaxFetches:       cfg.MaxFetches,
+		MaxConcurrency:   cfg.MaxConcurrency,
+		MaxRunSeconds:    cfg.MaxRunSeconds,
+		MaxTokens:        cfg.MaxTokens,
+		ProviderQuota:    cfg.ProviderQuota,
+		Timeout:          time.Duration(cfg.MaxRunSeconds) * time.Second,
 	}
 	if hint != nil {
 		if hint.MaxQueries > 0 {
-			budget.MaxQueries = min(hint.MaxQueries, 12)
+			budget.MaxQueries = min(hint.MaxQueries, max(budget.MaxQueries, 12))
 		}
 		if hint.MaxSearchResults > 0 {
-			budget.MaxSearchResults = min(hint.MaxSearchResults, 60)
+			budget.MaxSearchResults = min(hint.MaxSearchResults, max(budget.MaxSearchResults, 60))
 		}
 		if hint.MaxFetches > 0 {
-			budget.MaxFetches = min(hint.MaxFetches, 30)
+			budget.MaxFetches = min(hint.MaxFetches, max(budget.MaxFetches, 30))
 		}
 		if hint.MaxConcurrency > 0 {
-			budget.MaxConcurrency = min(hint.MaxConcurrency, 10)
+			budget.MaxConcurrency = min(hint.MaxConcurrency, max(budget.MaxConcurrency, 10))
 		}
 		if hint.MaxRunSeconds > 0 {
-			budget.MaxRunSeconds = min(hint.MaxRunSeconds, 300)
+			budget.MaxRunSeconds = min(hint.MaxRunSeconds, max(budget.MaxRunSeconds, 300))
 			budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 		}
 		if hint.MaxTokens > 0 {
-			budget.MaxTokens = min(hint.MaxTokens, 8000)
+			budget.MaxTokens = min(hint.MaxTokens, max(budget.MaxTokens, 8000))
 		}
 		if hint.ProviderQuota > 0 {
-			budget.ProviderQuota = min(hint.ProviderQuota, 10)
+			budget.ProviderQuota = min(hint.ProviderQuota, max(budget.ProviderQuota, 10))
 		}
 	}
+	return budget
+}
+
+func (s *Server) researchBudgetConfig(deep bool) config.ResearchBudgetConfig {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.cfg == nil {
+		if deep {
+			return config.DefaultDeepResearchBudget()
+		}
+		return config.DefaultResearchBudget()
+	}
+	if deep {
+		return s.cfg.Research.DeepBudget
+	}
+	return s.cfg.Research.Budget
+}
+
+func (s *Server) deepResearchBudget(budget researchrun.Budget) researchrun.Budget {
+	deep := researchBudgetFromConfigWithFallback(s.researchBudgetConfig(true), config.DefaultDeepResearchBudget(), nil)
+	budget.MaxQueries = max(budget.MaxQueries, deep.MaxQueries)
+	budget.MaxSearchResults = max(budget.MaxSearchResults, deep.MaxSearchResults)
+	budget.MaxFetches = max(budget.MaxFetches, deep.MaxFetches)
+	budget.MaxConcurrency = max(budget.MaxConcurrency, deep.MaxConcurrency)
+	budget.MaxRunSeconds = max(budget.MaxRunSeconds, deep.MaxRunSeconds)
+	budget.MaxTokens = max(budget.MaxTokens, deep.MaxTokens)
+	budget.ProviderQuota = max(budget.ProviderQuota, deep.ProviderQuota)
+	budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 	return budget
 }
 
@@ -5111,7 +5148,7 @@ func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query str
 
 func fallbackResearchAnswer(query string, evidence []ResearchEvidence) string {
 	var b strings.Builder
-	b.WriteString("结论：已完成联网检索，但当前没有可用模型进行深度综合。下面是已采纳来源的证据摘要。\n\n")
+	b.WriteString("结论：已完成联网检索，但综合答案模型当前不可用（未配置应用驱动 AI 的 provider/model，或综合调用失败）。下面先给出已采纳来源的证据摘要。\n\n")
 	for _, item := range evidence {
 		fmt.Fprintf(&b, "- [%d] %s：%s\n", item.CitationID, item.Title, item.Snippet)
 	}

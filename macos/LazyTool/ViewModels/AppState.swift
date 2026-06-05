@@ -48,7 +48,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return "启动与界面偏好"
         case .api: return "模型提供商与可用模型"
         case .agentLibrary: return "启用、停用和自定义 Agent"
-        case .backend: return "服务端口与日志"
+        case .backend: return "服务端口、日志与研究预算"
         case .notifications: return "系统、Telegram、Webhook"
         case .about: return "版本与运行信息"
         }

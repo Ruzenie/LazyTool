@@ -1420,6 +1420,101 @@ public struct SearchConfig: Codable, Equatable {
     }
 }
 
+public struct ResearchBudgetConfig: Codable, Equatable {
+    public var maxQueries: Int
+    public var maxSearchResults: Int
+    public var maxFetches: Int
+    public var maxConcurrency: Int
+    public var maxRunSeconds: Int
+    public var maxTokens: Int
+    public var providerQuota: Int
+
+    public init(
+        maxQueries: Int,
+        maxSearchResults: Int,
+        maxFetches: Int,
+        maxConcurrency: Int,
+        maxRunSeconds: Int,
+        maxTokens: Int,
+        providerQuota: Int
+    ) {
+        self.maxQueries = maxQueries
+        self.maxSearchResults = maxSearchResults
+        self.maxFetches = maxFetches
+        self.maxConcurrency = maxConcurrency
+        self.maxRunSeconds = maxRunSeconds
+        self.maxTokens = maxTokens
+        self.providerQuota = providerQuota
+    }
+
+    public static let standardDefault = ResearchBudgetConfig(
+        maxQueries: 8,
+        maxSearchResults: 36,
+        maxFetches: 16,
+        maxConcurrency: 6,
+        maxRunSeconds: 150,
+        maxTokens: 4000,
+        providerQuota: 6
+    )
+
+    public static let deepDefault = ResearchBudgetConfig(
+        maxQueries: 12,
+        maxSearchResults: 60,
+        maxFetches: 30,
+        maxConcurrency: 10,
+        maxRunSeconds: 300,
+        maxTokens: 8000,
+        providerQuota: 10
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case maxQueries = "max_queries"
+        case maxSearchResults = "max_search_results"
+        case maxFetches = "max_fetches"
+        case maxConcurrency = "max_concurrency"
+        case maxRunSeconds = "max_run_seconds"
+        case maxTokens = "max_tokens"
+        case providerQuota = "provider_quota"
+    }
+
+    public var body: [String: Any] {
+        [
+            "max_queries": maxQueries,
+            "max_search_results": maxSearchResults,
+            "max_fetches": maxFetches,
+            "max_concurrency": maxConcurrency,
+            "max_run_seconds": maxRunSeconds,
+            "max_tokens": maxTokens,
+            "provider_quota": providerQuota
+        ]
+    }
+}
+
+public struct ResearchConfig: Codable, Equatable {
+    public var budget: ResearchBudgetConfig
+    public var deepBudget: ResearchBudgetConfig
+
+    public init(
+        budget: ResearchBudgetConfig = .standardDefault,
+        deepBudget: ResearchBudgetConfig = .deepDefault
+    ) {
+        self.budget = budget
+        self.deepBudget = deepBudget
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case budget
+        case deepBudget = "deep_budget"
+    }
+
+    public var body: [String: Any] {
+        [
+            "budget": budget.body,
+            "deep_budget": deepBudget.body
+        ]
+    }
+}
+
 public extension JSONDecoder {
     static var lazyTool: JSONDecoder {
         let decoder = JSONDecoder()
@@ -2382,6 +2477,14 @@ public final class APIClient {
 
     public func updateSearchConfig(_ config: SearchConfig) async throws -> SearchConfig {
         try await put("/api/search/config", body: config.body)
+    }
+
+    public func fetchResearchConfig() async throws -> ResearchConfig {
+        try await get("/api/research/config")
+    }
+
+    public func updateResearchConfig(_ config: ResearchConfig) async throws -> ResearchConfig {
+        try await put("/api/research/config", body: config.body)
     }
 
     public func createSearchSource(type: SearchSourceType, title: String, path: String, enabled: Bool = true) async throws -> SearchSource {

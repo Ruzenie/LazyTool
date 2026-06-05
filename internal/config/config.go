@@ -73,6 +73,8 @@ type SearchConfig struct {
 type ResearchConfig struct {
 	SourcePolicy ResearchSourcePolicyConfig `yaml:"source_policy" json:"source_policy"`
 	WebSearch    ResearchWebSearchConfig    `yaml:"web_search" json:"web_search"`
+	Budget       ResearchBudgetConfig       `yaml:"budget" json:"budget"`
+	DeepBudget   ResearchBudgetConfig       `yaml:"deep_budget" json:"deep_budget"`
 }
 
 type ResearchWebSearchConfig struct {
@@ -90,6 +92,16 @@ type ResearchSourcePolicyConfig struct {
 	DenyDomains   []string           `yaml:"deny_domains" json:"deny_domains"`
 	BlockUGC      bool               `yaml:"block_ugc" json:"block_ugc"`
 	SourceWeights map[string]float64 `yaml:"source_weights" json:"source_weights"`
+}
+
+type ResearchBudgetConfig struct {
+	MaxQueries       int `yaml:"max_queries" json:"max_queries"`
+	MaxSearchResults int `yaml:"max_search_results" json:"max_search_results"`
+	MaxFetches       int `yaml:"max_fetches" json:"max_fetches"`
+	MaxConcurrency   int `yaml:"max_concurrency" json:"max_concurrency"`
+	MaxRunSeconds    int `yaml:"max_run_seconds" json:"max_run_seconds"`
+	MaxTokens        int `yaml:"max_tokens" json:"max_tokens"`
+	ProviderQuota    int `yaml:"provider_quota" json:"provider_quota"`
 }
 
 type NotifyConfig struct {
@@ -286,6 +298,10 @@ func normalizeSearchConfig(search *SearchConfig) {
 }
 
 func normalizeResearchConfig(research *ResearchConfig) {
+	NormalizeResearchConfig(research)
+}
+
+func NormalizeResearchConfig(research *ResearchConfig) {
 	if research == nil {
 		return
 	}
@@ -315,6 +331,74 @@ func normalizeResearchConfig(research *ResearchConfig) {
 		}
 		policy.SourceWeights = weights
 	}
+	research.Budget = NormalizeResearchBudget(research.Budget, DefaultResearchBudget())
+	research.DeepBudget = NormalizeResearchBudget(research.DeepBudget, DefaultDeepResearchBudget())
+}
+
+func DefaultResearchBudget() ResearchBudgetConfig {
+	return ResearchBudgetConfig{
+		MaxQueries:       8,
+		MaxSearchResults: 36,
+		MaxFetches:       16,
+		MaxConcurrency:   6,
+		MaxRunSeconds:    150,
+		MaxTokens:        4000,
+		ProviderQuota:    6,
+	}
+}
+
+func DefaultDeepResearchBudget() ResearchBudgetConfig {
+	return ResearchBudgetConfig{
+		MaxQueries:       12,
+		MaxSearchResults: 60,
+		MaxFetches:       30,
+		MaxConcurrency:   10,
+		MaxRunSeconds:    300,
+		MaxTokens:        8000,
+		ProviderQuota:    10,
+	}
+}
+
+func NormalizeResearchBudget(value, fallback ResearchBudgetConfig) ResearchBudgetConfig {
+	if value.MaxQueries <= 0 {
+		value.MaxQueries = fallback.MaxQueries
+	}
+	if value.MaxSearchResults <= 0 {
+		value.MaxSearchResults = fallback.MaxSearchResults
+	}
+	if value.MaxFetches <= 0 {
+		value.MaxFetches = fallback.MaxFetches
+	}
+	if value.MaxConcurrency <= 0 {
+		value.MaxConcurrency = fallback.MaxConcurrency
+	}
+	if value.MaxRunSeconds <= 0 {
+		value.MaxRunSeconds = fallback.MaxRunSeconds
+	}
+	if value.MaxTokens <= 0 {
+		value.MaxTokens = fallback.MaxTokens
+	}
+	if value.ProviderQuota <= 0 {
+		value.ProviderQuota = fallback.ProviderQuota
+	}
+	value.MaxQueries = clipInt(value.MaxQueries, 1, 32)
+	value.MaxSearchResults = clipInt(value.MaxSearchResults, 1, 200)
+	value.MaxFetches = clipInt(value.MaxFetches, 1, 80)
+	value.MaxConcurrency = clipInt(value.MaxConcurrency, 1, 24)
+	value.MaxRunSeconds = clipInt(value.MaxRunSeconds, 10, 900)
+	value.MaxTokens = clipInt(value.MaxTokens, 1200, 20000)
+	value.ProviderQuota = clipInt(value.ProviderQuota, 1, 32)
+	return value
+}
+
+func clipInt(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
 }
 
 func normalizeResearchProviderNames(providers []string) []string {
