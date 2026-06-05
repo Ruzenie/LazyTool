@@ -66,9 +66,40 @@ func routeForForcedKind(req contract.AgentTurnRequest) contract.AgentRoute {
 		return contract.AgentRoute{Kind: contract.IntentKindAction, Name: contract.IntentNameRunWorkflow, Query: query, Confidence: 1, Reason: "forced by user"}
 	case contract.IntentKindDiscussion:
 		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "forced by user"}
+	case contract.IntentKindSkill:
+		return routeForForcedSkill(req, query)
 	default:
 		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: query, Confidence: 1, Reason: "forced by user"}
 	}
+}
+
+// routeForForcedSkill builds a skill route from an explicit ForceKind="skill"
+// request. The target skill id is taken from the request context params under
+// "skill_id" and carried on the route params so the SkillHandler can resolve it.
+// Skills honour their own scope/network declarations, supplied via ForceScope
+// and AllowNetwork, rather than being clamped like search/research.
+func routeForForcedSkill(req contract.AgentTurnRequest, query string) contract.AgentRoute {
+	skillID := ""
+	if req.Context != nil && req.Context.Params != nil {
+		if raw, ok := req.Context.Params["skill_id"]; ok {
+			if s, ok := raw.(string); ok {
+				skillID = strings.TrimSpace(s)
+			}
+		}
+	}
+	route := contract.AgentRoute{
+		Kind:         contract.IntentKindSkill,
+		Name:         contract.IntentNameRunSkill,
+		Query:        query,
+		Scope:        normalizeScope(req.ForceScope),
+		AllowNetwork: req.AllowNetwork,
+		Confidence:   1,
+		Reason:       "forced by user",
+	}
+	if skillID != "" {
+		route.Params = map[string]any{"skill_id": skillID}
+	}
+	return route
 }
 
 func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) {
@@ -218,6 +249,9 @@ func sanitizeNetworkFields(route *contract.AgentRoute) {
 	case contract.IntentKindResearch:
 		route.Scope = contract.ScopeNetwork
 		route.AllowNetwork = true
+	case contract.IntentKindSkill:
+		// Skills carry their own scope/network declaration; do not clamp.
+		route.Scope = normalizeScope(route.Scope)
 	default:
 		if route.Scope == contract.ScopeNetwork {
 			route.Scope = ""
@@ -259,6 +293,8 @@ func defaultName(kind contract.IntentKind) string {
 		return contract.IntentNameRunWorkflow
 	case contract.IntentKindDiscussion:
 		return contract.IntentNameStartDiscussionProposal
+	case contract.IntentKindSkill:
+		return contract.IntentNameRunSkill
 	default:
 		return contract.IntentNameGeneralQA
 	}
@@ -276,6 +312,8 @@ func nameCompatibleWithKind(kind contract.IntentKind, name string) bool {
 		return kind == contract.IntentKindAction
 	case contract.IntentNameStartDiscussionProposal:
 		return kind == contract.IntentKindDiscussion
+	case contract.IntentNameRunSkill:
+		return kind == contract.IntentKindSkill
 	default:
 		return false
 	}

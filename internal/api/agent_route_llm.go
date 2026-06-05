@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/agentapi"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
+	agrouter "github.com/ruzenie/lazy-tool/internal/agentruntime/router"
 )
 
 // intentRouteDecision is the JSON returned by the routing LLM call. It is
@@ -94,57 +96,65 @@ func buildAgentRouteSystemPrompt() string {
 // by the model. Recent history is provided so the model can resolve short
 // follow-ups into a self-contained query. Returns ok=false when no LLM is
 // available or the call fails, so the caller can fall back to a structural route.
+// classifyAgentIntent routes the message into one of the registered v1
+// pipelines by delegating to the shared v2 router (internal/agentruntime/router)
+// — the single source of truth for both the v1 sync endpoints and the v2 turn
+// stream. The v2 router runs the shared heuristic pre-classifier, then the LLM
+// classifier, then conservative normalization/QA-fallback; the resulting
+// contract.AgentRoute is mapped back onto the v1 AgentRoute shape. Returns
+// ok=false only when there is no usable message, so callers still have a
+// minimal offline fallback.
 func (s *Server) classifyAgentIntent(ctx context.Context, message string, history []agentapi.ChatMessage) (AgentRoute, bool) {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return AgentRoute{}, false
 	}
+	router := agrouter.New(newAgentTurnClassifier(s))
+	decided := router.Route(ctx, contract.AgentTurnRequest{Message: message})
+	route := agentRouteFromContract(decided, message)
+	return route, route.Intent != ""
+}
 
-	pre := heuristicPreClassify(message)
-	if pre.ShortCircuit {
-		return pre.Route, true
-	}
-
-	s.cfgMu.RLock()
-	llmClient := s.llmClient
-	var providerName, model string
-	if s.cfg != nil {
-		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
-	}
-	s.cfgMu.RUnlock()
-	if llmClient == nil || providerName == "" || model == "" {
-		return AgentRoute{}, false
-	}
-
-	text, err := llmClient.Chat(ctx, providerName, model, buildAgentRouteSystemPrompt(), buildRoutePrompt(message, history, pre.Hint), 220)
-	if err != nil {
-		return AgentRoute{}, false
-	}
-	var decision intentRouteDecision
-	if err := json.Unmarshal([]byte(extractJSONObject(text)), &decision); err != nil {
-		return AgentRoute{}, false
-	}
-	intent := normalizeRoutedIntent(decision.Intent)
+// agentRouteFromContract maps a v2 contract.AgentRoute back onto the v1
+// AgentRoute used by the legacy pipeline registry.
+func agentRouteFromContract(decided contract.AgentRoute, fallbackQuery string) AgentRoute {
+	intent := v1IntentForContractKind(decided.Kind)
 	if intent == "" {
-		return AgentRoute{}, false
+		intent = AgentIntentQA
 	}
-	query := strings.TrimSpace(decision.Query)
+	query := strings.TrimSpace(decided.Query)
 	if query == "" {
-		query = message
+		query = strings.TrimSpace(fallbackQuery)
 	}
 	route := AgentRoute{
 		Intent:       intent,
 		Query:        query,
-		Scope:        normalizeAgentScope(decision.Scope),
-		AllowNetwork: decision.AllowNetwork,
-		Confidence:   decision.Confidence,
-		Source:       "llm",
+		Scope:        normalizeAgentScope(decided.Scope),
+		AllowNetwork: decided.AllowNetwork,
+		Confidence:   decided.Confidence,
+		Source:       "router",
 	}
 	if intent == AgentIntentResearch {
-		// Research is inherently networked; never let a stray false downgrade it.
 		route.AllowNetwork = true
 	}
-	return route, true
+	return route
+}
+
+func v1IntentForContractKind(kind contract.IntentKind) AgentPipelineIntent {
+	switch kind {
+	case contract.IntentKindQA:
+		return AgentIntentQA
+	case contract.IntentKindSearch:
+		return AgentIntentSearch
+	case contract.IntentKindResearch:
+		return AgentIntentResearch
+	case contract.IntentKindAction:
+		return AgentIntentAction
+	case contract.IntentKindDiscussion:
+		return AgentIntentDiscussion
+	default:
+		return ""
+	}
 }
 
 // buildRoutePrompt includes a little recent context so the router can rewrite
@@ -190,33 +200,4 @@ func normalizeRoutedIntent(value string) AgentPipelineIntent {
 		return intent
 	}
 	return ""
-}
-
-// heuristicFallbackRoute is the offline path used only when no LLM can classify
-// the message. It is deliberately conservative: only explicit operation verbs
-// become actions. Everything else defaults to qa so ordinary questions that
-// mention words like "方案" or "讨论" do not surface app-action buttons.
-func heuristicFallbackRoute(message string) AgentRoute {
-	trimmed := strings.TrimSpace(message)
-	if hasExplicitOfflineActionIntent(trimmed) {
-		return AgentRoute{Intent: AgentIntentAction, Query: trimmed, Source: "fallback"}
-	}
-	return AgentRoute{Intent: AgentIntentQA, Query: trimmed, Source: "fallback"}
-}
-
-func hasExplicitOfflineActionIntent(message string) bool {
-	lower := strings.ToLower(strings.TrimSpace(message))
-	if lower == "" {
-		return false
-	}
-	if firstURL(lower) != "" || extractPID(lower) > 0 {
-		return true
-	}
-	return containsAny(lower,
-		"打开", "关闭", "关掉", "退出", "杀死", "终止", "强杀",
-		"启动", "运行", "执行", "跳转", "刷新", "切到",
-		"open ", "close ", "kill ",
-		"新建讨论", "创建讨论", "发起讨论", "开始讨论", "开一个讨论", "建一个讨论",
-		"新建规则", "创建规则", "添加规则", "加个规则", "创建自动化", "新建自动化",
-	)
 }

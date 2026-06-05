@@ -25,27 +25,6 @@ func TestNormalizeRoutedIntentMapsKnownPipelines(t *testing.T) {
 	}
 }
 
-func TestHeuristicFallbackRouteUsesStructuralSignalsOnly(t *testing.T) {
-	cases := []struct {
-		message string
-		intent  AgentPipelineIntent
-	}{
-		// Knowledge questions must NOT be dragged into search just because they
-		// mention engineering words like "模块" or "agent" — they default to qa.
-		{"agent 如何落地", AgentIntentQA},
-		{"什么是 RAG", AgentIntentQA},
-		{"帮我看下搜索模块", AgentIntentQA},
-		// Structural signals (real URL, real PID) are the only action triggers.
-		{"打开 https://example.com", AgentIntentAction},
-		{"终止 PID 1234", AgentIntentAction},
-	}
-	for _, tc := range cases {
-		if route := heuristicFallbackRoute(tc.message); route.Intent != tc.intent {
-			t.Fatalf("%q fallback intent = %s, want %s", tc.message, route.Intent, tc.intent)
-		}
-	}
-}
-
 func TestClassifyAgentIntentParsesLLMDecision(t *testing.T) {
 	server := &Server{
 		llmClient: &discussionMockLLM{
@@ -70,10 +49,20 @@ func TestClassifyAgentIntentParsesLLMDecision(t *testing.T) {
 	}
 }
 
-func TestClassifyAgentIntentFailsWithoutLLM(t *testing.T) {
+// TestClassifyAgentIntentEmptyMessageFails locks that an empty routed message
+// yields ok=false so callers can apply their own default; a non-empty message
+// always resolves to a pipeline via the shared router (qa fallback when no LLM).
+func TestClassifyAgentIntentEmptyMessageFails(t *testing.T) {
 	server := &Server{}
-	if _, ok := server.classifyAgentIntent(context.Background(), "随便问一句", nil); ok {
-		t.Fatal("expected classification to fail without a configured LLM")
+	if _, ok := server.classifyAgentIntent(context.Background(), "   ", nil); ok {
+		t.Fatal("expected empty message to fail classification")
+	}
+	route, ok := server.classifyAgentIntent(context.Background(), "随便问一句", nil)
+	if !ok {
+		t.Fatal("expected non-empty message to resolve via shared router")
+	}
+	if route.Intent != AgentIntentQA {
+		t.Fatalf("no-LLM weak message should fall back to qa, got %s", route.Intent)
 	}
 }
 
@@ -102,9 +91,10 @@ func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 	}
 }
 
-// TestHeuristicPreClassifyStrongSignalsShortCircuit locks the deterministic
-// fast-path: structural signals and explicit network-search skip the LLM.
-func TestHeuristicPreClassifyStrongSignalsShortCircuit(t *testing.T) {
+// TestClassifyAgentIntentStrongSignalsShortCircuit locks the deterministic
+// fast-path via the shared router: structural signals (URL/PID) and explicit
+// network-search route without any LLM (server has no llmClient configured).
+func TestClassifyAgentIntentStrongSignalsShortCircuit(t *testing.T) {
 	cases := []struct {
 		message      string
 		intent       AgentPipelineIntent
@@ -116,38 +106,40 @@ func TestHeuristicPreClassifyStrongSignalsShortCircuit(t *testing.T) {
 		{"帮我 web search 一下向量数据库", AgentIntentResearch, true},
 	}
 	for _, tc := range cases {
-		pre := heuristicPreClassify(tc.message)
-		if !pre.ShortCircuit {
-			t.Fatalf("%q should short-circuit", tc.message)
+		server := &Server{} // no LLM: only the shared heuristic can route these
+		route, ok := server.classifyAgentIntent(context.Background(), tc.message, nil)
+		if !ok {
+			t.Fatalf("%q should route", tc.message)
 		}
-		if pre.Route.Intent != tc.intent {
-			t.Fatalf("%q intent = %s, want %s", tc.message, pre.Route.Intent, tc.intent)
+		if route.Intent != tc.intent {
+			t.Fatalf("%q intent = %s, want %s", tc.message, route.Intent, tc.intent)
 		}
-		if pre.Route.AllowNetwork != tc.allowNetwork {
-			t.Fatalf("%q allow_network = %v, want %v", tc.message, pre.Route.AllowNetwork, tc.allowNetwork)
-		}
-		if pre.Route.Source != "preclassify" {
-			t.Fatalf("%q source = %q, want preclassify", tc.message, pre.Route.Source)
+		if route.AllowNetwork != tc.allowNetwork {
+			t.Fatalf("%q allow_network = %v, want %v", tc.message, route.AllowNetwork, tc.allowNetwork)
 		}
 	}
 }
 
-// TestHeuristicPreClassifyWeakSignalsOnlyHint locks that softer lexical signals
-// produce a hint but never short-circuit — the LLM stays in charge.
-func TestHeuristicPreClassifyWeakSignalsOnlyHint(t *testing.T) {
-	for _, message := range []string{"在我的历史任务里找一下", "我们一起讨论个方案", "帮我调研下竞品"} {
-		pre := heuristicPreClassify(message)
-		if pre.ShortCircuit {
-			t.Fatalf("%q should not short-circuit (weak signal)", message)
+// TestClassifyAgentIntentWeakSignalsFallBackToQA locks that genuinely weak
+// inputs (no strong structural/lexical signal) fall back to qa when no LLM is
+// configured, leaving the model in charge once one is available.
+func TestClassifyAgentIntentWeakSignalsFallBackToQA(t *testing.T) {
+	for _, message := range []string{"我们一起讨论个方案", "什么是 RAG", "解释一下这段代码"} {
+		server := &Server{}
+		route, ok := server.classifyAgentIntent(context.Background(), message, nil)
+		if !ok {
+			t.Fatalf("%q should route", message)
 		}
-		if strings.TrimSpace(pre.Hint) == "" {
-			t.Fatalf("%q should produce a hint", message)
+		if route.Intent != AgentIntentQA {
+			t.Fatalf("%q weak signal without LLM should be qa, got %s", message, route.Intent)
 		}
 	}
-	// A plain knowledge question yields neither short-circuit nor hint.
-	pre := heuristicPreClassify("什么是 RAG")
-	if pre.ShortCircuit || strings.TrimSpace(pre.Hint) != "" {
-		t.Fatalf("plain question should be neutral, got %#v", pre)
+	// A strong local-history signal short-circuits to search via the shared
+	// heuristic even with no LLM configured.
+	server := &Server{}
+	route, ok := server.classifyAgentIntent(context.Background(), "在我的历史任务里找一下", nil)
+	if !ok || route.Intent != AgentIntentSearch {
+		t.Fatalf("history signal should route to search, got %s (ok=%v)", route.Intent, ok)
 	}
 }
 

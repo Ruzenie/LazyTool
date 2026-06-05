@@ -86,7 +86,7 @@ func TestAgentTurnQASmartEscalationStartsResearchRun(t *testing.T) {
 			runnerCalls <- req
 		},
 	}
-	handler := agentTurnLegacyHandler{s: server}
+	handler := agentTurnQAHandler{s: server}
 
 	result, err := handler.Handle(context.Background(), pipeline.Turn{
 		Request: contract.AgentTurnRequest{TurnID: "turn-qa", SessionID: "s1", Message: "今天最新 AI 搜索产品动态"},

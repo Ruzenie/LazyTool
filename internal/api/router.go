@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/agentcatalog"
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
+	"github.com/ruzenie/lazy-tool/internal/agentruntime"
 	"github.com/ruzenie/lazy-tool/internal/appserver/httpapi"
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/config"
@@ -21,6 +22,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/executors"
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/search"
+	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
@@ -58,6 +60,15 @@ type Server struct {
 	deviceCacheMu   sync.Mutex
 	deviceCacheTime time.Time
 	deviceCacheVal  string
+
+	// agentRuntimeOnce guards lazy construction of the v2 agent runtime so the
+	// router, pipeline registry, and handlers are built once and reused across
+	// turns instead of being rebuilt on every RunAgentTurn call.
+	agentRuntimeOnce sync.Once
+	agentRuntime     *agentruntime.Runtime
+
+	// skillStore is the layered skill registry, initialised in NewServer.
+	skillStore *skills.Store
 }
 
 type DiscussionCfg struct {
@@ -100,6 +111,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		runCancels:         map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = agentcatalog.NewStore(automationDir)
+	s.skillStore = skills.NewStore(filepath.Join(automationDir, "skills"))
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)

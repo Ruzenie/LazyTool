@@ -4387,19 +4387,38 @@ func (s *Server) planResearch(ctx context.Context, query string, budget research
 		queries = append(queries, researchPlanQueriesFromRaw(llmPlan.Queries)...)
 		llmEnglishQuery = strings.TrimSpace(llmPlan.EnglishQuery)
 	}
-	// 双语检索：含中文的查询补一条英文等价 query，扩大英文资料召回。
-	// 优先用 LLM 给出的忠实英文翻译（语义完整）；LLM 不可用/未给翻译时，
-	// 降级到字典桥接 bridgeChineseResearchQueryToEnglish（关键词级兜底）。
-	// 两者都排在原始/LLM 高价值 query 之后，仅在仍有预算时占槽。
-	if englishQuery := researchEnglishCompanionQuery(query, llmEnglishQuery); englishQuery != "" {
-		queries = append(queries, ResearchPlanQuery{Text: englishQuery, SourceHint: ""})
-	}
+	// 先对规划出的查询去重并按预算裁剪。英文双语伴随查询在裁剪之后再加入，
+	// 因此它是「附加」的：不占用 MaxQueries 预算，也绝不会挤掉任何已规划的来源查询。
 	queries = dedupeResearchPlanQueries(queries)
-	for i := range queries {
-		queries[i].ID = "q" + strconv.Itoa(i+1)
-	}
 	if len(queries) > budget.MaxQueries {
 		queries = queries[:budget.MaxQueries]
+	}
+	// Phase 6: 双语平行检索。含中文的查询生成英文等价版本，紧跟在用户原始查询之后
+	// （index 1），排在所有派生（site:/LLM 扩展）查询之前，获得与原始查询相邻的高优先级。
+	// 优先用 LLM 给出的忠实英文翻译（语义完整）；LLM 不可用/未给翻译时，
+	// 降级到字典桥接 bridgeChineseResearchQueryToEnglish（关键词级兜底）。
+	//
+	// 设计要点：
+	//   - 原始查询始终位于 index 0，永不被英文版挤掉，也永不被预算裁剪掉。
+	//   - 英文版作为附加平行轨道在裁剪后插入，是 MaxQueries 之外的额外一槽，
+	//     不会牺牲任何已规划的来源查询（arxiv/github/article 等）。
+	//   - SourceHint 标记为 "english_translation"，供下游优先级与遥测识别双语轨道。
+	if englishQuery := researchEnglishCompanionQuery(query, llmEnglishQuery); englishQuery != "" {
+		companion := ResearchPlanQuery{Text: englishQuery, SourceHint: "english_translation"}
+		// 仅当英文版尚未出现在查询列表时才插入，避免与已有英文 query 重复。
+		if !researchPlanQueriesContainText(queries, companion.Text) {
+			switch {
+			case len(queries) == 0:
+				queries = []ResearchPlanQuery{companion}
+			default:
+				// 在原始查询（index 0）之后插入英文等价版本。
+				rest := append([]ResearchPlanQuery{companion}, queries[1:]...)
+				queries = append(queries[:1:1], rest...)
+			}
+		}
+	}
+	for i := range queries {
+		queries[i].ID = "q" + strconv.Itoa(i+1)
 	}
 	return ResearchPlan{
 		Goal:      goal,
@@ -4448,7 +4467,32 @@ func researchEnglishCompanionQuery(query, llmEnglishQuery string) string {
 	if english != "" && english != strings.TrimSpace(query) && !researchQueryContainsChinese(english) {
 		return english
 	}
+	// 字典桥接只对「以中文为主」的查询有意义：若查询已大量包含英文 token，
+	// 其英文内容在原始查询里已可被检索，桥接只会把英文部分碎片化成噪声
+	// （如 "deep research agent 论文" 被切成 "de ee ep ..."）。对这类混合查询直接放弃伴随查询。
+	if researchQueryMostlyEnglish(query) {
+		return ""
+	}
 	return bridgeChineseResearchQueryToEnglish(query)
+}
+
+// researchQueryMostlyEnglish 判断查询的字母/数字 rune 是否以拉丁（class 1）为主。
+// 仅统计字母与数字 rune（忽略空白与标点），当 class-1 rune 占比 ≥ 0.5 时认为查询已以英文为主。
+func researchQueryMostlyEnglish(query string) bool {
+	latin := 0
+	han := 0
+	for _, r := range query {
+		switch researchQueryRuneClass(r) {
+		case 1:
+			latin++
+		case 2:
+			han++
+		}
+	}
+	if latin+han == 0 {
+		return false
+	}
+	return latin*2 >= (latin + han)
 }
 
 // researchQueryContainsChinese 判断查询里是否含有汉字（rune class 2）。
@@ -4698,6 +4742,22 @@ func dedupeResearchPlanQueries(queries []ResearchPlanQuery) []ResearchPlanQuery 
 		out = append(out, query)
 	}
 	return out
+}
+
+// researchPlanQueriesContainText 判断查询列表中是否已存在与 text 等价的查询，
+// 大小写/首尾空白不敏感，与 dedupeResearchPlanQueries 的去重口径一致。
+// 用于在追加英文双语伴随查询前避免与已有英文 query 重复。
+func researchPlanQueriesContainText(queries []ResearchPlanQuery, text string) bool {
+	target := strings.ToLower(strings.TrimSpace(text))
+	if target == "" {
+		return false
+	}
+	for _, query := range queries {
+		if strings.ToLower(strings.TrimSpace(query.Text)) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries int) (llmResearchPlan, bool) {

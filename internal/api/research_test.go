@@ -518,6 +518,8 @@ func TestResearchPlannerAddsAcademicAndGitHubSourceQueries(t *testing.T) {
 	server := &Server{}
 	plan := server.planResearch(context.Background(), "deep research agent 论文 GitHub 开源实现", researchrun.Budget{MaxQueries: 4})
 
+	// 该查询以英文为主，Phase 6 双语伴随查询会被跳过（英文内容已在原查询中可检索），
+	// 因此总数为原始 + arxiv + openreview + github 四条规划查询。
 	if len(plan.Queries) != 4 {
 		t.Fatalf("query count=%d queries=%#v", len(plan.Queries), plan.Queries)
 	}
@@ -570,11 +572,17 @@ func TestResearchPlannerUsesStructuredLLMPlanWithSourceHints(t *testing.T) {
 	if len(plan.Questions) != 2 || plan.Questions[0] != "过程状态如何展示" {
 		t.Fatalf("questions should come from LLM plan, got %#v", plan.Questions)
 	}
-	if len(plan.Queries) != 3 {
-		t.Fatalf("query count should respect budget including original query, got %#v", plan.Queries)
+	// MaxQueries=3 覆盖原始 + product + article 三条规划查询（第三条 LLM 查询 paper 被裁剪）；
+	// Phase 6 双语英文伴随查询是附加槽位，不占预算，因此总数为 4。
+	if len(plan.Queries) != 4 {
+		t.Fatalf("query count should respect budget plus additive bilingual companion, got %#v", plan.Queries)
 	}
 	if plan.Queries[0].Text != "帮我对比 AI 搜索产品的过程可见体验" {
 		t.Fatalf("first query should preserve original prompt: %#v", plan.Queries)
+	}
+	// 英文双语伴随查询紧跟原始查询，位于 index 1，并带 english_translation 标记。
+	if plan.Queries[1].SourceHint != "english_translation" {
+		t.Fatalf("english companion should sit at index 1 with english_translation hint: %#v", plan.Queries)
 	}
 	if !hasResearchPlanQuery(plan.Queries, "Perplexity search process citations UX", "product") {
 		t.Fatalf("missing structured product query: %#v", plan.Queries)
@@ -613,7 +621,8 @@ func TestResearchPlannerAddsLLMEnglishCompanionQueryForChinese(t *testing.T) {
 
 	plan := server.planResearch(context.Background(), "对比一下多智能体协作框架", researchrun.Budget{MaxQueries: 8})
 
-	if !hasResearchPlanQuery(plan.Queries, "comparison of multi-agent collaboration frameworks for LLM systems", "") {
+	// 英文忠实翻译伴随查询带 english_translation 标记，供下游识别双语平行轨道。
+	if !hasResearchPlanQuery(plan.Queries, "comparison of multi-agent collaboration frameworks for LLM systems", "english_translation") {
 		t.Fatalf("plan should include the LLM faithful English companion query: %#v", plan.Queries)
 	}
 	if plan.Queries[0].Text != "对比一下多智能体协作框架" {
@@ -635,6 +644,41 @@ func TestResearchEnglishCompanionQueryPrefersLLMTranslation(t *testing.T) {
 	degraded := researchEnglishCompanionQuery("对比一下多智能体协作框架", "对比一下多智能体协作框架")
 	if researchQueryContainsChinese(degraded) {
 		t.Fatalf("fallback companion query should not contain Chinese, got %q", degraded)
+	}
+}
+
+func TestResearchEnglishCompanionQuerySkipsMostlyEnglishMixedQuery(t *testing.T) {
+	// 以英文为主、仅含少量中文的混合查询：英文内容已可在原始查询中被检索，
+	// 字典桥接只会把英文部分碎片化成噪声，因此应跳过英文伴随查询（LLM 未给翻译时）。
+	if got := researchEnglishCompanionQuery("deep research agent 论文 GitHub 开源实现", ""); got != "" {
+		t.Fatalf("mostly-English mixed query should not get a dictionary-bridge companion, got %q", got)
+	}
+	// 但 LLM 给出忠实翻译时仍应采用，不受 mostly-English 判定影响。
+	if got := researchEnglishCompanionQuery("deep research agent 论文 GitHub 开源实现", "deep research agent papers and open-source implementations"); got != "deep research agent papers and open-source implementations" {
+		t.Fatalf("LLM faithful translation should still be used for mixed queries, got %q", got)
+	}
+	// 以中文为主的查询仍会走字典桥接产出英文伴随查询。
+	if got := researchEnglishCompanionQuery("对比一下多智能体协作框架", ""); got == "" {
+		t.Fatalf("Chinese-dominant query should still produce a bridged companion")
+	}
+}
+
+func TestResearchQueryMostlyEnglish(t *testing.T) {
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{"deep research agent 论文 GitHub 开源实现", true},
+		{"compare multi-agent frameworks", true},
+		{"对比一下多智能体协作框架", false},
+		{"AI 智能体 应用", false},
+		{"", false},
+		{"   ", false},
+	}
+	for _, tc := range cases {
+		if got := researchQueryMostlyEnglish(tc.query); got != tc.want {
+			t.Errorf("researchQueryMostlyEnglish(%q) = %v, want %v", tc.query, got, tc.want)
+		}
 	}
 }
 

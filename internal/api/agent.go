@@ -73,8 +73,9 @@ func (s *Server) dispatchAgentMessage(ctx context.Context, req agentapi.ChatRequ
 	}
 	route, ok := s.classifyAgentIntent(ctx, routeMessage, req.History)
 	if !ok {
-		// No LLM available — fall back to a minimal structural route.
-		route = heuristicFallbackRoute(routeMessage)
+		// classifyAgentIntent only fails for an empty routed message; default to
+		// a minimal qa route so dispatch always has a pipeline.
+		route = AgentRoute{Intent: AgentIntentQA, Query: strings.TrimSpace(routeMessage), Source: "fallback"}
 	}
 	if forceResearchRoute {
 		// Explicit network-search corrections must not be downgraded to QA by
