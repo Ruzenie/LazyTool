@@ -39,6 +39,7 @@ type Server struct {
 	cfgMu                    sync.RWMutex
 	automationBridge         *automation.Bridge
 	toolService              *tools.Service
+	mediaService             mediaService
 	agentSessions            *agenthost.Manager
 	agentCatalog             *agentcatalog.Store
 	searchStore              *search.Store
@@ -156,6 +157,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		if changed, err := s.ensureAgentDefaultFromProvidersLocked(); err == nil && changed {
 			s.rebuildLLMClientLocked()
 		}
+		_ = s.rebuildMediaServiceLocked()
 		s.cfgMu.Unlock()
 	}
 	go s.forwardEvents(ctx)

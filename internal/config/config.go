@@ -36,15 +36,15 @@ type Provider struct {
 }
 
 type MediaConfig struct {
-	Image        MediaProviderConfig `yaml:"image"`
-	Video        MediaProviderConfig `yaml:"video"`
-	OutputDir    string              `yaml:"output_dir"`
-	TaskTTLHours int                 `yaml:"task_ttl_hours"`
+	Image        MediaProviderConfig `yaml:"image" json:"image"`
+	Video        MediaProviderConfig `yaml:"video" json:"video"`
+	OutputDir    string              `yaml:"output_dir" json:"output_dir"`
+	TaskTTLHours int                 `yaml:"task_ttl_hours" json:"task_ttl_hours"`
 }
 
 type MediaProviderConfig struct {
-	Provider string `yaml:"provider"`
-	Model    string `yaml:"model"`
+	Provider string `yaml:"provider" json:"provider"`
+	Model    string `yaml:"model" json:"model"`
 }
 
 type AgentConfig struct {

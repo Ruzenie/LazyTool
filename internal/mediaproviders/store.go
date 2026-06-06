@@ -14,7 +14,7 @@ type TaskStore struct {
 
 func NewTaskStore(dir string) *TaskStore {
 	_ = os.MkdirAll(dir, 0o755)
-	return &TaskStore{path: filepath.Join(dir, "media_tasks.json")}
+	return &TaskStore{path: filepath.Join(dir, "tasks.json")}
 }
 
 func (s *TaskStore) Save(task MediaTask) error {
