@@ -44,7 +44,7 @@ func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.Pro
 	}
 	protocol := config.NormalizeProtocol(req.Protocol)
 	if !modelproviders.SupportedProtocol(protocol) {
-		return nil, modelproviders.InvalidInput("unsupported protocol")
+		return nil, modelproviders.InvalidInput("unsupported text protocol")
 	}
 
 	client := discussion.NewMultiLLMClient(map[string]config.Provider{
@@ -159,6 +159,9 @@ func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Prov
 }
 
 func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Provider) error {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return errString("agent provider must be a text provider")
+	}
 	if strings.TrimSpace(provider.APIKey) == "" {
 		return errString("agent provider has no API key")
 	}
@@ -172,6 +175,9 @@ func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Prov
 }
 
 func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.Provider) {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return
+	}
 	if strings.TrimSpace(provider.APIKey) == "" || strings.TrimSpace(provider.DefaultModel) == "" {
 		return
 	}
@@ -191,7 +197,7 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 	}
 	names := make([]string, 0, len(s.cfg.Providers))
 	for name, provider := range s.cfg.Providers {
-		if strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
+		if config.NormalizeProviderKind(provider.Kind) == "text" && strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
 			names = append(names, name)
 		}
 	}
