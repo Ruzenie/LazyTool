@@ -3,6 +3,7 @@ import SwiftUI
 public struct SettingsView: View {
     public let section: SettingsCategory
     public let apiClient: APIClient
+    public let serverManager: GoServerManager?
 
     @AppStorage("launchAtLogin") private var launchAtLogin = false
     @AppStorage("goServerPort") private var goServerPort = "8080"
@@ -12,6 +13,8 @@ public struct SettingsView: View {
     @AppStorage("telegramChatID") private var telegramChatID = ""
     @AppStorage("webhookURL") private var webhookURL = ""
 
+    @State private var isPortValid = true
+    @State private var isRestarting = false
     @State private var providers: [LLMProviderInfo] = []
     @State private var providerProtocols: [ProviderProtocolInfo] = Self.defaultProtocols
     @State private var providerModels: [String: [String]] = [:]
@@ -49,9 +52,10 @@ public struct SettingsView: View {
     @State private var researchConfigError: String?
     @State private var researchConfigNotice: String?
 
-    public init(section: SettingsCategory, apiClient: APIClient) {
+    public init(section: SettingsCategory, apiClient: APIClient, serverManager: GoServerManager? = nil) {
         self.section = section
         self.apiClient = apiClient
+        self.serverManager = serverManager
     }
 
     public var body: some View {
@@ -162,47 +166,110 @@ public struct SettingsView: View {
     private var backendSection: some View {
         VStack(alignment: .leading, spacing: 18) {
             settingsPanel("服务") {
+                if let serverManager {
+                    settingsRow("运行状态", detail: "Go 后端服务") {
+                        serverStatusPill(serverManager.state)
+                    }
+                }
+
                 settingsRow("HTTP API", detail: "客户端连接地址") {
                     Text(apiClient.baseURL)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(width: 240, alignment: .trailing)
                 }
 
-                StyledTextInput(
-                    title: "服务端口",
-                    help: "Go 后端监听端口",
-                    placeholder: "8080",
-                    text: $goServerPort,
-                    width: 160
-                )
+                settingsRow("服务端口", detail: "Go 后端监听端口") {
+                    HStack(spacing: 6) {
+                        if !isPortValid {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.danger)
+                        }
+                        TextField("8080", text: $goServerPort)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(isPortValid ? Theme.textPrimary : Theme.danger)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80, height: 30)
+                            .padding(.horizontal, 10)
+                            .background(Theme.panelBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isPortValid ? Theme.separator : Theme.danger, lineWidth: Theme.hairline)
+                            )
+                            .onChange(of: goServerPort) { _, newValue in
+                                let filtered = newValue.filter(\.isNumber)
+                                if filtered != newValue {
+                                    goServerPort = filtered
+                                }
+                                if filtered.count > 5 {
+                                    goServerPort = String(filtered.prefix(5))
+                                }
+                                if let port = Int(filtered), (1...65535).contains(port) {
+                                    isPortValid = true
+                                } else {
+                                    isPortValid = !filtered.isEmpty
+                                }
+                            }
+                    }
+                }
 
                 settingsRow("日志级别", detail: "运行日志输出") {
                     LogLevelPicker(selection: $logLevel)
                 }
 
-                HStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "info.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.textTertiary)
-                        Text("修改后需重启服务才能生效")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    Spacer()
-                    GhostButton(title: "重启服务", icon: "arrow.clockwise") {
-                        // TODO: restart server
+                settingsRow("操作", detail: "端口或日志变更后需重启") {
+                    HStack(spacing: 8) {
+                        if isRestarting {
+                            ProgressView()
+                                .controlSize(.small)
+                                .frame(width: 32, height: 32)
+                        }
+                        GhostButton(title: isRestarting ? "重启中" : "重启服务", icon: "arrow.clockwise") {
+                            Task { await restartServer() }
+                        }
+                        .disabled(isRestarting || serverManager == nil)
                     }
                 }
-                .padding(.top, 4)
             }
 
             settingsPanel("联网研究预算") {
                 researchConfigBlock
             }
+        }
+    }
+
+    @MainActor
+    private func restartServer() async {
+        guard let serverManager else { return }
+        isRestarting = true
+        defer { isRestarting = false }
+        serverManager.stop()
+        try? await Task.sleep(for: .seconds(1))
+        try? await serverManager.start()
+    }
+
+    private func serverStatusPill(_ state: ServerState) -> some View {
+        let (title, color, icon) = serverStatusInfo(state)
+        return StatusPill(title, color: color, icon: icon)
+    }
+
+    private func serverStatusInfo(_ state: ServerState) -> (String, Color, String) {
+        switch state {
+        case .idle:
+            return ("未启动", Theme.textTertiary, "power")
+        case .starting:
+            return ("启动中", Theme.warning, "arrow.clockwise")
+        case .running:
+            return ("运行中", Theme.success, "checkmark.circle.fill")
+        case .error:
+            return ("异常", Theme.danger, "exclamationmark.triangle.fill")
+        case .stopped:
+            return ("已停止", Theme.textSecondary, "stop.circle.fill")
         }
     }
 
@@ -1654,13 +1721,14 @@ private struct LogLevelPicker: View {
         HStack(spacing: 0) {
             ForEach(levels, id: \.self) { level in
                 let isSelected = selection == level
+                let levelColor = logLevelColor(level)
                 Button(action: { selection = level }) {
                     Text(level)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? .white : Theme.textSecondary)
+                        .foregroundStyle(isSelected ? .white : levelColor)
                         .padding(.horizontal, 12)
                         .frame(height: 30)
-                        .background(isSelected ? Theme.primary : Color.clear)
+                        .background(isSelected ? levelColor : Color.clear)
                 }
                 .buttonStyle(.plain)
                 .clipShape(
@@ -1680,6 +1748,16 @@ private struct LogLevelPicker: View {
         .overlay {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private func logLevelColor(_ level: String) -> Color {
+        switch level {
+        case "debug": return Theme.textTertiary
+        case "info": return Theme.primary
+        case "warn": return Theme.warning
+        case "error": return Theme.danger
+        default: return Theme.textSecondary
         }
     }
 }

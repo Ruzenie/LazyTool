@@ -687,7 +687,7 @@ public struct MainWindowView: View {
                 )
             }
         case .settings:
-            SettingsView(section: appState.selectedSettingsCategory, apiClient: appState.apiClient)
+            SettingsView(section: appState.selectedSettingsCategory, apiClient: appState.apiClient, serverManager: appState.serverManager)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
