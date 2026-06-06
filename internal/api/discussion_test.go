@@ -26,15 +26,16 @@ type discussionMockLLM struct {
 }
 
 type discussionLLMCall struct {
-	provider string
-	model    string
-	system   string
-	prompt   string
+	provider  string
+	model     string
+	system    string
+	prompt    string
+	maxTokens int
 }
 
 func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error) {
 	m.mu.Lock()
-	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt, maxTokens: maxTokens})
 	m.mu.Unlock()
 
 	if m.block != nil {
@@ -52,7 +53,7 @@ func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, p
 
 func (m *discussionMockLLM) ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {
 	m.mu.Lock()
-	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt, maxTokens: maxTokens})
 	var chunks []string
 	if len(m.streams) > 0 {
 		chunks = append([]string(nil), m.streams[0]...)

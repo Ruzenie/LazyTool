@@ -393,21 +393,21 @@ public struct AgentHomeView: View {
                     .focused($isInputFocused)
                     .onSubmit(send)
 
-                Button(action: send) {
-                    Image(systemName: "paperplane.fill")
+                Button(action: inputButtonAction) {
+                    Image(systemName: isInputBusy ? "stop.fill" : "paperplane.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 36, height: 36)
-                        .background(canSend ? Theme.primary : Theme.textTertiary.opacity(0.4))
+                        .background(inputButtonBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(!canSend)
-                .help("发送")
+                .disabled(!isInputBusy && !canSend)
+                .help(isInputBusy ? "中止回复" : "发送")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .frame(maxWidth: 820)
+            .frame(maxWidth: .infinity)
             .background(Theme.panelBackground)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay {
@@ -418,8 +418,10 @@ public struct AgentHomeView: View {
 
             inputControlBar
         }
+        .frame(maxWidth: 820)
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
     }
 
     private var inputControlBar: some View {
@@ -428,7 +430,7 @@ public struct AgentHomeView: View {
             networkResearchButton
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
     }
 
     private var searchModeToggle: some View {
@@ -485,7 +487,18 @@ public struct AgentHomeView: View {
 
     private var canSend: Bool {
         !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !appState.agentVM.isSending
+            && !isInputBusy
+    }
+
+    private var isInputBusy: Bool {
+        appState.agentVM.isSending || appState.agentVM.activeCancellableResearchRunID != nil
+    }
+
+    private var inputButtonBackground: Color {
+        if isInputBusy {
+            return Theme.danger
+        }
+        return canSend ? Theme.primary : Theme.textTertiary.opacity(0.4)
     }
 
     private var draftBinding: Binding<String> {
@@ -676,7 +689,7 @@ public struct AgentHomeView: View {
     private func send() {
         let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !appState.agentVM.isSending else { return }
-        Task {
+        appState.agentVM.runCancellableResponseTask {
             let response: AppAgentResponse?
             if appState.agentVM.isNetworkSearchEnabled {
                 response = await appState.agentVM.sendResearch(text)
@@ -690,6 +703,18 @@ public struct AgentHomeView: View {
                     }
                 )
             }
+        }
+    }
+
+    private func inputButtonAction() {
+        if let runID = appState.agentVM.activeCancellableResearchRunID {
+            Task {
+                await appState.agentVM.cancelResearchProcess(runID)
+            }
+        } else if appState.agentVM.isSending {
+            appState.agentVM.cancelCurrentResponse()
+        } else {
+            send()
         }
     }
 
@@ -1918,24 +1943,6 @@ private struct ResearchRunCard: View {
                     .buttonStyle(.plain)
                     .help("取消联网搜索")
                 }
-                if canRetry {
-                    Button(action: onRetry) {
-                        Image(systemName: "arrow.clockwise.circle")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 24, height: 24)
-                    }
-                    .buttonStyle(.plain)
-                    .help(retryHelpText)
-                }
-                Button(action: onToggleDebug) {
-                    Image(systemName: state.isDebugPanelVisible ? "ladybug.fill" : "ladybug")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(state.isDebugPanelVisible ? Theme.primary : Theme.textSecondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help(state.isDebugPanelVisible ? "隐藏调试面板" : "显示调试面板")
                 Button(action: onToggle) {
                     Image(systemName: state.isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 12, weight: .semibold))

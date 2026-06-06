@@ -104,6 +104,11 @@ type ResearchBudgetConfig struct {
 	ProviderQuota    int `yaml:"provider_quota" json:"provider_quota"`
 }
 
+const (
+	ResearchMinTokens = 1200
+	ResearchMaxTokens = 128000
+)
+
 type NotifyConfig struct {
 	BotToken string `yaml:"bot_token"`
 	ChatID   string `yaml:"chat_id"`
@@ -386,7 +391,7 @@ func NormalizeResearchBudget(value, fallback ResearchBudgetConfig) ResearchBudge
 	value.MaxFetches = clipInt(value.MaxFetches, 1, 80)
 	value.MaxConcurrency = clipInt(value.MaxConcurrency, 1, 24)
 	value.MaxRunSeconds = clipInt(value.MaxRunSeconds, 10, 900)
-	value.MaxTokens = clipInt(value.MaxTokens, 1200, 20000)
+	value.MaxTokens = clipInt(value.MaxTokens, ResearchMinTokens, ResearchMaxTokens)
 	value.ProviderQuota = clipInt(value.ProviderQuota, 1, 32)
 	return value
 }

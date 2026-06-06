@@ -15,6 +15,8 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -116,6 +118,7 @@ type ResearchRunStore struct {
 	mu      sync.RWMutex
 	runs    map[string]*researchRunState
 	counter uint64
+	path    string
 }
 
 type researchRunState struct {
@@ -128,6 +131,82 @@ type researchRunState struct {
 
 func NewResearchRunStore() *ResearchRunStore {
 	return &ResearchRunStore{runs: map[string]*researchRunState{}}
+}
+
+func NewPersistentResearchRunStore(path string) (*ResearchRunStore, error) {
+	store := NewResearchRunStore()
+	store.path = strings.TrimSpace(path)
+	if store.path == "" {
+		return store, nil
+	}
+	data, err := os.ReadFile(store.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return store, nil
+		}
+		return nil, err
+	}
+	var snapshot researchRunStoreSnapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil, err
+	}
+	maxSequence := snapshot.Counter
+	now := time.Now().UTC()
+	for _, item := range snapshot.Runs {
+		run := item.Run
+		if strings.TrimSpace(run.ID) == "" {
+			continue
+		}
+		events := append([]researchrun.Event(nil), item.Events...)
+		for _, event := range events {
+			if event.Sequence > maxSequence {
+				maxSequence = event.Sequence
+			}
+		}
+		done := researchRunHasTerminalEvent(events)
+		if !done {
+			maxSequence++
+			run.Status = researchrun.StatusError
+			run.CompletedAt = &now
+			run.Summary = "联网研究已中断：服务重启后无法继续未完成的联网搜索。"
+			events = append(events, researchrun.Event{
+				ID:        "evt-" + uuid.NewString(),
+				RunID:     run.ID,
+				Type:      "research.error",
+				CreatedAt: now,
+				Sequence:  maxSequence,
+				Payload: map[string]any{
+					"error":   "research interrupted by server restart",
+					"reason":  "server_restart",
+					"summary": run.Summary,
+					"stats":   researchStatsPayload(run.Stats),
+				},
+			})
+			done = true
+		}
+		state := &researchRunState{
+			run:    run,
+			events: events,
+			done:   make(chan struct{}),
+		}
+		if done {
+			close(state.done)
+		}
+		store.runs[run.ID] = state
+	}
+	atomic.StoreUint64(&store.counter, maxSequence)
+	_ = store.saveLocked()
+	return store, nil
+}
+
+type researchRunStoreSnapshot struct {
+	Counter uint64                       `json:"counter"`
+	Runs    []persistentResearchRunState `json:"runs"`
+}
+
+type persistentResearchRunState struct {
+	Run    researchrun.Run     `json:"run"`
+	Events []researchrun.Event `json:"events"`
 }
 
 func (s *ResearchRunStore) Create(req researchrun.CreateRequest) researchrun.Run {
@@ -148,6 +227,7 @@ func (s *ResearchRunStore) Create(req researchrun.CreateRequest) researchrun.Run
 	}
 	s.mu.Lock()
 	s.runs[run.ID] = state
+	_ = s.saveLocked()
 	s.mu.Unlock()
 	return run
 }
@@ -249,6 +329,7 @@ func (s *ResearchRunStore) Append(runID, eventType string, payload map[string]an
 	s.mu.Lock()
 	if state, ok := s.runs[runID]; ok {
 		state.events = append(state.events, event)
+		_ = s.saveLocked()
 	}
 	s.mu.Unlock()
 	return event
@@ -258,6 +339,7 @@ func (s *ResearchRunStore) Update(runID string, update func(*researchrun.Run)) {
 	s.mu.Lock()
 	if state, ok := s.runs[runID]; ok {
 		update(&state.run)
+		_ = s.saveLocked()
 	}
 	s.mu.Unlock()
 }
@@ -278,6 +360,50 @@ func (s *ResearchRunStore) state(runID string) *researchRunState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.runs[runID]
+}
+
+func (s *ResearchRunStore) saveLocked() error {
+	if strings.TrimSpace(s.path) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+		return err
+	}
+	snapshot := researchRunStoreSnapshot{
+		Counter: atomic.LoadUint64(&s.counter),
+		Runs:    make([]persistentResearchRunState, 0, len(s.runs)),
+	}
+	for _, state := range s.runs {
+		snapshot.Runs = append(snapshot.Runs, persistentResearchRunState{
+			Run:    state.run,
+			Events: append([]researchrun.Event(nil), state.events...),
+		})
+	}
+	sort.SliceStable(snapshot.Runs, func(i, j int) bool {
+		return snapshot.Runs[i].Run.StartedAt.After(snapshot.Runs[j].Run.StartedAt)
+	})
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.path)
+}
+
+func researchRunHasTerminalEvent(events []researchrun.Event) bool {
+	for _, event := range events {
+		if researchRunEventIsTerminal(event.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func researchRunEventIsTerminal(eventType string) bool {
+	return eventType == "research.done" || eventType == "research.cancelled" || eventType == "research.error"
 }
 
 type webSearchProvider interface {
@@ -4731,7 +4857,7 @@ func researchEvidenceForSynthesisRetry(store *ResearchRunStore, runID string) []
 		if event.Type != "research.done" {
 			continue
 		}
-		if evidence, ok := event.Payload["evidence"].([]ResearchEvidence); ok && len(evidence) > 0 {
+		if evidence := researchEvidenceSliceFromPayload(event.Payload["evidence"]); len(evidence) > 0 {
 			return cloneResearchEvidenceWithCitationIDs(evidence)
 		}
 	}
@@ -4740,7 +4866,7 @@ func researchEvidenceForSynthesisRetry(store *ResearchRunStore, runID string) []
 		if event.Type != "research.evidence.accepted" {
 			continue
 		}
-		if item, ok := event.Payload["evidence_item"].(ResearchEvidence); ok {
+		if item, ok := researchEvidenceFromPayload(event.Payload["evidence_item"]); ok {
 			evidence = append(evidence, item)
 		}
 	}
@@ -4748,6 +4874,44 @@ func researchEvidenceForSynthesisRetry(store *ResearchRunStore, runID string) []
 		return evidence[i].Score > evidence[j].Score
 	})
 	return cloneResearchEvidenceWithCitationIDs(evidence)
+}
+
+func researchEvidenceSliceFromPayload(value any) []ResearchEvidence {
+	switch typed := value.(type) {
+	case []ResearchEvidence:
+		return append([]ResearchEvidence(nil), typed...)
+	case []any:
+		data, err := json.Marshal(typed)
+		if err != nil {
+			return nil
+		}
+		var evidence []ResearchEvidence
+		if err := json.Unmarshal(data, &evidence); err != nil {
+			return nil
+		}
+		return evidence
+	default:
+		return nil
+	}
+}
+
+func researchEvidenceFromPayload(value any) (ResearchEvidence, bool) {
+	switch typed := value.(type) {
+	case ResearchEvidence:
+		return typed, true
+	case map[string]any:
+		data, err := json.Marshal(typed)
+		if err != nil {
+			return ResearchEvidence{}, false
+		}
+		var evidence ResearchEvidence
+		if err := json.Unmarshal(data, &evidence); err != nil {
+			return ResearchEvidence{}, false
+		}
+		return evidence, true
+	default:
+		return ResearchEvidence{}, false
+	}
 }
 
 func cloneResearchEvidenceWithCitationIDs(evidence []ResearchEvidence) []ResearchEvidence {
@@ -5734,8 +5898,8 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 	if llmClient == nil || providerName == "" || model == "" {
 		return fallbackResearchAnswer(query, evidence)
 	}
-	// 综合输出预算：与本次 run 的 token 预算挂钩，避免被硬编码上限截断成“结论缺支撑”的薄答案。
-	synthTokens := researchSynthesisTokens(maxTokens)
+	// 综合输出预算：maxTokens 是配置上限，实际回复 token 按问题复杂度和证据量动态分配。
+	synthTokens := researchSynthesisTokens(query, evidence, maxTokens)
 	// 单条证据摘录长度也随预算放大，保证综合器有足够上下文支撑结论。
 	excerptLimit := researchEvidenceExcerptLimit(maxTokens)
 	var b strings.Builder
@@ -5754,7 +5918,7 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 - 一个断句尽量只承载一个事实并就近标注它的来源 [n]，不要把多个不相关事实塞进一句再笼统挂一串引用。
 其他要求：
 - 结论先行。
-- 需要时按产品方案、技术方案、学术/论文调研、风险和下一步组织。
+- 根据用户问题选择结构，不要套固定栏目。学习类问题优先给学习路径、练习项目、资源选择和避坑；方案/选型类问题再按目标、选项、取舍、下一步组织；资料调研类问题突出来源脉络和可信度。
 - 不要编造证据外事实；证据不足要明说，但已有证据支持的结论要充分展开，不要无谓收缩。
 - 不要输出 JSON。`
 	prompt := "用户问题：" + query + "\n\n证据：\n" + b.String() + "\n请给出中文回答。"
@@ -5765,24 +5929,104 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 	return strings.TrimSpace(text)
 }
 
-// researchSynthesisTokens 把 run 的 token 预算映射到综合调用的输出上限。
-func researchSynthesisTokens(budgetTokens int) int {
-	if budgetTokens <= 0 {
-		budgetTokens = 4000
+// researchSynthesisTokens 在配置上限内动态分配“最终回答”输出 token。
+func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxTokens int) int {
+	capTokens := maxTokens
+	if capTokens <= 0 {
+		capTokens = 4000
 	}
-	out := budgetTokens
-	if out < 1200 {
-		out = 1200
+	if capTokens < config.ResearchMinTokens {
+		capTokens = config.ResearchMinTokens
 	}
-	if out > 8000 {
-		out = 8000
+	if capTokens > config.ResearchMaxTokens {
+		capTokens = config.ResearchMaxTokens
 	}
-	return out
+
+	lower := strings.ToLower(strings.TrimSpace(query))
+	queryRunes := len([]rune(lower))
+	totalEvidenceRunes := 0
+	for _, item := range evidence {
+		totalEvidenceRunes += len([]rune(item.Content))
+	}
+
+	tokens := 1500
+	tokens += min(queryRunes*18, 3600)
+	tokens += min(len(researchQueryConceptTokens(lower))*120, 1800)
+
+	if containsAny(
+		lower,
+		"详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径",
+		"方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步",
+		"detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide",
+		"plan", "compare", "comparison", "evaluate", "practice", "project", "next steps",
+	) {
+		tokens += 3200
+	}
+	if wantsTechnicalResearch(lower) || wantsAcademicResearch(lower) {
+		tokens += 1200
+	}
+
+	switch {
+	case len(evidence) >= 10:
+		tokens += 6000
+	case len(evidence) >= 6:
+		tokens += 4200
+	case len(evidence) >= 3:
+		tokens += 2200
+	case len(evidence) >= 1:
+		tokens += 500
+	}
+
+	if totalEvidenceRunes > 0 {
+		tokens += min(totalEvidenceRunes/2, capTokens/2)
+	}
+
+	if capTokens >= 32000 {
+		scale := 0.18
+		switch {
+		case queryRunes >= 120 || len(evidence) >= 10 || totalEvidenceRunes >= 40000:
+			scale = 0.62
+		case queryRunes >= 60 || len(evidence) >= 6 || totalEvidenceRunes >= 18000:
+			scale = 0.42
+		case queryRunes >= 32 || len(evidence) >= 3 || totalEvidenceRunes >= 6000:
+			scale = 0.28
+		}
+		if containsAny(
+			lower,
+			"详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径",
+			"方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步",
+			"detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide",
+			"plan", "compare", "comparison", "evaluate", "practice", "project", "next steps",
+		) {
+			scale += 0.08
+		}
+		if wantsTechnicalResearch(lower) || wantsAcademicResearch(lower) {
+			scale += 0.04
+		}
+		target := int(float64(capTokens) * scale)
+		if target > tokens {
+			tokens = target
+		}
+	}
+
+	if tokens < config.ResearchMinTokens {
+		tokens = config.ResearchMinTokens
+	}
+	if tokens > capTokens {
+		tokens = capTokens
+	}
+	return tokens
 }
 
 // researchEvidenceExcerptLimit 给单条证据摘录一个随预算缩放的 rune 上限。
 func researchEvidenceExcerptLimit(budgetTokens int) int {
 	switch {
+	case budgetTokens >= 64000:
+		return 12000
+	case budgetTokens >= 32000:
+		return 8000
+	case budgetTokens >= 12000:
+		return 5000
 	case budgetTokens >= 8000:
 		return 4000
 	case budgetTokens >= 4000:
@@ -6869,20 +7113,50 @@ func cleanupResearchCitationSpacing(answer string) string {
 }
 
 func appendResearchVerificationNotice(answer string, report ResearchVerificationReport) string {
-	notes := []string{}
+	citationNotes := []string{}
 	if len(report.InvalidCitations) > 0 {
-		notes = append(notes, fmt.Sprintf("已移除无效引用 ID %s。", formatCitationIDs(report.InvalidCitations)))
+		citationNotes = append(citationNotes, fmt.Sprintf("已移除无效引用 ID %s。", formatCitationIDs(report.InvalidCitations)))
 	}
-	if report.UnsupportedClaims > 0 {
-		notes = append(notes, fmt.Sprintf("%d 条结论缺少证据支撑，已在过程校验中标记。", report.UnsupportedClaims))
+	needsEvidenceReview := report.UnsupportedClaims > 0 || report.WeaklySupportedClaims > 0
+	if !needsEvidenceReview {
+		if len(citationNotes) == 0 {
+			return strings.TrimSpace(answer)
+		}
+		return strings.TrimSpace(answer) + "\n\n证据校验提示：" + strings.Join(citationNotes, " ")
 	}
-	if report.WeaklySupportedClaims > 0 {
-		notes = append(notes, fmt.Sprintf("%d 条结论证据匹配较弱，需复核。", report.WeaklySupportedClaims))
+	notes := []string{"部分结论的证据支撑偏弱或不足，建议复核关键来源后再采用。"}
+	reviewClaims := append([]string{}, report.UnsupportedClaimTexts...)
+	reviewClaims = append(reviewClaims, report.WeakClaimTexts...)
+	if len(reviewClaims) > 0 {
+		notes = append(notes, "优先复核："+formatResearchReviewClaims(reviewClaims))
 	}
+	notes = append(citationNotes, notes...)
 	if len(notes) == 0 {
 		return strings.TrimSpace(answer)
 	}
-	return strings.TrimSpace(answer) + "\n\n证据校验提示：" + strings.Join(notes, " ")
+	return strings.TrimSpace(answer) + "\n\n证据复核提示：" + strings.Join(notes, " ")
+}
+
+func formatResearchReviewClaims(claims []string) string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, claim := range claims {
+		claim = strings.TrimSpace(citationRefRe.ReplaceAllString(claim, ""))
+		if claim == "" {
+			continue
+		}
+		claim = clampResearchText(claim, 80)
+		key := strings.ToLower(claim)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, "“"+claim+"”")
+		if len(out) >= 2 {
+			break
+		}
+	}
+	return strings.Join(out, "、")
 }
 
 func appendResearchConflictNotice(answer string, report ResearchConflictReport) string {

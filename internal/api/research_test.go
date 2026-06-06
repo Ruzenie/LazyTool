@@ -213,6 +213,108 @@ func TestResearchRunStoreEventsAreAppendOnlyAndOrdered(t *testing.T) {
 	}
 }
 
+func TestPersistentResearchRunStoreRestoresRunsAndEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "research_runs.json")
+	store, err := NewPersistentResearchRunStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := store.Create(researchrun.CreateRequest{SessionID: "s1", Query: "agent search"})
+	store.Update(run.ID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusCompleted
+		run.Summary = "done"
+	})
+	store.Append(run.ID, "research.started", map[string]any{"query": "agent search"})
+	store.Append(run.ID, "research.done", map[string]any{"summary": "done"})
+
+	restarted, err := NewPersistentResearchRunStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restoredRun, ok := restarted.Get(run.ID)
+	if !ok {
+		t.Fatal("persisted run was not restored")
+	}
+	if restoredRun.SessionID != "s1" || restoredRun.Query != "agent search" || restoredRun.Status != researchrun.StatusCompleted {
+		t.Fatalf("restored run mismatch: %#v", restoredRun)
+	}
+	events, ok := restarted.Events(run.ID)
+	if !ok {
+		t.Fatal("persisted events were not restored")
+	}
+	if len(events) != 2 || events[0].Type != "research.started" || events[1].Type != "research.done" {
+		t.Fatalf("restored events mismatch: %#v", events)
+	}
+}
+
+func TestPersistentResearchRunStoreRestoresEvidenceForSynthesisRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "research_runs.json")
+	store, err := NewPersistentResearchRunStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := store.Create(researchrun.CreateRequest{SessionID: "s1", Query: "agent search"})
+	store.Append(run.ID, "research.done", map[string]any{
+		"evidence": []ResearchEvidence{{
+			ID:         "ev-1",
+			URL:        "https://docs.example.com/agent",
+			Title:      "Agent Docs",
+			Domain:     "docs.example.com",
+			SourceType: "docs",
+			Status:     "accepted",
+			Score:      0.9,
+			CitationID: 1,
+		}},
+	})
+
+	restarted, err := NewPersistentResearchRunStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evidence := researchEvidenceForSynthesisRetry(restarted, run.ID)
+	if len(evidence) != 1 || evidence[0].ID != "ev-1" || evidence[0].CitationID != 1 {
+		t.Fatalf("restored retry evidence mismatch: %#v", evidence)
+	}
+}
+
+func TestResearchRunEventsEndpointRestoresEventsAfterServerRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := &config.Config{Server: config.ServerConfig{DataDir: dataDir}}
+	firstServer := NewServer(nil, nil, nil, DiscussionCfg{}, cfg, "", nil)
+	run := firstServer.researchRuns.Create(researchrun.CreateRequest{SessionID: "s1", Query: "agent search"})
+	firstServer.researchRuns.Update(run.ID, func(run *researchrun.Run) {
+		run.Status = researchrun.StatusCompleted
+		run.Summary = "done"
+	})
+	firstServer.researchRuns.Append(run.ID, "research.started", map[string]any{"query": "agent search"})
+	firstServer.researchRuns.Append(run.ID, "research.done", map[string]any{"summary": "done"})
+
+	restartedServer := NewServer(nil, nil, nil, DiscussionCfg{}, cfg, "", nil)
+	rec := httptest.NewRecorder()
+	restartedServer.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/research/runs/"+run.ID+"/events", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var types []string
+	scanner := bufio.NewScanner(rec.Body)
+	for scanner.Scan() {
+		var event researchrun.Event
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			t.Fatalf("invalid event line %q: %v", scanner.Text(), err)
+		}
+		types = append(types, event.Type)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(types) != 2 || types[0] != "research.started" || types[1] != "research.done" {
+		t.Fatalf("restored stream event types=%v", types)
+	}
+}
+
 func TestRunResearchCompletesWithAcceptedAndRejectedEvidence(t *testing.T) {
 	store := NewResearchRunStore()
 	server := &Server{
@@ -437,6 +539,30 @@ func TestResearchBudgetClipsAllVisibleBudgetFields(t *testing.T) {
 	}
 	if budget.Timeout != 300*time.Second {
 		t.Fatalf("timeout should match clipped max run seconds, got %s", budget.Timeout)
+	}
+}
+
+func TestResearchBudgetPreservesHighConfiguredTokenCap(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Research: config.ResearchConfig{
+				Budget: config.ResearchBudgetConfig{
+					MaxQueries:       8,
+					MaxSearchResults: 36,
+					MaxFetches:       16,
+					MaxConcurrency:   6,
+					MaxRunSeconds:    150,
+					MaxTokens:        128000,
+					ProviderQuota:    6,
+				},
+			},
+		},
+	}
+
+	budget := server.defaultResearchBudget(nil)
+
+	if budget.MaxTokens != 128000 {
+		t.Fatalf("configured token cap should be preserved, got %#v", budget)
 	}
 }
 
@@ -1906,6 +2032,136 @@ func TestResearchConflictCheckerDetectsOpposingClaimPolarity(t *testing.T) {
 	}
 	if !strings.Contains(conflicts.ConflictingClaims[0], "Renderer Docs") || !strings.Contains(conflicts.ConflictingClaims[0], "Renderer Issue") {
 		t.Fatalf("conflicting claim should name both sources: %#v", conflicts.ConflictingClaims)
+	}
+}
+
+func TestResearchSynthesisPromptAdaptsStructureToLearningQuestion(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{"结论：学习 AI Agent 应先按基础、实践、项目三段推进。[1]"},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	evidence := []ResearchEvidence{
+		{
+			CitationID: 1,
+			Title:      "AI Agent Learning Guide",
+			URL:        "https://docs.example.com/agent-learning",
+			SourceType: "docs",
+			Content:    strings.Repeat("学习 AI Agent 应该先理解 LLM、工具调用、记忆、规划和评估，再用 LangChain 或 LangGraph 做一个能搜索和总结的项目。", 8),
+		},
+	}
+
+	_ = server.synthesizeResearchAnswer(context.Background(), "怎么学习 AI Agent", evidence, 4000)
+
+	calls := llm.lastCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected one synthesis call, got %#v", calls)
+	}
+	for _, banned := range []string{"产品方案、技术方案、学术/论文调研、风险和下一步", "产品方案", "学术/论文调研"} {
+		if strings.Contains(calls[0].system, banned) {
+			t.Fatalf("synthesis system prompt should not force fixed research sections %q: %s", banned, calls[0].system)
+		}
+	}
+	if !strings.Contains(calls[0].system, "根据用户问题选择结构") || !strings.Contains(calls[0].system, "学习路径") {
+		t.Fatalf("synthesis system prompt should ask for query-shaped structure, got: %s", calls[0].system)
+	}
+}
+
+func TestResearchSynthesisTokenBudgetAdaptsToQuestionAndEvidence(t *testing.T) {
+	shortLLM := &discussionMockLLM{responses: []string{"短答。[1]"}}
+	shortServer := &Server{
+		llmClient: shortLLM,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	shortEvidence := []ResearchEvidence{{
+		CitationID: 1,
+		Title:      "Agent overview",
+		URL:        "https://docs.example.com/agent",
+		Content:    "AI Agent 是能结合模型、工具和记忆完成任务的软件系统。",
+	}}
+
+	_ = shortServer.synthesizeResearchAnswer(context.Background(), "AI Agent 是什么", shortEvidence, 12000)
+	shortCalls := shortLLM.lastCalls()
+	if len(shortCalls) != 1 {
+		t.Fatalf("expected one short synthesis call, got %#v", shortCalls)
+	}
+
+	longLLM := &discussionMockLLM{responses: []string{"长答。[1]"}}
+	longServer := &Server{
+		llmClient: longLLM,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
+	longEvidence := []ResearchEvidence{}
+	for i := 1; i <= 8; i++ {
+		longEvidence = append(longEvidence, ResearchEvidence{
+			CitationID: i,
+			Title:      "Agent learning source " + strconv.Itoa(i),
+			URL:        "https://docs.example.com/agent/" + strconv.Itoa(i),
+			Content:    strings.Repeat("学习 AI Agent 需要模型基础、工具调用、规划、记忆、评估、项目实践和部署监控。", 80),
+		})
+	}
+
+	_ = longServer.synthesizeResearchAnswer(
+		context.Background(),
+		"请详细、系统、完整地给出学习 AI Agent 的路线、实践项目、资源选择、风险和下一步计划",
+		longEvidence,
+		128000,
+	)
+	longCalls := longLLM.lastCalls()
+	if len(longCalls) != 1 {
+		t.Fatalf("expected one long synthesis call, got %#v", longCalls)
+	}
+	if shortCalls[0].maxTokens > 5000 {
+		t.Fatalf("simple research should not spend a large answer budget, got %d", shortCalls[0].maxTokens)
+	}
+	if shortCalls[0].maxTokens >= longCalls[0].maxTokens {
+		t.Fatalf("complex research should receive more response tokens, short=%d long=%d", shortCalls[0].maxTokens, longCalls[0].maxTokens)
+	}
+	if longCalls[0].maxTokens <= 20000 {
+		t.Fatalf("complex research should scale beyond the old token ceiling, got %d", longCalls[0].maxTokens)
+	}
+	if longCalls[0].maxTokens > 128000 {
+		t.Fatalf("dynamic answer budget must not exceed configured cap, got %d", longCalls[0].maxTokens)
+	}
+}
+
+func TestResearchVerificationNoticeIsUserReadable(t *testing.T) {
+	report := ResearchVerificationReport{
+		UnsupportedClaims:     17,
+		WeaklySupportedClaims: 13,
+		UnsupportedClaimTexts: []string{"AutoGPT 开发效率可提升 4-6 倍。", "扣子封装感知规划行动能力。"},
+		WeakClaimTexts:        []string{"LangChain 30 行代码即可完成完整 Agent。"},
+		CitationCoverageRatio: 0.3,
+		CoverageRatio:         0.2,
+		SupportedClaims:       2,
+		CitationCount:         4,
+		EvidenceCount:         4,
+	}
+
+	answer := appendResearchVerificationNotice("结论：先按基础、实践、项目推进。", report)
+
+	if strings.Contains(answer, "17 条结论") || strings.Contains(answer, "13 条结论") || strings.Contains(answer, "已在过程校验中标记") {
+		t.Fatalf("verification notice should not expose noisy internal counts: %q", answer)
+	}
+	if !strings.Contains(answer, "证据复核提示") || !strings.Contains(answer, "部分结论的证据支撑偏弱") {
+		t.Fatalf("verification notice should be concise and user-readable: %q", answer)
 	}
 }
 

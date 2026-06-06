@@ -351,6 +351,7 @@ public final class AppAgentViewModel {
 
     private let apiClient: APIClient
     private let persistence: AppAgentSessionPersistence
+    private var currentResponseTask: Task<Void, Never>?
     private var restoringResearchRunIDs: Set<String> = []
     private var expiredResearchRunIDs: Set<String> = []
 
@@ -374,6 +375,43 @@ public final class AppAgentViewModel {
 
     public var selectedDraftText: String {
         selectedSession?.draftText ?? pendingDraftText
+    }
+
+    public var canCancelCurrentResponse: Bool {
+        currentResponseTask != nil && isSending
+    }
+
+    public var activeCancellableResearchRunID: String? {
+        guard let selectedSession else { return nil }
+        for message in selectedSession.messages.reversed() {
+            guard message.kind == .researchProcess,
+                  let runID = message.researchRunID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !runID.isEmpty,
+                  researchProcesses[runID]?.status == .running else {
+                continue
+            }
+            return runID
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    public func runCancellableResponseTask(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard currentResponseTask == nil else { return nil }
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.currentResponseTask = nil
+            }
+            await operation()
+        }
+        currentResponseTask = task
+        return task
+    }
+
+    @MainActor
+    public func cancelCurrentResponse() {
+        currentResponseTask?.cancel()
     }
 
     public func startNewSession() {
@@ -709,6 +747,9 @@ public final class AppAgentViewModel {
                 sessionID: sessionID
             )
         } catch {
+            guard !isCancellation(error) else {
+                return nil
+            }
             errorMessage = error.localizedDescription
             let reply = forceNetwork
                 ? "我暂时无法启动联网搜索：\(error.localizedDescription)"
@@ -725,6 +766,16 @@ public final class AppAgentViewModel {
             }
             return nil
         }
+    }
+
+    private func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        return Task.isCancelled
     }
 
     /// Streams agentic search steps into activeSearchProgress as they arrive,
@@ -1150,7 +1201,11 @@ public final class AppAgentViewModel {
             } catch {
                 if isMissingResearchRunError(error) {
                     expiredResearchRunIDs.insert(runID)
-                    discardExpiredResearchProcess(runID: runID, sessionID: sessionID)
+                    var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
+                    state.status = .failed
+                    state.isExpanded = true
+                    state.summary = "无法恢复联网搜索记录：后端没有找到这次搜索的过程事件。"
+                    researchProcesses[runID] = state
                     continue
                 }
                 var state = researchProcesses[runID] ?? AppAgentResearchProcessState(runID: runID, query: query)
@@ -1168,18 +1223,6 @@ public final class AppAgentViewModel {
             return true
         }
         return false
-    }
-
-    private func discardExpiredResearchProcess(runID: String, sessionID: String) {
-        researchProcesses.removeValue(forKey: runID)
-        guard let sessionIndex = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
-        let originalCount = sessions[sessionIndex].messages.count
-        sessions[sessionIndex].messages.removeAll {
-            $0.kind == .researchProcess && $0.researchRunID == runID
-        }
-        guard sessions[sessionIndex].messages.count != originalCount else { return }
-        sessions[sessionIndex].updatedAt = Date()
-        persistSessions()
     }
 
     private func uniqueResearchRunIDs(in session: AppAgentSession) -> [String] {

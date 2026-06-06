@@ -93,8 +93,12 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		discussionStore = discussion.NewSessionStore()
 	}
 	var searchStore *search.Store
+	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
 		searchStore, _ = search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db"))
+		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
+			researchRuns = store
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
@@ -109,7 +113,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		cancel:                 cancel,
 		discussionSessions:     discussionStore,
 		searchStore:            searchStore,
-		researchRuns:           NewResearchRunStore(),
+		researchRuns:           researchRuns,
 		researchCache:          NewResearchTTLCache(5 * time.Minute),
 		openAIWebSearchCache:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
 		deepSeekWebSearchCache: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),

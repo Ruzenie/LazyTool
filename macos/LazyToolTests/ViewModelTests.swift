@@ -1519,6 +1519,74 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("cancelCurrentResponse stops in-flight send without appending error reply")
+    func cancelCurrentResponseStopsInFlightSendWithoutAppendingErrorReply() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responseDelay = 0.4
+        recorder.responses["/api/agent/search-stream"] = """
+        {"type":"done","response":{"message":"回答","actions":[],"knowledge":[],"search_performed":false,"pipeline":"qa"}}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1", draftText: "慢一点回答")]
+        vm.selectedSessionID = "s1"
+
+        let sendTask = vm.runCancellableResponseTask {
+            _ = await vm.send("慢一点回答")
+        }
+        try await Task.sleep(nanoseconds: 40_000_000)
+
+        #expect(vm.isSending)
+        #expect(vm.canCancelCurrentResponse)
+
+        vm.cancelCurrentResponse()
+        _ = await sendTask?.value
+
+        #expect(!vm.isSending)
+        #expect(!vm.canCancelCurrentResponse)
+        #expect(vm.errorMessage == nil)
+        #expect(vm.messages.map(\.role) == [.user])
+        #expect(vm.messages.first?.content == "慢一点回答")
+    }
+
+    @MainActor
+    @Test("activeCancellableResearchRunID follows latest running research in selected session")
+    func activeCancellableResearchRunIDFollowsLatestRunningResearchInSelectedSession() {
+        let vm = makeIsolatedAppAgentViewModel()
+        vm.sessions = [
+            AppAgentSession(
+                id: "s1",
+                messages: [
+                    AppAgentMessage(role: .user, content: "如何学习 agent"),
+                    AppAgentMessage(role: .assistant, content: "", kind: .researchProcess, researchRunID: "run-completed"),
+                    AppAgentMessage(role: .assistant, content: "", kind: .researchProcess, researchRunID: "run-active")
+                ]
+            ),
+            AppAgentSession(
+                id: "s2",
+                messages: [
+                    AppAgentMessage(role: .assistant, content: "", kind: .researchProcess, researchRunID: "run-other")
+                ]
+            )
+        ]
+        vm.researchProcesses = [
+            "run-completed": AppAgentResearchProcessState(runID: "run-completed", query: "旧搜索", status: .completed),
+            "run-active": AppAgentResearchProcessState(runID: "run-active", query: "如何学习 agent", status: .running),
+            "run-other": AppAgentResearchProcessState(runID: "run-other", query: "别的会话", status: .running)
+        ]
+
+        vm.selectedSessionID = "s1"
+        #expect(vm.activeCancellableResearchRunID == "run-active")
+
+        vm.researchProcesses["run-active"]?.status = .cancelled
+        #expect(vm.activeCancellableResearchRunID == nil)
+
+        vm.selectedSessionID = "s2"
+        #expect(vm.activeCancellableResearchRunID == "run-other")
+    }
+
+    @MainActor
     @Test("failed send keeps draft")
     func failedSendKeepsDraft() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
@@ -1899,8 +1967,8 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
-    @Test("restoring expired research run removes stale process card without failing")
-    func restoringExpiredResearchRunRemovesStaleProcessCardWithoutFailing() async throws {
+    @Test("restoring missing research run preserves local process record")
+    func restoringMissingResearchRunPreservesLocalProcessRecord() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
         recorder.statusCodes["/api/research/runs/research-run-1/events"] = 404
         recorder.responses["/api/research/runs/research-run-1/events"] = "not found".data(using: .utf8)!
@@ -1932,12 +2000,15 @@ struct AppAgentViewModelTests {
         vm.selectSession("s1")
         try await Task.sleep(nanoseconds: 80_000_000)
 
-        #expect(vm.researchProcesses["research-run-1"] == nil)
+        let state = try #require(vm.researchProcesses["research-run-1"])
+        #expect(state.status == .failed)
+        #expect(state.isExpanded)
+        #expect(state.summary.contains("无法恢复联网搜索记录"))
         #expect(vm.errorMessage == nil)
         let messages = try #require(vm.sessions.first(where: { $0.id == "s1" })?.messages)
-        #expect(!messages.contains { $0.kind == .researchProcess && $0.researchRunID == "research-run-1" })
+        #expect(messages.contains { $0.kind == .researchProcess && $0.researchRunID == "research-run-1" })
         #expect(messages.contains { $0.content == "旧的最终综合答案" })
-        #expect(!messages.contains { $0.content.contains("无法恢复联网研究记录") })
+        #expect(!messages.contains { $0.content.contains("无法恢复联网搜索记录") })
     }
 
     @MainActor
@@ -2567,6 +2638,8 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
 
     private static var recorders: [String: Recorder] = [:]
     private static let lock = NSLock()
+    private let stoppedLock = NSLock()
+    private var stopped = false
 
     override class func canInit(with request: URLRequest) -> Bool {
         true
@@ -2588,8 +2661,13 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
             recorder.requests[url.path] = json
         }
         if recorder.responseDelay > 0 {
-            Thread.sleep(forTimeInterval: recorder.responseDelay)
+            let deadline = Date().addingTimeInterval(recorder.responseDelay)
+            while Date() < deadline {
+                if hasStoppedLoading { return }
+                Thread.sleep(forTimeInterval: min(0.01, max(0, deadline.timeIntervalSinceNow)))
+            }
         }
+        if hasStoppedLoading { return }
         let data = recorder.responses[url.path] ?? Data()
         let statusCode = recorder.statusCodes[url.path] ?? 200
         let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
@@ -2598,7 +2676,11 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stoppedLock.lock()
+        stopped = true
+        stoppedLock.unlock()
+    }
 
     static func register(_ recorder: Recorder) {
         lock.lock()
@@ -2610,6 +2692,12 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         lock.lock()
         defer { lock.unlock() }
         return recorders[id]
+    }
+
+    private var hasStoppedLoading: Bool {
+        stoppedLock.lock()
+        defer { stoppedLock.unlock() }
+        return stopped
     }
 }
 
