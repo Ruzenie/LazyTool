@@ -180,14 +180,24 @@ public struct SettingsView: View {
                 )
 
                 settingsRow("日志级别", detail: "运行日志输出") {
-                    HStack(spacing: 8) {
-                        ForEach(["debug", "info", "warn", "error"], id: \.self) { level in
-                            PillButton(title: level, isSelected: logLevel == level) {
-                                logLevel = level
-                            }
-                        }
+                    LogLevelPicker(selection: $logLevel)
+                }
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textTertiary)
+                        Text("修改后需重启服务才能生效")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    Spacer()
+                    GhostButton(title: "重启服务", icon: "arrow.clockwise") {
+                        // TODO: restart server
                     }
                 }
+                .padding(.top, 4)
             }
 
             settingsPanel("联网研究预算") {
@@ -271,7 +281,7 @@ public struct SettingsView: View {
     }
 
     private func researchBudgetEditor(title: String, subtitle: String, budget: Binding<ResearchBudgetConfig>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -284,14 +294,32 @@ public struct SettingsView: View {
                 Spacer()
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], alignment: .leading, spacing: 8) {
-                ResearchBudgetStepper(title: "Query", detail: "最多规划和执行的查询组", value: budget.maxQueries, range: 1...32)
-                ResearchBudgetStepper(title: "候选", detail: "跨来源保留的搜索候选", value: budget.maxSearchResults, range: 1...200)
-                ResearchBudgetStepper(title: "读取", detail: "最多读取网页/文档数量", value: budget.maxFetches, range: 1...80)
-                ResearchBudgetStepper(title: "并发", detail: "搜索和读取的最大并行数", value: budget.maxConcurrency, range: 1...24)
-                ResearchBudgetStepper(title: "超时", detail: "单次联网研究最长秒数", value: budget.maxRunSeconds, range: 10...900, step: 10, suffix: "s")
-                ResearchBudgetStepper(title: "Token", detail: "综合输出和证据摘录预算", value: budget.maxTokens, range: 1200...128000, step: 2000)
-                ResearchBudgetStepper(title: "Provider", detail: "最多调用多少个搜索 provider", value: budget.providerQuota, range: 1...32)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("搜索与读取")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 4)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                    ResearchBudgetStepper(title: "Query", detail: "最多规划和执行的查询组", value: budget.maxQueries, range: 1...32)
+                    ResearchBudgetStepper(title: "候选", detail: "跨来源保留的搜索候选", value: budget.maxSearchResults, range: 1...200)
+                    ResearchBudgetStepper(title: "读取", detail: "最多读取网页/文档数量", value: budget.maxFetches, range: 1...80)
+                    ResearchBudgetStepper(title: "并发", detail: "搜索和读取的最大并行数", value: budget.maxConcurrency, range: 1...24)
+                }
+            }
+
+            Divider()
+                .background(Theme.separator)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("输出与资源")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 4)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ResearchBudgetStepper(title: "超时", detail: "单次联网研究最长秒数", value: budget.maxRunSeconds, range: 10...900, step: 10, suffix: "s")
+                    ResearchBudgetStepper(title: "Token", detail: "综合输出和证据摘录预算", value: budget.maxTokens, range: 1200...128000, step: 2000)
+                    ResearchBudgetStepper(title: "Provider", detail: "最多调用多少个搜索 provider", value: budget.providerQuota, range: 1...32)
+                }
             }
         }
         .padding(12)
@@ -1618,6 +1646,44 @@ private struct ResearchBudgetStepper: View {
     }
 }
 
+private struct LogLevelPicker: View {
+    @Binding var selection: String
+    private let levels = ["debug", "info", "warn", "error"]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(levels, id: \.self) { level in
+                let isSelected = selection == level
+                Button(action: { selection = level }) {
+                    Text(level)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : Theme.textSecondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(isSelected ? Theme.primary : Color.clear)
+                }
+                .buttonStyle(.plain)
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: level == levels.first ? 8 : 0,
+                        bottomLeadingRadius: level == levels.first ? 8 : 0,
+                        bottomTrailingRadius: level == levels.last ? 8 : 0,
+                        topTrailingRadius: level == levels.last ? 8 : 0,
+                        style: .continuous
+                    )
+                )
+                .animation(.easeInOut(duration: 0.15), value: isSelected)
+            }
+        }
+        .background(Theme.hoverBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
 private struct PillButton: View {
     enum Role {
         case normal
@@ -1632,7 +1698,7 @@ private struct PillButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
@@ -1640,10 +1706,12 @@ private struct PillButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(border, lineWidth: Theme.hairline)
+                        .stroke(border, lineWidth: isSelected ? 0 : Theme.hairline)
                 }
         }
         .buttonStyle(.plain)
+        .scaleEffect(isSelected ? 1.02 : 1.0)
+        .animation(.easeInOut(duration: 0.15), value: isSelected)
     }
 
     private var foreground: Color {
