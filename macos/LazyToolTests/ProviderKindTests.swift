@@ -48,6 +48,19 @@ struct ProviderKindTests {
         ])
     }
 
+    @Test("provider presets include media kinds")
+    func providerPresetsIncludeMediaKinds() {
+        let presetsByID = Dictionary(uniqueKeysWithValues: ProviderPresetCatalog.all.map { ($0.id, $0) })
+
+        #expect(presetsByID["openai_image"]?.kind == .image)
+        #expect(presetsByID["gemini_image"]?.kind == .image)
+        #expect(presetsByID["gemini_veo"]?.kind == .video)
+        #expect(presetsByID["stability_image"]?.kind == .image)
+        #expect(presetsByID["replicate"]?.kind == .image)
+        #expect(presetsByID["fal"]?.kind == .image)
+        #expect(presetsByID["runway"]?.kind == .video)
+    }
+
     @Test("media config payload decodes snake case keys")
     func mediaConfigPayloadDecodesSnakeCaseKeys() throws {
         let json = """
