@@ -3,25 +3,25 @@ package mediaproviders
 import "testing"
 
 func TestSupportsProtocolForMediaKinds(t *testing.T) {
-	if !SupportsProtocol(KindImage, "openai_image") {
-		t.Fatal("image should support openai_image")
+	if !SupportsProtocol(KindImage, "openai_images") {
+		t.Fatal("image should support openai_images")
 	}
-	if !SupportsProtocol(KindImage, "replicate") {
-		t.Fatal("image should support replicate")
+	if !SupportsProtocol(KindImage, "replicate_predictions") {
+		t.Fatal("image should support replicate_predictions")
 	}
-	if SupportsProtocol(KindImage, "runway") {
-		t.Fatal("image should not support runway")
+	if SupportsProtocol(KindImage, "runway_video") {
+		t.Fatal("image should not support runway_video")
 	}
-	if !SupportsProtocol(KindVideo, "runway") {
-		t.Fatal("video should support runway")
+	if !SupportsProtocol(KindVideo, "runway_video") {
+		t.Fatal("video should support runway_video")
 	}
-	if !SupportsProtocol(KindVideo, "replicate") {
-		t.Fatal("video should support replicate")
+	if !SupportsProtocol(KindVideo, "replicate_predictions") {
+		t.Fatal("video should support replicate_predictions")
 	}
-	if SupportsProtocol(KindVideo, "openai_image") {
-		t.Fatal("video should not support openai_image")
+	if SupportsProtocol(KindVideo, "openai_images") {
+		t.Fatal("video should not support openai_images")
 	}
-	if SupportsProtocol("audio", "replicate") {
+	if SupportsProtocol("audio", "replicate_predictions") {
 		t.Fatal("unknown kind should not support protocols")
 	}
 }

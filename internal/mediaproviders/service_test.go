@@ -88,7 +88,7 @@ func TestGenerateImageUsesDefaultProviderAndStoresBase64Result(t *testing.T) {
 				"openai-image": {
 					Kind:         "image",
 					APIKey:       "sk-test",
-					Protocol:     "openai_image",
+					Protocol:     "openai_images",
 					DefaultModel: "gpt-image-1",
 					Models:       []string{"gpt-image-1"},
 				},
@@ -97,7 +97,7 @@ func TestGenerateImageUsesDefaultProviderAndStoresBase64Result(t *testing.T) {
 				Image: config.MediaProviderConfig{Provider: "openai-image", Model: "gpt-image-1"},
 			},
 		},
-		Adapters: map[string]Adapter{"openai_image": adapter},
+		Adapters: map[string]Adapter{"openai_images": adapter},
 		Storage:  storage,
 		Tasks:    newFakeTaskStore(),
 	})
@@ -125,13 +125,13 @@ func TestGenerateImageWrongProviderKindReturnsProviderKindMismatch(t *testing.T)
 				"text": {
 					Kind:         "text",
 					APIKey:       "sk-test",
-					Protocol:     "openai_image",
+					Protocol:     "openai_images",
 					DefaultModel: "gpt-4o",
 					Models:       []string{"gpt-4o"},
 				},
 			},
 		},
-		Adapters: map[string]Adapter{"openai_image": &fakeAdapter{}},
+		Adapters: map[string]Adapter{"openai_images": &fakeAdapter{}},
 		Storage:  &fakeStorage{},
 		Tasks:    newFakeTaskStore(),
 	})
@@ -169,7 +169,7 @@ func TestStartVideoSavesTaskAndGetTaskPollsToSucceeded(t *testing.T) {
 				"runway": {
 					Kind:         "video",
 					APIKey:       "sk-test",
-					Protocol:     "runway",
+					Protocol:     "runway_video",
 					DefaultModel: "gen-3",
 					Models:       []string{"gen-3"},
 				},
@@ -178,7 +178,7 @@ func TestStartVideoSavesTaskAndGetTaskPollsToSucceeded(t *testing.T) {
 				Video: config.MediaProviderConfig{Provider: "runway", Model: "gen-3"},
 			},
 		},
-		Adapters: map[string]Adapter{"runway": adapter},
+		Adapters: map[string]Adapter{"runway_video": adapter},
 		Storage:  storage,
 		Tasks:    tasks,
 	})

@@ -1,8 +1,8 @@
 package mediaproviders
 
 var protocolsByKind = map[Kind][]string{
-	KindImage: {"openai_image", "replicate"},
-	KindVideo: {"openai_video", "runway", "replicate"},
+	KindImage: {"openai_images", "gemini_image", "stability_image", "replicate_predictions", "fal_queue", "custom_http_json"},
+	KindVideo: {"gemini_video", "replicate_predictions", "fal_queue", "runway_video", "custom_http_json"},
 }
 
 func SupportsProtocol(kind Kind, protocol string) bool {
