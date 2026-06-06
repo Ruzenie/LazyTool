@@ -43,6 +43,112 @@ discussion:
 	}
 }
 
+func TestLoadConfigProviderWithoutKindDefaultsToText(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers:
+  claude:
+    api_key: "sk-test"
+    default_model: "claude-sonnet-4-6"
+  blank:
+    kind: "  "
+    api_key: "sk-test"
+    default_model: "example"
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers["claude"].Kind; got != "text" {
+		t.Fatalf("missing provider kind=%q, want text", got)
+	}
+	if got := cfg.Providers["blank"].Kind; got != "text" {
+		t.Fatalf("blank provider kind=%q, want text", got)
+	}
+}
+
+func TestLoadConfigMediaDefaultsPreserveProviderKindsAndNormalizeOutputDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	os.WriteFile(path, []byte(`
+server:
+  port: 8080
+  data_dir: "./data"
+providers:
+  openai:
+    kind: text
+    api_key: "text-key"
+    default_model: "gpt-4o"
+  image-provider:
+    kind: image
+    api_key: "image-key"
+    default_model: "image-model"
+  video-provider:
+    kind: video
+    api_key: "video-key"
+    default_model: "video-model"
+media:
+  image:
+    provider: " image-provider "
+    model: " image-model "
+  video:
+    provider: " video-provider "
+    model: " video-model "
+`), 0644)
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers["image-provider"].Kind; got != "image" {
+		t.Fatalf("image provider kind=%q, want image", got)
+	}
+	if got := cfg.Providers["video-provider"].Kind; got != "video" {
+		t.Fatalf("video provider kind=%q, want video", got)
+	}
+	if cfg.Media.Image.Provider != "image-provider" || cfg.Media.Image.Model != "image-model" {
+		t.Fatalf("image media config not trimmed: %#v", cfg.Media.Image)
+	}
+	if cfg.Media.Video.Provider != "video-provider" || cfg.Media.Video.Model != "video-model" {
+		t.Fatalf("video media config not trimmed: %#v", cfg.Media.Video)
+	}
+	if got, want := cfg.Media.OutputDir, filepath.Join(dir, "data", "generated-media"); got != want {
+		t.Fatalf("media output dir=%q, want %q", got, want)
+	}
+	if got := cfg.Media.TaskTTLHours; got != 168 {
+		t.Fatalf("media task ttl hours=%d, want 168", got)
+	}
+}
+
+func TestSaveConfigDefaultsZeroMediaConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &Config{
+		Server:    ServerConfig{Port: 8080, DataDir: "./data"},
+		Providers: map[string]Provider{},
+		Notify:    map[string]NotifyConfig{},
+	}
+
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := loaded.Media.OutputDir, filepath.Join(dir, "data", "generated-media"); got != want {
+		t.Fatalf("media output dir=%q, want %q", got, want)
+	}
+	if got := loaded.Media.TaskTTLHours; got != 168 {
+		t.Fatalf("media task ttl hours=%d, want 168", got)
+	}
+}
+
 func TestLoadConfigSearchDefaultsOff(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
