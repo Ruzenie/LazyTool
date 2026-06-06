@@ -2999,6 +2999,189 @@ func TestConfiguredResearchProviderBuildsAvailableSourcesAndSkipsMissingKeys(t *
 	}
 }
 
+func TestServerWebSearchProviderAddsOpenAIWebSearchForGPTModel(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"relay": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://relay.example.com/v1",
+					DefaultModel: "gpt-5",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "relay", Model: "gpt-5"},
+			Research: config.ResearchConfig{
+				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
+			},
+		},
+		researchCache: NewResearchTTLCache(time.Minute),
+	}
+
+	provider := server.webSearchProvider()
+	cached, ok := provider.(cachedResearchProvider)
+	if !ok {
+		t.Fatalf("provider=%T, want cachedResearchProvider", provider)
+	}
+	defaultProvider, ok := cached.inner.(defaultResearchProvider)
+	if !ok {
+		t.Fatalf("inner provider=%T, want defaultResearchProvider", cached.inner)
+	}
+	names := researchProviderNamesForTest(defaultProvider.searchProviders("agent 如何落地"))
+	if !slices.Contains(names, "openai_web_search") {
+		t.Fatalf("GPT model should add openai_web_search, got %#v", names)
+	}
+}
+
+func TestServerWebSearchProviderKeepsDefaultProvidersWhenAddingOpenAIWebSearch(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"relay": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://relay.example.com/v1",
+					DefaultModel: "gpt-5",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "relay", Model: "gpt-5"},
+		},
+		researchCache: NewResearchTTLCache(time.Minute),
+	}
+
+	provider := server.webSearchProvider()
+	cached, ok := provider.(cachedResearchProvider)
+	if !ok {
+		t.Fatalf("provider=%T, want cachedResearchProvider", provider)
+	}
+	defaultProvider, ok := cached.inner.(defaultResearchProvider)
+	if !ok {
+		t.Fatalf("inner provider=%T, want defaultResearchProvider", cached.inner)
+	}
+	names := researchProviderNamesForTest(defaultProvider.providers)
+	for _, want := range []string{"openai_web_search", "bing", "duckduckgo", "wikipedia_en", "wikipedia_zh"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("default provider list should keep %q when adding OpenAI web search, got %#v", want, names)
+		}
+	}
+	if names[0] != "openai_web_search" {
+		t.Fatalf("openai_web_search should be prepended, got %#v", names)
+	}
+}
+
+func TestServerWebSearchProviderSkipsOpenAIWebSearchForNonGPTModel(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.deepseek.com",
+					DefaultModel: "deepseek-chat",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Research: config.ResearchConfig{
+				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
+			},
+		},
+		researchCache: NewResearchTTLCache(time.Minute),
+	}
+
+	provider := server.webSearchProvider()
+	cached, ok := provider.(cachedResearchProvider)
+	if !ok {
+		t.Fatalf("provider=%T, want cachedResearchProvider", provider)
+	}
+	defaultProvider, ok := cached.inner.(defaultResearchProvider)
+	if !ok {
+		t.Fatalf("inner provider=%T, want defaultResearchProvider", cached.inner)
+	}
+	names := researchProviderNamesForTest(defaultProvider.searchProviders("agent 如何落地"))
+	if slices.Contains(names, "openai_web_search") {
+		t.Fatalf("non-GPT model should not add openai_web_search, got %#v", names)
+	}
+}
+
+func TestServerWebSearchProviderAddsDeepSeekWebSearchForDeepSeekOpenAIConfig(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.deepseek.com/v1",
+					DefaultModel: "deepseek-chat",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+			Research: config.ResearchConfig{
+				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
+			},
+		},
+		researchCache: NewResearchTTLCache(time.Minute),
+	}
+
+	provider := server.webSearchProvider()
+	cached, ok := provider.(cachedResearchProvider)
+	if !ok {
+		t.Fatalf("provider=%T, want cachedResearchProvider", provider)
+	}
+	defaultProvider, ok := cached.inner.(defaultResearchProvider)
+	if !ok {
+		t.Fatalf("inner provider=%T, want defaultResearchProvider", cached.inner)
+	}
+	names := researchProviderNamesForTest(defaultProvider.searchProviders("agent 如何落地"))
+	if !slices.Contains(names, "deepseek_web_search") {
+		t.Fatalf("DeepSeek OpenAI config should add deepseek_web_search, got %#v", names)
+	}
+	if slices.Contains(names, "openai_web_search") {
+		t.Fatalf("DeepSeek OpenAI config should not add openai_web_search, got %#v", names)
+	}
+	if defaultProvider.deepSeekWeb.baseURL != "https://api.deepseek.com/anthropic" {
+		t.Fatalf("deepseek search baseURL=%q", defaultProvider.deepSeekWeb.baseURL)
+	}
+	if defaultProvider.deepSeekWeb.model != "deepseek-v4-pro" {
+		t.Fatalf("deepseek search model=%q", defaultProvider.deepSeekWeb.model)
+	}
+	if timeout := defaultProvider.deepSeekWeb.httpClient().Timeout; timeout < 90*time.Second {
+		t.Fatalf("deepseek search timeout=%s, want at least 90s", timeout)
+	}
+}
+
+func TestServerWebSearchProviderSkipsOpenAIWebSearchWithoutKey(t *testing.T) {
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"openai": {
+					BaseURL:      "https://api.openai.com/v1",
+					DefaultModel: "gpt-5",
+					Protocol:     "openai_chat_completions",
+				},
+			},
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-5"},
+			Research: config.ResearchConfig{
+				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
+			},
+		},
+		researchCache: NewResearchTTLCache(time.Minute),
+	}
+
+	provider := server.webSearchProvider()
+	cached, ok := provider.(cachedResearchProvider)
+	if !ok {
+		t.Fatalf("provider=%T, want cachedResearchProvider", provider)
+	}
+	defaultProvider, ok := cached.inner.(defaultResearchProvider)
+	if !ok {
+		t.Fatalf("inner provider=%T, want defaultResearchProvider", cached.inner)
+	}
+	names := researchProviderNamesForTest(defaultProvider.searchProviders("agent 如何落地"))
+	if slices.Contains(names, "openai_web_search") {
+		t.Fatalf("missing API key should not add openai_web_search, got %#v", names)
+	}
+}
+
 func TestResearchProvidersForQueryAvoidsNoisyVerticalSourcesForGeneralQueries(t *testing.T) {
 	provider := defaultResearchProviderFromWebSearchConfig(config.ResearchWebSearchConfig{
 		Providers: []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv"},
@@ -3173,6 +3356,362 @@ func TestDefaultResearchProviderReportsLastProviderFailureWhenAllFail(t *testing
 	_, err := provider.Search(context.Background(), "deep research providers", 3)
 	if err == nil || !strings.Contains(err.Error(), "second: second failed") {
 		t.Fatalf("expected last provider failure diagnostic, got %v", err)
+	}
+}
+
+func TestOpenAIWebSearchProviderPostsResponsesRequestAndParsesSources(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Fatalf("path=%q want /v1/responses", r.URL.Path)
+		}
+		if got, want := r.Header.Get("Authorization"), "Bearer sk-test"; got != want {
+			t.Fatalf("authorization=%q want %q", got, want)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"output": [
+				{
+					"type": "web_search_call",
+					"action": {
+						"type": "search",
+						"sources": [
+							{"type": "url", "url": "https://docs.example.com/guide", "title": "Docs Guide"}
+						]
+					}
+				},
+				{
+					"type": "message",
+					"content": [
+						{
+							"type": "output_text",
+							"text": "The docs describe the integration pattern.",
+							"annotations": [
+								{
+									"type": "url_citation",
+									"url": "https://blog.example.com/case-study",
+									"title": "Case Study",
+									"start_index": 0,
+									"end_index": 8
+								}
+							]
+						}
+					]
+				}
+			],
+			"output_text": "The docs describe the integration pattern."
+		}`))
+	}))
+	defer server.Close()
+
+	provider := openAIWebSearchProvider{
+		client:          server.Client(),
+		baseURL:         server.URL + "/v1",
+		apiKey:          "sk-test",
+		model:           "gpt-5",
+		capabilityCache: newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute),
+	}
+	results, err := provider.Search(context.Background(), "agent search route", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := requestBody["model"], "gpt-5"; got != want {
+		t.Fatalf("model=%#v want %q", got, want)
+	}
+	if include, ok := requestBody["include"].([]any); !ok || len(include) != 1 || include[0] != "web_search_call.action.sources" {
+		t.Fatalf("include=%#v", requestBody["include"])
+	}
+	tools, ok := requestBody["tools"].([]any)
+	if !ok || len(tools) != 1 {
+		t.Fatalf("tools=%#v", requestBody["tools"])
+	}
+	tool, ok := tools[0].(map[string]any)
+	if !ok || tool["type"] != "web_search" {
+		t.Fatalf("tool=%#v", tools[0])
+	}
+	if len(results) != 2 {
+		t.Fatalf("results=%#v", results)
+	}
+	if results[0].URL != "https://docs.example.com/guide" || results[0].Title != "Docs Guide" {
+		t.Fatalf("bad source result: %#v", results[0])
+	}
+	if results[1].URL != "https://blog.example.com/case-study" || results[1].Title != "Case Study" {
+		t.Fatalf("bad citation result: %#v", results[1])
+	}
+}
+
+func TestOpenAIWebSearchProviderUnavailableDoesNotBlockFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"not found"}}`))
+	}))
+	defer server.Close()
+
+	provider := defaultResearchProvider{
+		providers: []namedWebSearchProvider{
+			{
+				name: "openai_web_search",
+				provider: openAIWebSearchProvider{
+					client:          server.Client(),
+					baseURL:         server.URL + "/v1",
+					apiKey:          "sk-test",
+					model:           "gpt-5",
+					capabilityCache: newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute),
+				},
+			},
+			{
+				name: "fallback",
+				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+					return []webSearchResult{{Title: "Fallback Source", URL: "https://fallback.example.com/source"}}, nil
+				}),
+			},
+		},
+	}
+
+	results, err := provider.Search(context.Background(), "agent search route", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].URL != "https://fallback.example.com/source" {
+		t.Fatalf("fallback result not returned: %#v", results)
+	}
+	if got, want := results[0].Providers, []string{"fallback"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("providers=%#v want %#v", got, want)
+	}
+}
+
+func TestOpenAIWebSearchProviderUnsupportedToolCachesUnavailableAndFallsBack(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"unsupported tool: web_search"}}`))
+	}))
+	defer server.Close()
+
+	capabilities := newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute)
+	provider := defaultResearchProvider{
+		providers: []namedWebSearchProvider{
+			{
+				name: "openai_web_search",
+				provider: openAIWebSearchProvider{
+					client:          server.Client(),
+					baseURL:         server.URL + "/v1",
+					apiKey:          "sk-test",
+					model:           "gpt-5",
+					capabilityCache: capabilities,
+				},
+			},
+			{
+				name: "fallback",
+				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+					return []webSearchResult{{Title: "Fallback Source", URL: "https://fallback.example.com/source"}}, nil
+				}),
+			},
+		},
+	}
+
+	for i := 0; i < 2; i++ {
+		results, err := provider.Search(context.Background(), "agent search route", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 1 || results[0].URL != "https://fallback.example.com/source" {
+			t.Fatalf("fallback result not returned on call %d: %#v", i+1, results)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("unsupported openai web search should be cached after first failure, got %d HTTP calls", got)
+	}
+}
+
+func TestOpenAIWebSearchProviderDuplicateURLMergesWithFallbackProvider(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"output": [
+				{
+					"type": "web_search_call",
+					"action": {
+						"type": "search",
+						"sources": [
+							{"type": "url", "url": "https://shared.example.com/source", "title": "OpenAI Source"}
+						]
+					}
+				}
+			],
+			"output_text": "Shared source context."
+		}`))
+	}))
+	defer server.Close()
+
+	provider := defaultResearchProvider{
+		providers: []namedWebSearchProvider{
+			{
+				name: "openai_web_search",
+				provider: openAIWebSearchProvider{
+					client:          server.Client(),
+					baseURL:         server.URL + "/v1",
+					apiKey:          "sk-test",
+					model:           "gpt-5",
+					capabilityCache: newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute),
+				},
+			},
+			{
+				name: "fallback",
+				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+					return []webSearchResult{{Title: "Fallback Source", URL: "https://shared.example.com/source#section"}}, nil
+				}),
+			},
+		},
+	}
+
+	results, err := provider.Search(context.Background(), "agent search route", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || normalizeURLForDedup(results[0].URL) != "https://shared.example.com/source" {
+		t.Fatalf("duplicate URL should merge to one result: %#v", results)
+	}
+	if got, want := results[0].Providers, []string{"fallback", "openai_web_search"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("providers=%#v want %#v", got, want)
+	}
+}
+
+func TestDeepSeekWebSearchProviderPostsAnthropicRequestAndParsesResults(t *testing.T) {
+	var requestBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/anthropic/v1/messages" {
+			t.Fatalf("path=%q want /anthropic/v1/messages", r.URL.Path)
+		}
+		if got, want := r.Header.Get("x-api-key"), "sk-test"; got != want {
+			t.Fatalf("x-api-key=%q want %q", got, want)
+		}
+		if got := r.Header.Get("anthropic-version"); got == "" {
+			t.Fatalf("missing anthropic-version header")
+		}
+		if err := json.NewDecoder(r.Body).Decode(&requestBody); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"type": "message",
+			"role": "assistant",
+			"model": "deepseek-v4-pro",
+			"content": [
+				{
+					"type": "server_tool_use",
+					"id": "call_1",
+					"name": "web_search",
+					"input": {"query": "agent search route"}
+				},
+				{
+					"type": "web_search_tool_result",
+					"tool_use_id": "call_1",
+					"content": [
+						{"type": "web_search_result", "title": "DeepSeek Docs", "url": "https://api-docs.deepseek.com/guides/anthropic_api", "encrypted_content": "opaque"},
+						{"type": "web_search_result", "title": "Claude Code Integration", "url": "https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code", "encrypted_content": "opaque"}
+					]
+				},
+				{
+					"type": "text",
+					"text": "DeepSeek search returned official docs."
+				}
+			],
+			"usage": {"server_tool_use": {"web_search_requests": 1}}
+		}`))
+	}))
+	defer server.Close()
+
+	provider := deepSeekWebSearchProvider{
+		client:          server.Client(),
+		baseURL:         server.URL + "/anthropic",
+		apiKey:          "sk-test",
+		model:           "deepseek-v4-pro",
+		capabilityCache: newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute),
+	}
+	results, err := provider.Search(context.Background(), "agent search route", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := requestBody["model"], "deepseek-v4-pro"; got != want {
+		t.Fatalf("model=%#v want %q", got, want)
+	}
+	tools, ok := requestBody["tools"].([]any)
+	if !ok || len(tools) != 1 {
+		t.Fatalf("tools=%#v", requestBody["tools"])
+	}
+	tool, ok := tools[0].(map[string]any)
+	if !ok || tool["type"] != "web_search_20250305" || tool["name"] != "web_search" {
+		t.Fatalf("tool=%#v", tools[0])
+	}
+	if choice, ok := requestBody["tool_choice"].(map[string]any); !ok || choice["type"] != "tool" || choice["name"] != "web_search" {
+		t.Fatalf("tool_choice=%#v", requestBody["tool_choice"])
+	}
+	if len(results) != 2 {
+		t.Fatalf("results=%#v", results)
+	}
+	if results[0].URL != "https://api-docs.deepseek.com/guides/anthropic_api" || results[0].Title != "DeepSeek Docs" {
+		t.Fatalf("bad first result: %#v", results[0])
+	}
+	if got, want := results[0].Providers, []string{"deepseek_web_search"}; !equalStringSlicesForTest(got, want) {
+		t.Fatalf("providers=%#v want %#v", got, want)
+	}
+}
+
+func TestDeepSeekWebSearchProviderDefaultTimeoutAllowsHostedSearch(t *testing.T) {
+	provider := deepSeekWebSearchProvider{}
+
+	if timeout := provider.httpClient().Timeout; timeout < 90*time.Second {
+		t.Fatalf("DeepSeek hosted web search timeout=%s, want at least 90s", timeout)
+	}
+}
+
+func TestDeepSeekWebSearchProviderUnsupportedCachesUnavailableAndFallsBack(t *testing.T) {
+	var calls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"unsupported tool: web_search_20250305"}}`))
+	}))
+	defer server.Close()
+
+	capabilities := newOpenAIWebSearchCapabilityCache(time.Hour, time.Minute)
+	provider := defaultResearchProvider{
+		providers: []namedWebSearchProvider{
+			{
+				name: "deepseek_web_search",
+				provider: deepSeekWebSearchProvider{
+					client:          server.Client(),
+					baseURL:         server.URL + "/anthropic",
+					apiKey:          "sk-test",
+					model:           "deepseek-v4-pro",
+					capabilityCache: capabilities,
+				},
+			},
+			{
+				name: "fallback",
+				provider: fakeResearchProviderFunc(func(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+					return []webSearchResult{{Title: "Fallback Source", URL: "https://fallback.example.com/source"}}, nil
+				}),
+			},
+		},
+	}
+
+	for i := 0; i < 2; i++ {
+		results, err := provider.Search(context.Background(), "agent search route", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(results) != 1 || results[0].URL != "https://fallback.example.com/source" {
+			t.Fatalf("fallback result not returned on call %d: %#v", i+1, results)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("unsupported DeepSeek web search should be cached after first failure, got %d HTTP calls", got)
 	}
 }
 

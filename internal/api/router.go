@@ -27,30 +27,34 @@ import (
 )
 
 type Server struct {
-	store                   *core.Store
-	bus                     *core.EventBus
-	execMgr                 *executors.Manager
-	hub                     *WSHub
-	discussionCfg           DiscussionCfg
-	discussionSessions      *discussion.SessionStore
-	llmClient               discussion.LLMClient
-	cfg                     *config.Config
-	cfgPath                 string
-	cfgMu                   sync.RWMutex
-	automationBridge        *automation.Bridge
-	toolService             *tools.Service
-	agentSessions           *agenthost.Manager
-	agentCatalog            *agentcatalog.Store
-	searchStore             *search.Store
-	researchRuns            *ResearchRunStore
-	researchCache           *ResearchTTLCache
-	researchCacheMu         sync.Mutex
-	researchRunner          func(context.Context, string, researchrun.CreateRequest)
-	researchProvider        webSearchProvider
-	researchFetcher         webFetcherClient
-	researchRenderer        browserRenderClient
-	localFileSearchProvider search.LocalFileSearchProvider
-	cancel                  context.CancelFunc
+	store                    *core.Store
+	bus                      *core.EventBus
+	execMgr                  *executors.Manager
+	hub                      *WSHub
+	discussionCfg            DiscussionCfg
+	discussionSessions       *discussion.SessionStore
+	llmClient                discussion.LLMClient
+	cfg                      *config.Config
+	cfgPath                  string
+	cfgMu                    sync.RWMutex
+	automationBridge         *automation.Bridge
+	toolService              *tools.Service
+	agentSessions            *agenthost.Manager
+	agentCatalog             *agentcatalog.Store
+	searchStore              *search.Store
+	researchRuns             *ResearchRunStore
+	researchCache            *ResearchTTLCache
+	researchCacheMu          sync.Mutex
+	openAIWebSearchCache     *openAIWebSearchCapabilityCache
+	openAIWebSearchCacheMu   sync.Mutex
+	deepSeekWebSearchCache   *openAIWebSearchCapabilityCache
+	deepSeekWebSearchCacheMu sync.Mutex
+	researchRunner           func(context.Context, string, researchrun.CreateRequest)
+	researchProvider         webSearchProvider
+	researchFetcher          webFetcherClient
+	researchRenderer         browserRenderClient
+	localFileSearchProvider  search.LocalFileSearchProvider
+	cancel                   context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
 	// actually stop the in-flight background run (and its LLM calls).
@@ -94,21 +98,23 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:              store,
-		bus:                bus,
-		execMgr:            execMgr,
-		hub:                NewWSHub(),
-		discussionCfg:      dcfg,
-		cfg:                cfg,
-		cfgPath:            cfgPath,
-		llmClient:          llm,
-		cancel:             cancel,
-		discussionSessions: discussionStore,
-		searchStore:        searchStore,
-		researchRuns:       NewResearchRunStore(),
-		researchCache:      NewResearchTTLCache(5 * time.Minute),
-		researchRenderer:   defaultBrowserRenderer(),
-		runCancels:         map[string]context.CancelFunc{},
+		store:                  store,
+		bus:                    bus,
+		execMgr:                execMgr,
+		hub:                    NewWSHub(),
+		discussionCfg:          dcfg,
+		cfg:                    cfg,
+		cfgPath:                cfgPath,
+		llmClient:              llm,
+		cancel:                 cancel,
+		discussionSessions:     discussionStore,
+		searchStore:            searchStore,
+		researchRuns:           NewResearchRunStore(),
+		researchCache:          NewResearchTTLCache(5 * time.Minute),
+		openAIWebSearchCache:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+		deepSeekWebSearchCache: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+		researchRenderer:       defaultBrowserRenderer(),
+		runCancels:             map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = agentcatalog.NewStore(automationDir)
 	s.skillStore = skills.NewStore(filepath.Join(automationDir, "skills"))

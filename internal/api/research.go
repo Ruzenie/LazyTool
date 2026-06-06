@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -533,27 +534,45 @@ type mavenCentralProvider struct {
 	endpoint string
 }
 
+type openAIWebSearchProvider struct {
+	client          *http.Client
+	baseURL         string
+	apiKey          string
+	model           string
+	capabilityCache *openAIWebSearchCapabilityCache
+}
+
+type deepSeekWebSearchProvider struct {
+	client          *http.Client
+	baseURL         string
+	apiKey          string
+	model           string
+	capabilityCache *openAIWebSearchCapabilityCache
+}
+
 type defaultResearchProvider struct {
-	duckDuckGo duckDuckGoHTMLProvider
-	bing       bingHTMLProvider
-	wikipedia  wikipediaProvider
-	stackEx    stackExchangeProvider
-	hackerNews hackerNewsAlgoliaProvider
-	semantic   semanticScholarProvider
-	openAlex   openAlexProvider
-	crossref   crossrefProvider
-	pubmed     europePMCProvider
-	gitlab     gitLabProjectProvider
-	npm        npmPackageProvider
-	crates     cratesPackageProvider
-	maven      mavenCentralProvider
-	arxiv      arxivAtomProvider
-	github     githubRepositoryProvider
-	brave      braveSearchAPIProvider
-	serpAPI    serpAPISearchProvider
-	googleCSE  googleCustomSearchProvider
-	searxng    []searxNGProvider
-	providers  []namedWebSearchProvider
+	duckDuckGo  duckDuckGoHTMLProvider
+	bing        bingHTMLProvider
+	wikipedia   wikipediaProvider
+	stackEx     stackExchangeProvider
+	hackerNews  hackerNewsAlgoliaProvider
+	semantic    semanticScholarProvider
+	openAlex    openAlexProvider
+	crossref    crossrefProvider
+	pubmed      europePMCProvider
+	gitlab      gitLabProjectProvider
+	npm         npmPackageProvider
+	crates      cratesPackageProvider
+	maven       mavenCentralProvider
+	arxiv       arxivAtomProvider
+	github      githubRepositoryProvider
+	brave       braveSearchAPIProvider
+	serpAPI     serpAPISearchProvider
+	googleCSE   googleCustomSearchProvider
+	openAIWeb   openAIWebSearchProvider
+	deepSeekWeb deepSeekWebSearchProvider
+	searxng     []searxNGProvider
+	providers   []namedWebSearchProvider
 }
 
 type namedWebSearchProvider struct {
@@ -679,7 +698,7 @@ func researchProviderMatchesQuery(name, lowerQuery string) bool {
 		return true
 	}
 	switch name {
-	case "bing", "duckduckgo", "wikipedia", "wikipedia_en", "wikipedia_zh", "brave", "serpapi", "google_cse":
+	case "bing", "duckduckgo", "wikipedia", "wikipedia_en", "wikipedia_zh", "brave", "serpapi", "google_cse", "openai_web_search", "deepseek_web_search":
 		return true
 	case "stackoverflow", "stackexchange", "hackernews":
 		return wantsTechnicalResearch(lowerQuery)
@@ -2714,6 +2733,486 @@ func parseGoogleCustomSearchResults(data []byte, limit int) ([]webSearchResult, 
 		return nil, errors.New("no google custom search results")
 	}
 	return results, nil
+}
+
+type openAIWebSearchCapabilityCache struct {
+	mu          sync.Mutex
+	positiveTTL time.Duration
+	negativeTTL time.Duration
+	now         func() time.Time
+	entries     map[string]openAIWebSearchCapabilityEntry
+}
+
+type openAIWebSearchCapabilityEntry struct {
+	available bool
+	reason    string
+	expiresAt time.Time
+}
+
+func newOpenAIWebSearchCapabilityCache(positiveTTL, negativeTTL time.Duration) *openAIWebSearchCapabilityCache {
+	if positiveTTL <= 0 {
+		positiveTTL = time.Hour
+	}
+	if negativeTTL <= 0 {
+		negativeTTL = 5 * time.Minute
+	}
+	return &openAIWebSearchCapabilityCache{
+		positiveTTL: positiveTTL,
+		negativeTTL: negativeTTL,
+		now:         time.Now,
+		entries:     map[string]openAIWebSearchCapabilityEntry{},
+	}
+}
+
+func (c *openAIWebSearchCapabilityCache) unavailable(key string) (string, bool) {
+	if c == nil || strings.TrimSpace(key) == "" {
+		return "", false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return "", false
+	}
+	if !entry.expiresAt.IsZero() && c.nowUTC().After(entry.expiresAt) {
+		delete(c.entries, key)
+		return "", false
+	}
+	if entry.available {
+		return "", false
+	}
+	return entry.reason, true
+}
+
+func (c *openAIWebSearchCapabilityCache) markAvailable(key string) {
+	if c == nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[key] = openAIWebSearchCapabilityEntry{
+		available: true,
+		expiresAt: c.nowUTC().Add(c.positiveTTL),
+	}
+}
+
+func (c *openAIWebSearchCapabilityCache) markUnavailable(key, reason string) {
+	if c == nil || strings.TrimSpace(key) == "" {
+		return
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "unavailable"
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries[key] = openAIWebSearchCapabilityEntry{
+		available: false,
+		reason:    reason,
+		expiresAt: c.nowUTC().Add(c.negativeTTL),
+	}
+}
+
+func (c *openAIWebSearchCapabilityCache) nowUTC() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+type openAIWebSearchResponse struct {
+	OutputText string                        `json:"output_text"`
+	Output     []openAIWebSearchResponseItem `json:"output"`
+}
+
+type openAIWebSearchResponseItem struct {
+	Type   string `json:"type"`
+	Action struct {
+		Sources []openAIWebSearchSource `json:"sources"`
+	} `json:"action"`
+	Content []openAIWebSearchContent `json:"content"`
+}
+
+type openAIWebSearchSource struct {
+	Type    string `json:"type"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+	Snippet string `json:"snippet"`
+	Content string `json:"content"`
+}
+
+type openAIWebSearchContent struct {
+	Type        string                    `json:"type"`
+	Text        string                    `json:"text"`
+	Annotations []openAIWebSearchCitation `json:"annotations"`
+}
+
+type openAIWebSearchCitation struct {
+	Type  string `json:"type"`
+	URL   string `json:"url"`
+	Title string `json:"title"`
+}
+
+func (p openAIWebSearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	apiKey := strings.TrimSpace(p.apiKey)
+	model := strings.TrimSpace(p.model)
+	if apiKey == "" {
+		return nil, errors.New("missing openai api key")
+	}
+	if model == "" {
+		return nil, errors.New("missing openai model")
+	}
+	baseURL := openAIWebSearchBaseURL(p.baseURL)
+	capabilityKey := openAIWebSearchCapabilityKey(baseURL, model)
+	if reason, ok := p.capabilityCache.unavailable(capabilityKey); ok {
+		return nil, fmt.Errorf("openai_web_search unavailable: %s", reason)
+	}
+	body := map[string]any{
+		"model": model,
+		"tools": []map[string]string{
+			{"type": "web_search"},
+		},
+		"tool_choice": "auto",
+		"include":     []string{"web_search_call.action.sources"},
+		"input":       openAIWebSearchPrompt(query),
+	}
+	data, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/responses", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4_000_000))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		reason, cacheNegative := classifyOpenAIWebSearchFailure(resp.StatusCode, respBody)
+		if cacheNegative {
+			p.capabilityCache.markUnavailable(capabilityKey, reason)
+		}
+		return nil, fmt.Errorf("openai_web_search %s", reason)
+	}
+	p.capabilityCache.markAvailable(capabilityKey)
+	results, err := parseOpenAIWebSearchResults(respBody, limit)
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func (p openAIWebSearchProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: 20 * time.Second}
+}
+
+func openAIWebSearchBaseURL(baseURL string) string {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return "https://api.openai.com/v1"
+	}
+	return baseURL
+}
+
+func openAIWebSearchCapabilityKey(baseURL, model string) string {
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(baseURL), "/")) + "\x00" + strings.ToLower(strings.TrimSpace(model))
+}
+
+func openAIWebSearchPrompt(query string) string {
+	query = strings.TrimSpace(query)
+	return "Search the web for sources relevant to this research query. Return concise source-aware context, but prioritize discovering useful URLs.\n\nQuery: " + query
+}
+
+func classifyOpenAIWebSearchFailure(status int, body []byte) (string, bool) {
+	bodyText := strings.ToLower(researchBodySnippet(body))
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "auth failed", true
+	case http.StatusNotFound:
+		return "responses API unsupported", true
+	case http.StatusTooManyRequests:
+		return "rate limited", false
+	}
+	if status == http.StatusBadRequest && (strings.Contains(bodyText, "unsupported") || strings.Contains(bodyText, "unknown")) && (strings.Contains(bodyText, "web_search") || strings.Contains(bodyText, "tool")) {
+		return "web_search unsupported", true
+	}
+	return fmt.Sprintf("status %d: %s", status, researchBodySnippet(body)), false
+}
+
+func parseOpenAIWebSearchResults(data []byte, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	var response openAIWebSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, fmt.Errorf("parse openai web search response: %w", err)
+	}
+	contextText := openAIWebSearchContextText(response)
+	results := []webSearchResult{}
+	seen := map[string]bool{}
+	addResult := func(title, rawURL, snippet string) {
+		if len(results) >= limit {
+			return
+		}
+		rawURL = strings.TrimSpace(rawURL)
+		if rawURL == "" {
+			return
+		}
+		key := normalizeURLForDedup(rawURL)
+		if key == "" {
+			key = strings.ToLower(rawURL)
+		}
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		title = firstNonEmpty(title, rawURL)
+		snippet = clampResearchText(firstNonEmpty(snippet, contextText), 320)
+		results = append(results, webSearchResult{
+			Title:     title,
+			URL:       rawURL,
+			Snippet:   snippet,
+			Providers: []string{"openai_web_search"},
+		})
+	}
+	for _, item := range response.Output {
+		for _, source := range item.Action.Sources {
+			addResult(source.Title, source.URL, firstNonEmpty(source.Snippet, source.Content))
+		}
+	}
+	for _, item := range response.Output {
+		for _, content := range item.Content {
+			for _, annotation := range content.Annotations {
+				if strings.ToLower(strings.TrimSpace(annotation.Type)) != "url_citation" {
+					continue
+				}
+				addResult(annotation.Title, annotation.URL, content.Text)
+			}
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no openai web search results")
+	}
+	return results, nil
+}
+
+func openAIWebSearchContextText(response openAIWebSearchResponse) string {
+	if strings.TrimSpace(response.OutputText) != "" {
+		return response.OutputText
+	}
+	parts := []string{}
+	for _, item := range response.Output {
+		for _, content := range item.Content {
+			if strings.TrimSpace(content.Text) != "" {
+				parts = append(parts, strings.TrimSpace(content.Text))
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+type deepSeekWebSearchResponse struct {
+	Content []deepSeekWebSearchContentBlock `json:"content"`
+	Usage   struct {
+		ServerToolUse struct {
+			WebSearchRequests int `json:"web_search_requests"`
+		} `json:"server_tool_use"`
+	} `json:"usage"`
+}
+
+type deepSeekWebSearchContentBlock struct {
+	Type    string                          `json:"type"`
+	Text    string                          `json:"text"`
+	Content []deepSeekWebSearchResultSource `json:"content"`
+}
+
+type deepSeekWebSearchResultSource struct {
+	Type  string `json:"type"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+func (p deepSeekWebSearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	apiKey := strings.TrimSpace(p.apiKey)
+	model := strings.TrimSpace(p.model)
+	if apiKey == "" {
+		return nil, errors.New("missing deepseek api key")
+	}
+	if model == "" {
+		return nil, errors.New("missing deepseek model")
+	}
+	baseURL := deepSeekAnthropicBaseURL(p.baseURL)
+	capabilityKey := openAIWebSearchCapabilityKey(baseURL, model)
+	if reason, ok := p.capabilityCache.unavailable(capabilityKey); ok {
+		return nil, fmt.Errorf("deepseek_web_search unavailable: %s", reason)
+	}
+	body := map[string]any{
+		"model":      model,
+		"max_tokens": 900,
+		"tools": []map[string]any{
+			{
+				"type":     "web_search_20250305",
+				"name":     "web_search",
+				"max_uses": min(max(limit, 1), 5),
+			},
+		},
+		"tool_choice": map[string]string{
+			"type": "tool",
+			"name": "web_search",
+		},
+		"messages": []map[string]string{
+			{"role": "user", "content": deepSeekWebSearchPrompt(query)},
+		},
+	}
+	data, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/v1/messages", bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	resp, err := p.httpClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 4_000_000))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		reason, cacheNegative := classifyDeepSeekWebSearchFailure(resp.StatusCode, respBody)
+		if cacheNegative {
+			p.capabilityCache.markUnavailable(capabilityKey, reason)
+		}
+		return nil, fmt.Errorf("deepseek_web_search %s", reason)
+	}
+	p.capabilityCache.markAvailable(capabilityKey)
+	results, err := parseDeepSeekWebSearchResults(respBody, limit)
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func (p deepSeekWebSearchProvider) httpClient() *http.Client {
+	if p.client != nil {
+		return p.client
+	}
+	return &http.Client{Timeout: deepSeekWebSearchTimeout}
+}
+
+const deepSeekWebSearchTimeout = 90 * time.Second
+
+func deepSeekAnthropicBaseURL(baseURL string) string {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return "https://api.deepseek.com/anthropic"
+	}
+	return baseURL
+}
+
+func deepSeekWebSearchPrompt(query string) string {
+	query = strings.TrimSpace(query)
+	return "Use web search to find sources relevant to this research query. Return concise source-aware context, but prioritize discovering useful URLs.\n\nQuery: " + query
+}
+
+func classifyDeepSeekWebSearchFailure(status int, body []byte) (string, bool) {
+	bodyText := strings.ToLower(researchBodySnippet(body))
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "auth failed", true
+	case http.StatusNotFound:
+		return "anthropic messages API unsupported", true
+	case http.StatusTooManyRequests:
+		return "rate limited", false
+	}
+	if status == http.StatusBadRequest && (strings.Contains(bodyText, "unsupported") || strings.Contains(bodyText, "unknown") || strings.Contains(bodyText, "invalid")) && (strings.Contains(bodyText, "web_search") || strings.Contains(bodyText, "tool")) {
+		return "web_search unsupported", true
+	}
+	return fmt.Sprintf("status %d: %s", status, researchBodySnippet(body)), false
+}
+
+func parseDeepSeekWebSearchResults(data []byte, limit int) ([]webSearchResult, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	var response deepSeekWebSearchResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return nil, fmt.Errorf("parse deepseek web search response: %w", err)
+	}
+	contextText := deepSeekWebSearchContextText(response)
+	results := []webSearchResult{}
+	seen := map[string]bool{}
+	for _, block := range response.Content {
+		if strings.ToLower(strings.TrimSpace(block.Type)) != "web_search_tool_result" {
+			continue
+		}
+		for _, source := range block.Content {
+			if len(results) >= limit {
+				break
+			}
+			if strings.ToLower(strings.TrimSpace(source.Type)) != "web_search_result" {
+				continue
+			}
+			rawURL := strings.TrimSpace(source.URL)
+			if rawURL == "" {
+				continue
+			}
+			key := normalizeURLForDedup(rawURL)
+			if key == "" {
+				key = strings.ToLower(rawURL)
+			}
+			if key == "" || seen[key] {
+				continue
+			}
+			seen[key] = true
+			results = append(results, webSearchResult{
+				Title:     firstNonEmpty(source.Title, rawURL),
+				URL:       rawURL,
+				Snippet:   clampResearchText(contextText, 320),
+				Providers: []string{"deepseek_web_search"},
+			})
+		}
+	}
+	if len(results) == 0 {
+		return nil, errors.New("no deepseek web search results")
+	}
+	return results, nil
+}
+
+func deepSeekWebSearchContextText(response deepSeekWebSearchResponse) string {
+	parts := []string{}
+	for _, block := range response.Content {
+		if strings.ToLower(strings.TrimSpace(block.Type)) == "text" && strings.TrimSpace(block.Text) != "" {
+			parts = append(parts, strings.TrimSpace(block.Text))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func researchBodySnippet(b []byte) string {
+	const max = 200
+	s := strings.TrimSpace(string(b))
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
 }
 
 type webFetcher struct {
@@ -4842,16 +5341,35 @@ func (s *Server) webSearchProvider() webSearchProvider {
 	if provider == nil {
 		s.cfgMu.RLock()
 		var web config.ResearchWebSearchConfig
+		var agentProviderName string
+		var agentProvider config.Provider
+		var agentModel string
 		if s.cfg != nil {
 			web = s.cfg.Research.WebSearch
+			agentProviderName, agentProvider, agentModel = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
 		}
 		s.cfgMu.RUnlock()
-		provider = defaultResearchProviderFromWebSearchConfig(web)
+		provider = defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(
+			web,
+			agentProviderName,
+			agentProvider,
+			agentModel,
+			s.ensureOpenAIWebSearchCapabilityCache(),
+			s.ensureDeepSeekWebSearchCapabilityCache(),
+		)
 	}
 	return cachedResearchProvider{inner: provider, cache: s.ensureResearchCache()}
 }
 
 func defaultResearchProviderFromWebSearchConfig(web config.ResearchWebSearchConfig) defaultResearchProvider {
+	return defaultResearchProviderFromWebSearchConfigWithOpenAIWebSearch(web, config.Provider{}, "", nil)
+}
+
+func defaultResearchProviderFromWebSearchConfigWithOpenAIWebSearch(web config.ResearchWebSearchConfig, agentProvider config.Provider, agentModel string, openAIWebSearchCache *openAIWebSearchCapabilityCache) defaultResearchProvider {
+	return defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web, "", agentProvider, agentModel, openAIWebSearchCache, nil)
+}
+
+func defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web config.ResearchWebSearchConfig, agentProviderName string, agentProvider config.Provider, agentModel string, openAIWebSearchCache, deepSeekWebSearchCache *openAIWebSearchCapabilityCache) defaultResearchProvider {
 	client := researchHTTPClient(web.ProxyURL, 15*time.Second)
 	provider := defaultResearchProvider{
 		duckDuckGo: duckDuckGoHTMLProvider{client: client},
@@ -4873,11 +5391,147 @@ func defaultResearchProviderFromWebSearchConfig(web config.ResearchWebSearchConf
 		serpAPI:    serpAPISearchProvider{client: client, apiKey: strings.TrimSpace(web.SerpAPIKey)},
 		googleCSE:  googleCustomSearchProvider{client: client, apiKey: strings.TrimSpace(web.GoogleAPIKey), cx: strings.TrimSpace(web.GoogleCX)},
 	}
+	openAIWebSearchEnabled := shouldEnableOpenAIWebSearch(agentProvider, agentModel)
+	deepSeekWebSearchEnabled := shouldEnableDeepSeekWebSearch(agentProviderName, agentProvider)
+	if openAIWebSearchEnabled {
+		provider.openAIWeb = openAIWebSearchProvider{
+			client:          client,
+			baseURL:         agentProvider.BaseURL,
+			apiKey:          agentProvider.APIKey,
+			model:           agentModel,
+			capabilityCache: openAIWebSearchCache,
+		}
+	}
+	if deepSeekWebSearchEnabled {
+		provider.deepSeekWeb = deepSeekWebSearchProvider{
+			client:          researchHTTPClient(web.ProxyURL, deepSeekWebSearchTimeout),
+			baseURL:         deepSeekAnthropicSearchBaseURL(agentProvider),
+			apiKey:          agentProvider.APIKey,
+			model:           deepSeekWebSearchModel(agentModel),
+			capabilityCache: deepSeekWebSearchCache,
+		}
+	}
 	for _, endpoint := range normalizedResearchSearchList(web.SearxNGEndpoints) {
 		provider.searxng = append(provider.searxng, searxNGProvider{client: client, endpoint: endpoint})
 	}
-	provider.providers = buildConfiguredResearchProviders(provider, normalizedResearchProviderList(web.Providers), client)
+	providerNames := normalizedResearchProviderList(web.Providers)
+	if openAIWebSearchEnabled || deepSeekWebSearchEnabled {
+		if len(providerNames) == 0 {
+			providerNames = defaultResearchProviderNames()
+		}
+	}
+	if openAIWebSearchEnabled {
+		providerNames = prependResearchProviderName(providerNames, "openai_web_search")
+	}
+	if deepSeekWebSearchEnabled {
+		providerNames = prependResearchProviderName(providerNames, "deepseek_web_search")
+	}
+	provider.providers = buildConfiguredResearchProviders(provider, providerNames, client)
 	return provider
+}
+
+func (s *Server) ensureOpenAIWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
+	if s.openAIWebSearchCache != nil {
+		return s.openAIWebSearchCache
+	}
+	s.openAIWebSearchCacheMu.Lock()
+	defer s.openAIWebSearchCacheMu.Unlock()
+	if s.openAIWebSearchCache == nil {
+		s.openAIWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	}
+	return s.openAIWebSearchCache
+}
+
+func (s *Server) ensureDeepSeekWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
+	if s.deepSeekWebSearchCache != nil {
+		return s.deepSeekWebSearchCache
+	}
+	s.deepSeekWebSearchCacheMu.Lock()
+	defer s.deepSeekWebSearchCacheMu.Unlock()
+	if s.deepSeekWebSearchCache == nil {
+		s.deepSeekWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	}
+	return s.deepSeekWebSearchCache
+}
+
+func shouldEnableOpenAIWebSearch(provider config.Provider, model string) bool {
+	return strings.TrimSpace(provider.APIKey) != "" && isGPTModel(model)
+}
+
+func shouldEnableDeepSeekWebSearch(providerName string, provider config.Provider) bool {
+	return strings.TrimSpace(provider.APIKey) != "" && isDeepSeekProvider(providerName, provider)
+}
+
+func isDeepSeekProvider(providerName string, provider config.Provider) bool {
+	if strings.Contains(strings.ToLower(strings.TrimSpace(providerName)), "deepseek") {
+		return true
+	}
+	parsed, err := url.Parse(strings.TrimSpace(provider.BaseURL))
+	if err != nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(parsed.Hostname()), "deepseek.com")
+}
+
+func deepSeekAnthropicSearchBaseURL(provider config.Provider) string {
+	raw := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+	if raw == "" {
+		return "https://api.deepseek.com/anthropic"
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "https://api.deepseek.com/anthropic"
+	}
+	if parsed.Scheme == "" {
+		parsed.Scheme = "https"
+	}
+	if strings.Contains(strings.ToLower(parsed.Hostname()), "deepseek.com") {
+		parsed.RawQuery = ""
+		parsed.Fragment = ""
+		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+		kept := []string{}
+		for _, part := range parts {
+			if part == "" {
+				continue
+			}
+			kept = append(kept, part)
+			if strings.EqualFold(part, "anthropic") {
+				break
+			}
+		}
+		if len(kept) == 0 || !strings.EqualFold(kept[len(kept)-1], "anthropic") {
+			kept = []string{"anthropic"}
+		}
+		parsed.Path = "/" + strings.Join(kept, "/")
+		return strings.TrimRight(parsed.String(), "/")
+	}
+	return "https://api.deepseek.com/anthropic"
+}
+
+func deepSeekWebSearchModel(agentModel string) string {
+	return "deepseek-v4-pro"
+}
+
+func isGPTModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	model = strings.TrimPrefix(model, "openai/")
+	model = strings.TrimPrefix(model, "models/")
+	return strings.HasPrefix(model, "gpt-")
+}
+
+func prependResearchProviderName(names []string, name string) []string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return names
+	}
+	out := []string{name}
+	for _, existing := range names {
+		if existing == name {
+			continue
+		}
+		out = append(out, existing)
+	}
+	return out
 }
 
 func researchHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
@@ -4953,6 +5607,14 @@ func buildConfiguredResearchProviders(provider defaultResearchProvider, names []
 			if provider.googleCSE.apiKey != "" && provider.googleCSE.cx != "" {
 				out = append(out, namedWebSearchProvider{name: "google_cse", provider: provider.googleCSE})
 			}
+		case "openai_web_search":
+			if strings.TrimSpace(provider.openAIWeb.apiKey) != "" && strings.TrimSpace(provider.openAIWeb.model) != "" {
+				out = append(out, namedWebSearchProvider{name: "openai_web_search", provider: provider.openAIWeb})
+			}
+		case "deepseek_web_search":
+			if strings.TrimSpace(provider.deepSeekWeb.apiKey) != "" && strings.TrimSpace(provider.deepSeekWeb.model) != "" {
+				out = append(out, namedWebSearchProvider{name: "deepseek_web_search", provider: provider.deepSeekWeb})
+			}
 		}
 	}
 	return out
@@ -4982,6 +5644,10 @@ func normalizedResearchProviderList(values []string) []string {
 			value = "semantic_scholar"
 		case "open_alex":
 			value = "openalex"
+		case "openai_search", "openai_web", "openai_web_search":
+			value = "openai_web_search"
+		case "deepseek_search", "deepseek_web", "deepseek_web_search":
+			value = "deepseek_web_search"
 		case "cross_ref":
 			value = "crossref"
 		case "pub_med", "europepmc", "europe_pmc":
