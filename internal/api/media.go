@@ -62,6 +62,8 @@ func (p serverMediaToolProvider) GenerateImage(ctx context.Context, req tools.Me
 		Model:    req.Model,
 		Size:     req.Size,
 		Provider: req.Provider,
+		Count:    req.Count,
+		Options:  req.Options,
 	})
 	if err != nil {
 		return tools.MediaImageResult{}, err
@@ -84,6 +86,7 @@ func (p serverMediaToolProvider) StartVideo(ctx context.Context, req tools.Media
 		DurationSecond: req.DurationSeconds,
 		AspectRatio:    req.AspectRatio,
 		Provider:       req.Provider,
+		Options:        req.Options,
 	})
 	if err != nil {
 		return tools.MediaTask{}, err

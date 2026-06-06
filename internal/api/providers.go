@@ -114,6 +114,9 @@ func (s *Server) DeleteProviderConfig(name string) (bool, error) {
 		return false, err
 	}
 	s.rebuildLLMClientLocked()
+	if err := s.rebuildMediaServiceLocked(); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -155,6 +158,9 @@ func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Prov
 		return err
 	}
 	s.rebuildLLMClientLocked()
+	if err := s.rebuildMediaServiceLocked(); err != nil {
+		return err
+	}
 	return nil
 }
 

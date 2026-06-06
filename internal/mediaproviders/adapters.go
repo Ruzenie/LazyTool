@@ -99,6 +99,10 @@ func (a OpenAIImagesAdapter) GenerateImage(ctx context.Context, provider config.
 	if req.Format != "" {
 		body["output_format"] = req.Format
 	}
+	if req.Count > 0 {
+		body["n"] = req.Count
+	}
+	mergeOptions(body, req.Options)
 	var payload map[string]any
 	if err := doJSON(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://api.openai.com/v1"), "/images/generations"), provider.APIKey, body, &payload); err != nil {
 		return ImageResult{}, err
@@ -113,6 +117,7 @@ func (a GeminiImageAdapter) GenerateImage(ctx context.Context, provider config.P
 			"parts": []map[string]string{{"text": req.Prompt}},
 		}},
 	}
+	mergeOptions(body, req.Options)
 	var payload map[string]any
 	if err := doJSON(ctx, a.Client, http.MethodPost, endpoint, provider.APIKey, body, &payload); err != nil {
 		return ImageResult{}, err
@@ -128,6 +133,11 @@ func (a GeminiVideoAdapter) StartVideo(ctx context.Context, provider config.Prov
 			"duration_seconds": req.DurationSecond,
 			"aspect_ratio":     req.AspectRatio,
 		},
+	}
+	if len(req.Options) > 0 {
+		if parameters, ok := body["parameters"].(map[string]any); ok {
+			mergeOptions(parameters, req.Options)
+		}
 	}
 	var payload map[string]any
 	if err := doJSON(ctx, a.Client, http.MethodPost, endpoint, provider.APIKey, body, &payload); err != nil {
@@ -164,7 +174,9 @@ func (a StabilityImageAdapter) GenerateImage(ctx context.Context, provider confi
 	if req.Model != "" && req.Model != "core" {
 		modelPath = "/v2beta/stable-image/generate/" + strings.TrimPrefix(req.Model, "/")
 	}
-	resp, err := doRequest(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://api.stability.ai"), modelPath), provider.APIKey, map[string]any{"prompt": req.Prompt, "output_format": firstNonEmpty(req.Format, "png")})
+	body := map[string]any{"prompt": req.Prompt, "output_format": firstNonEmpty(req.Format, "png")}
+	mergeOptions(body, req.Options)
+	resp, err := doRequest(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://api.stability.ai"), modelPath), provider.APIKey, body)
 	if err != nil {
 		return ImageResult{}, err
 	}
@@ -210,7 +222,12 @@ func (a ReplicatePredictionsAdapter) PollTask(ctx context.Context, provider conf
 
 func (a FalQueueAdapter) GenerateImage(ctx context.Context, provider config.Provider, req ImageRequest) (ImageResult, error) {
 	var payload map[string]any
-	if err := doJSON(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://queue.fal.run"), "/"+req.Model), provider.APIKey, map[string]any{"prompt": req.Prompt}, &payload); err != nil {
+	body := map[string]any{"prompt": req.Prompt}
+	if req.Count > 0 {
+		body["num_images"] = req.Count
+	}
+	mergeOptions(body, req.Options)
+	if err := doJSON(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://queue.fal.run"), "/"+req.Model), provider.APIKey, body, &payload); err != nil {
 		return ImageResult{}, err
 	}
 	return imageResultFromJSON(payload, req, "image/png"), nil
@@ -224,6 +241,7 @@ func (a FalQueueAdapter) StartVideo(ctx context.Context, provider config.Provide
 	if req.AspectRatio != "" {
 		body["aspect_ratio"] = req.AspectRatio
 	}
+	mergeOptions(body, req.Options)
 	var payload map[string]any
 	if err := doJSON(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://queue.fal.run"), "/"+req.Model), provider.APIKey, body, &payload); err != nil {
 		return MediaTask{}, err
@@ -263,6 +281,7 @@ func (a RunwayVideoAdapter) StartVideo(ctx context.Context, provider config.Prov
 		"prompt":       req.Prompt,
 		"aspect_ratio": req.AspectRatio,
 	}
+	mergeOptions(body, req.Options)
 	var payload map[string]any
 	if err := doJSON(ctx, a.Client, http.MethodPost, joinURL(defaultBaseURL(provider, "https://api.dev.runwayml.com"), "/v1/image_to_video"), provider.APIKey, body, &payload); err != nil {
 		return MediaTask{}, err
@@ -280,7 +299,12 @@ func (a RunwayVideoAdapter) PollTask(ctx context.Context, provider config.Provid
 
 func (a CustomHTTPJSONAdapter) GenerateImage(ctx context.Context, provider config.Provider, req ImageRequest) (ImageResult, error) {
 	var payload map[string]any
-	if err := doJSON(ctx, a.Client, http.MethodPost, defaultBaseURL(provider, ""), provider.APIKey, map[string]any{"prompt": req.Prompt, "model": req.Model, "size": req.Size, "format": req.Format}, &payload); err != nil {
+	body := map[string]any{"prompt": req.Prompt, "model": req.Model, "size": req.Size, "format": req.Format}
+	if req.Count > 0 {
+		body["count"] = req.Count
+	}
+	mergeOptions(body, req.Options)
+	if err := doJSON(ctx, a.Client, http.MethodPost, defaultBaseURL(provider, ""), provider.APIKey, body, &payload); err != nil {
 		return ImageResult{}, err
 	}
 	return imageResultFromJSON(payload, req, "image/png"), nil
@@ -288,7 +312,9 @@ func (a CustomHTTPJSONAdapter) GenerateImage(ctx context.Context, provider confi
 
 func (a CustomHTTPJSONAdapter) StartVideo(ctx context.Context, provider config.Provider, req VideoRequest) (MediaTask, error) {
 	var payload map[string]any
-	if err := doJSON(ctx, a.Client, http.MethodPost, defaultBaseURL(provider, ""), provider.APIKey, map[string]any{"prompt": req.Prompt, "model": req.Model, "duration_seconds": req.DurationSecond, "aspect_ratio": req.AspectRatio}, &payload); err != nil {
+	body := map[string]any{"prompt": req.Prompt, "model": req.Model, "duration_seconds": req.DurationSecond, "aspect_ratio": req.AspectRatio}
+	mergeOptions(body, req.Options)
+	if err := doJSON(ctx, a.Client, http.MethodPost, defaultBaseURL(provider, ""), provider.APIKey, body, &payload); err != nil {
 		return MediaTask{}, err
 	}
 	return taskFromJSON(payload, req.Prompt, req.Model), nil
@@ -311,6 +337,11 @@ func replicateImageBody(req ImageRequest) map[string]any {
 	if req.Format != "" {
 		input["format"] = req.Format
 	}
+	if req.Count > 0 {
+		input["num_outputs"] = req.Count
+		input["num_images"] = req.Count
+	}
+	mergeOptions(input, req.Options)
 	return map[string]any{"version": req.Model, "input": input}
 }
 
@@ -323,7 +354,20 @@ func replicateVideoBody(req VideoRequest) map[string]any {
 	if req.AspectRatio != "" {
 		input["aspect_ratio"] = req.AspectRatio
 	}
+	mergeOptions(input, req.Options)
 	return map[string]any{"version": req.Model, "input": input}
+}
+
+func mergeOptions(dst map[string]any, options map[string]any) {
+	for key, value := range options {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		if _, exists := dst[key]; exists {
+			continue
+		}
+		dst[key] = value
+	}
 }
 
 func doJSON(ctx context.Context, client *http.Client, method, endpoint, apiKey string, body any, out *map[string]any) error {

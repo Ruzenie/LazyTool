@@ -30,6 +30,9 @@ func TestOpenAIImagesAdapterPostsGenerationAndParsesBase64(t *testing.T) {
 		if body["model"] != "gpt-image-1" || body["prompt"] != "a red kite" || body["size"] != "1024x1024" {
 			t.Fatalf("unexpected body: %#v", body)
 		}
+		if body["n"] != float64(2) || body["quality"] != "high" {
+			t.Fatalf("advanced body fields missing: %#v", body)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data": []map[string]string{{"b64_json": base64.StdEncoding.EncodeToString([]byte(imageData))}},
 		})
@@ -41,6 +44,11 @@ func TestOpenAIImagesAdapterPostsGenerationAndParsesBase64(t *testing.T) {
 		Prompt: "a red kite",
 		Model:  "gpt-image-1",
 		Size:   "1024x1024",
+		Count:  2,
+		Options: map[string]any{
+			"quality": "high",
+			"prompt":  "ignored override",
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,6 +112,13 @@ func TestReplicatePredictionsAdapterStartsAndPollsSucceededVideo(t *testing.T) {
 			if body["version"] != "video-model" {
 				t.Fatalf("unexpected body: %#v", body)
 			}
+			input, ok := body["input"].(map[string]any)
+			if !ok {
+				t.Fatalf("input = %#v", body["input"])
+			}
+			if input["cfg_scale"] != float64(7) || input["aspect_ratio"] != "16:9" {
+				t.Fatalf("advanced input fields missing: %#v", input)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":     "pred-1",
 				"status": "starting",
@@ -127,6 +142,7 @@ func TestReplicatePredictionsAdapterStartsAndPollsSucceededVideo(t *testing.T) {
 		Model:          "video-model",
 		DurationSecond: 5,
 		AspectRatio:    "16:9",
+		Options:        map[string]any{"cfg_scale": float64(7), "prompt": "ignored override"},
 	})
 	if err != nil {
 		t.Fatal(err)

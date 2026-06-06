@@ -10,19 +10,22 @@ const (
 )
 
 type ImageRequest struct {
-	Prompt   string `json:"prompt"`
-	Model    string `json:"model,omitempty"`
-	Size     string `json:"size,omitempty"`
-	Format   string `json:"format,omitempty"`
-	Provider string `json:"provider,omitempty"`
+	Prompt   string         `json:"prompt"`
+	Model    string         `json:"model,omitempty"`
+	Size     string         `json:"size,omitempty"`
+	Format   string         `json:"format,omitempty"`
+	Provider string         `json:"provider,omitempty"`
+	Count    int            `json:"count,omitempty"`
+	Options  map[string]any `json:"options,omitempty"`
 }
 
 type VideoRequest struct {
-	Prompt         string `json:"prompt"`
-	Model          string `json:"model,omitempty"`
-	DurationSecond int    `json:"duration_seconds,omitempty"`
-	AspectRatio    string `json:"aspect_ratio,omitempty"`
-	Provider       string `json:"provider,omitempty"`
+	Prompt         string         `json:"prompt"`
+	Model          string         `json:"model,omitempty"`
+	DurationSecond int            `json:"duration_seconds,omitempty"`
+	AspectRatio    string         `json:"aspect_ratio,omitempty"`
+	Provider       string         `json:"provider,omitempty"`
+	Options        map[string]any `json:"options,omitempty"`
 }
 
 type StorageStatus string
