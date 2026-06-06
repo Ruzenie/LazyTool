@@ -3,19 +3,98 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"sort"
 	"strings"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
 )
 
-func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, knowledge []AgentKnowledgeItem) (AgentChatResponse, bool) {
+type searchQueryExpansion struct {
+	Queries []string `json:"queries"`
+}
+
+func (s *Server) deepSearchEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
+}
+
+// aiQueryExpansionEnabled reports whether the AI query-understanding step
+// should run. It is no longer gated behind deep search: as long as an agent
+// provider is configured, query understanding is on by default so that
+// cross-language/semantic queries (e.g. "搜索模块" -> "search") can resolve.
+// When no provider is available the search pipeline falls back to literal +
+// n-gram matching automatically.
+func (s *Server) aiQueryExpansionEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.cfg == nil || s.llmClient == nil {
+		return false
+	}
+	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	return providerName != "" && model != ""
+}
+
+func (s *Server) aiRerankEnabled() bool {
+	if s == nil || s.cfg == nil {
+		return false
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled && s.cfg.Search.RerankEnabled
+}
+
+func (s *Server) llmSearchQueryExpansion(ctx context.Context, query string) []string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
 	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
 	s.cfgMu.RUnlock()
 	if llmClient == nil || providerName == "" {
-		return AgentChatResponse{}, false
+		return nil
+	}
+
+	system := `你是 LazyTool 本地搜索引擎的查询理解器。只返回 JSON，不要 Markdown，不要解释。
+格式：{"queries":["检索词1","检索词2","检索词3"]}
+任务：把用户的自然语言问题改写成适合本地代码、文件路径、模块名、配置名和文档内容检索的短查询。
+要求：
+- 保留用户原始实体。
+- 为中文产品词补充常见英文工程命名。
+- 为“模块/功能/页面/设置/服务”等说法补充可能的目录、文件、类型或 API 名。
+- 不要回答问题，只生成最多 5 条检索式。
+- 每条检索式 2 到 8 个词，避免长句。`
+	prompt := "用户查询：" + query
+	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 220)
+	if err != nil {
+		return nil
+	}
+	var expansion searchQueryExpansion
+	if err := json.Unmarshal([]byte(extractJSONObject(text)), &expansion); err != nil {
+		return nil
+	}
+	return expansion.Queries
+}
+
+func (s *Server) llmAgentResponse(ctx context.Context, req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) (agentapi.ChatResponse, bool) {
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	var providerName, model string
+	if s.cfg != nil {
+		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	}
+	s.cfgMu.RUnlock()
+	if llmClient == nil || providerName == "" {
+		return agentapi.ChatResponse{}, false
 	}
 
 	system := `你是 LazyTool 的应用驱动 AI。你的任务是理解用户意图，并返回可以驱动整个应用的结构化动作。
@@ -30,6 +109,8 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 - automation_request 只描述 capability 和参数，不要生成脚本，不要声称已经执行。
 - automation_request 的 target 字段必须使用用户原文中的应用名称，不要自行推断或补充后缀。
 - 外部应用动作必须等待 LazyTool 展示预览并由用户确认。
+- 普通“找一下/找下/搜索/查找 文件或资料”是 LazyTool 本地搜索，不要臆测成飞书、浏览器或其他外部应用动作。
+- 只有用户明确说“飞书/Lark/多维表/云文档/妙记”时，才可以返回 capability=lark.open_search。
 - 用户想配置模型/API 时，用 navigate settings + open_settings api；用户想管理、启停或自定义 Agent 时，用 navigate settings + open_settings agent-library。
 - 用户想自动化或创建规则时，用 navigate rules + start_rule。
 - 用户想看设备或状态时，用 navigate devices + refresh devices。
@@ -42,18 +123,126 @@ func (s *Server) llmAgentResponse(ctx context.Context, req AgentChatRequest, kno
 	prompt := buildAgentPrompt(req, knowledge)
 	text, err := llmClient.Chat(ctx, providerName, model, system, prompt, 700)
 	if err != nil {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	response, err := parseAgentJSON(text)
 	if err != nil || strings.TrimSpace(response.Message) == "" {
-		return AgentChatResponse{}, false
+		return agentapi.ChatResponse{}, false
 	}
 	response.Provider = providerName
-	response.Actions = normalizeAgentActions(response.Actions)
+	response.Actions = filterAgentActionsForMessage(req.Message, response.Actions)
 	return response, true
 }
 
-func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) string {
+func (s *Server) llmAgentQAResponse(ctx context.Context, req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) (agentapi.ChatResponse, bool) {
+	s.cfgMu.RLock()
+	llmClient := s.llmClient
+	var providerName, model string
+	if s.cfg != nil {
+		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	}
+	s.cfgMu.RUnlock()
+	if llmClient == nil || providerName == "" || model == "" {
+		return agentapi.ChatResponse{}, false
+	}
+
+	useAppContext := qaNeedsAppContext(req)
+	system := qaSystemPrompt(useAppContext)
+
+	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentQAPrompt(req, knowledge, useAppContext), 900)
+	if err != nil {
+		return agentapi.ChatResponse{}, false
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return agentapi.ChatResponse{}, false
+	}
+	if response, err := parseAgentJSON(text); err == nil && strings.TrimSpace(response.Message) != "" {
+		text = strings.TrimSpace(response.Message)
+	}
+	return agentapi.ChatResponse{
+		Message:  text,
+		Actions:  []agentapi.Action{},
+		Provider: providerName,
+	}, true
+}
+
+func qaSystemPrompt(useAppContext bool) string {
+	if useAppContext {
+		return `你是 LazyTool 的普通问答助手。直接回答用户当前问题。
+
+约束：
+- 只输出自然语言答案，不要返回 JSON 或结构化动作。
+- 可以使用简洁 Markdown；需要代码时使用 fenced code block。
+- 可以结合提供的应用知识解释 LazyTool 的能力、页面、规则、任务、搜索、讨论或自动化流程。
+- 不要声称已经创建、打开、发起或执行任何 LazyTool 页面和工作流；涉及执行时只说明用户可以怎么做。`
+	}
+	return `你是通用问答助手。直接回答用户当前问题。
+
+约束：
+- 只输出自然语言答案，不要返回 JSON 或结构化动作。
+- 可以使用简洁 Markdown；需要代码时使用 fenced code block。
+- 不要把普通概念题、架构题、写作题或闲聊自动套进某个具体产品、应用、本机工具、规则、任务或工作流。
+- 历史回答如果曾把普通问题套进产品语境，除非用户当前输入明确要求，否则忽略这种套用。
+- 用户问概念、架构、落地方法、写作或闲聊时，按问题本身给出简洁可执行的解释。`
+}
+
+func buildAgentQAPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem, includeAppContext bool) string {
+	if includeAppContext {
+		return buildAgentPrompt(req, knowledge)
+	}
+	var b strings.Builder
+	if len(req.History) > 0 {
+		b.WriteString("最近对话（仅用于理解代词和追问，不要继承未被当前输入明确要求的产品或本机语境）：\n")
+		start := len(req.History) - 8
+		if start < 0 {
+			start = 0
+		}
+		for _, item := range req.History[start:] {
+			b.WriteString(item.Role)
+			b.WriteString(": ")
+			b.WriteString(item.Content)
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n用户当前输入：")
+	b.WriteString(req.Message)
+	return b.String()
+}
+
+func qaNeedsAppContext(req agentapi.ChatRequest) bool {
+	if hasExplicitAppContext(req.Message) {
+		return true
+	}
+	message := strings.TrimSpace(req.Message)
+	if message == "" || !isShortAgentFollowup(message) {
+		return false
+	}
+	for i := len(req.History) - 1; i >= 0 && i >= len(req.History)-4; i-- {
+		if hasExplicitAppContext(req.History[i].Content) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitAppContext(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	compact := compactSemanticText(value)
+	if lower == "" {
+		return false
+	}
+	return containsAny(lower,
+		"lazytool", "lazy tool", "偷懒工具",
+		"这个软件", "这个应用", "这个 app", "这个app",
+		"本软件", "本应用", "本 app", "本app",
+		"应用内", "app 内", "app内",
+	) || containsAny(compact,
+		"你这个工具", "这个工具怎么用", "这款工具", "这款软件", "这个产品",
+	)
+}
+
+func buildAgentPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem) string {
 	var b strings.Builder
 	b.WriteString("当前应用知识：\n")
 	for _, item := range knowledge {
@@ -81,18 +270,23 @@ func buildAgentPrompt(req AgentChatRequest, knowledge []AgentKnowledgeItem) stri
 	return b.String()
 }
 
-func parseAgentJSON(text string) (AgentChatResponse, error) {
+func parseAgentJSON(text string) (agentapi.ChatResponse, error) {
+	text = extractJSONObject(text)
+	var response agentapi.ChatResponse
+	if err := json.Unmarshal([]byte(text), &response); err != nil {
+		return agentapi.ChatResponse{}, err
+	}
+	return response, nil
+}
+
+func extractJSONObject(text string) string {
 	text = strings.TrimSpace(text)
 	start := strings.Index(text, "{")
 	end := strings.LastIndex(text, "}")
 	if start >= 0 && end > start {
-		text = text[start : end+1]
+		return text[start : end+1]
 	}
-	var response AgentChatResponse
-	if err := json.Unmarshal([]byte(text), &response); err != nil {
-		return AgentChatResponse{}, err
-	}
-	return response, nil
+	return text
 }
 
 func firstConfiguredProvider(providers map[string]config.Provider) (string, config.Provider) {

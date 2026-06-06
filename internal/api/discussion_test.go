@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/discussion"
+	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
 type discussionMockLLM struct {
@@ -25,15 +26,16 @@ type discussionMockLLM struct {
 }
 
 type discussionLLMCall struct {
-	provider string
-	model    string
-	system   string
-	prompt   string
+	provider  string
+	model     string
+	system    string
+	prompt    string
+	maxTokens int
 }
 
 func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, prompt string, maxTokens int) (string, error) {
 	m.mu.Lock()
-	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt, maxTokens: maxTokens})
 	m.mu.Unlock()
 
 	if m.block != nil {
@@ -51,7 +53,7 @@ func (m *discussionMockLLM) Chat(ctx context.Context, provider, model, system, p
 
 func (m *discussionMockLLM) ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {
 	m.mu.Lock()
-	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt})
+	m.calls = append(m.calls, discussionLLMCall{provider: provider, model: model, system: system, prompt: prompt, maxTokens: maxTokens})
 	var chunks []string
 	if len(m.streams) > 0 {
 		chunks = append([]string(nil), m.streams[0]...)
@@ -118,7 +120,7 @@ func (m *discussionMockLLM) lastCalls() []discussionLLMCall {
 }
 
 func TestResolveDiscussionParticipantsKeepsManualParticipants(t *testing.T) {
-	req := StartDiscussionRequest{
+	req := discussion.StartRequest{
 		Participants: []discussion.Participant{
 			{Name: "Manual", Role: "custom", Provider: "manual-provider", Model: "manual-model", System: "manual system"},
 		},
@@ -141,7 +143,7 @@ func TestResolveDiscussionParticipantsFillsManualParticipantDefaults(t *testing.
 			{Name: "ds", DefaultModel: "deepseek-v4-pro", Available: true},
 		},
 	}
-	req := StartDiscussionRequest{
+	req := discussion.StartRequest{
 		Participants: []discussion.Participant{
 			{ID: "architecture_engineer", Name: "架构工程师", Role: "设计模块边界", System: "system"},
 			{ID: "custom-risk", Name: "风险审查", Role: "反方质疑", Provider: "manual", Model: "model", System: "risk"},
@@ -168,7 +170,7 @@ func TestResolveDiscussionParticipantsExpandsPresetWithProviderDefaults(t *testi
 		},
 	}
 	server := &Server{llmClient: llm}
-	req := StartDiscussionRequest{PresetID: "technical_architecture"}
+	req := discussion.StartRequest{PresetID: "technical_architecture"}
 
 	participants, err := server.resolveDiscussionParticipants(req, llm)
 	if err != nil {
@@ -193,7 +195,7 @@ func TestResolveDiscussionParticipantsUsesRequestedProviderDefaultModel(t *testi
 		},
 	}
 	server := &Server{llmClient: llm}
-	req := StartDiscussionRequest{
+	req := discussion.StartRequest{
 		PresetID: "implementation_plan",
 		Provider: "openai",
 	}
@@ -215,9 +217,9 @@ func TestResolveDiscussionParticipantsAppliesAgentModelOverrides(t *testing.T) {
 		},
 	}
 	server := &Server{llmClient: llm}
-	req := StartDiscussionRequest{
+	req := discussion.StartRequest{
 		AgentIDs: []string{"requirements_analyst", "product_analyst"},
-		AgentModels: map[string]AgentModelSelection{
+		AgentModels: map[string]discussion.AgentModelSelection{
 			"requirements_analyst": {Provider: "zdeepseek", Model: "deepseek-reasoner"},
 		},
 	}
@@ -244,9 +246,9 @@ func TestResolveDiscussionParticipantsRejectsAgentModelOverrideWithoutProvider(t
 		},
 	}
 	server := &Server{llmClient: llm}
-	_, err := server.resolveDiscussionParticipants(StartDiscussionRequest{
+	_, err := server.resolveDiscussionParticipants(discussion.StartRequest{
 		AgentIDs: []string{"requirements_analyst"},
-		AgentModels: map[string]AgentModelSelection{
+		AgentModels: map[string]discussion.AgentModelSelection{
 			"requirements_analyst": {Model: "gpt-4o"},
 		},
 	}, llm)
@@ -266,7 +268,7 @@ func TestResolveDiscussionParticipantsRejectsModelWithoutProvider(t *testing.T) 
 		},
 	}
 	server := &Server{}
-	_, err := server.resolveDiscussionParticipants(StartDiscussionRequest{
+	_, err := server.resolveDiscussionParticipants(discussion.StartRequest{
 		PresetID: "implementation_plan",
 		Model:    "gpt-4o",
 	}, llm)
@@ -285,7 +287,7 @@ func TestResolveDiscussionParticipantsRejectsUnavailableProvider(t *testing.T) {
 		},
 	}
 	server := &Server{}
-	_, err := server.resolveDiscussionParticipants(StartDiscussionRequest{
+	_, err := server.resolveDiscussionParticipants(discussion.StartRequest{
 		PresetID: "implementation_plan",
 		Provider: "openai",
 		Model:    "gpt-4o",
@@ -306,7 +308,7 @@ func TestResolveDiscussionParticipantsChoosesStableDefaultProvider(t *testing.T)
 		},
 	}
 	server := &Server{}
-	req := StartDiscussionRequest{PresetID: "implementation_plan"}
+	req := discussion.StartRequest{PresetID: "implementation_plan"}
 
 	participants, err := server.resolveDiscussionParticipants(req, llm)
 	if err != nil {
@@ -329,7 +331,7 @@ func TestResolveDiscussionParticipantsAgentIDsOverridePreset(t *testing.T) {
 		},
 	}
 	server := &Server{llmClient: llm}
-	req := StartDiscussionRequest{
+	req := discussion.StartRequest{
 		PresetID: "technical_architecture",
 		AgentIDs: []string{"risk_assessor", "test_engineer"},
 	}
@@ -348,7 +350,7 @@ func TestResolveDiscussionParticipantsAgentIDsOverridePreset(t *testing.T) {
 
 func TestResolveDiscussionParticipantsRejectsUnknownPreset(t *testing.T) {
 	server := &Server{}
-	_, err := server.resolveDiscussionParticipants(StartDiscussionRequest{PresetID: "missing"}, nil)
+	_, err := server.resolveDiscussionParticipants(discussion.StartRequest{PresetID: "missing"}, nil)
 	if err == nil {
 		t.Fatal("expected unknown preset error")
 	}
@@ -379,6 +381,61 @@ func TestDeleteDiscussionSessionRemovesSession(t *testing.T) {
 	}
 }
 
+func TestDeleteDiscussionSessionRemovesSearchDocument(t *testing.T) {
+	searchStore, err := search.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer searchStore.Close()
+	source := search.Source{
+		ID:      search.NewSourceID(search.SourceApp, "LazyTool 内部数据", ""),
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	if err := searchStore.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{discussionSessions: discussion.NewSessionStore(), searchStore: searchStore}
+	session := server.discussionStore().Save(discussion.DiscussionSession{
+		ID:        "discussion-indexed-delete",
+		Topic:     "冒烟测试讨论",
+		Stage:     discussion.StageDiscussion,
+		Status:    discussion.StatusIdle,
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	})
+	document := search.Document{
+		ID:          search.NewSourceID(search.SourceApp, "lazytool://discussions/"+session.ID, "讨论 冒烟测试讨论"),
+		SourceID:    source.ID,
+		URI:         "lazytool://discussions/" + session.ID,
+		Title:       "讨论 冒烟测试讨论",
+		ContentHash: "hash-discussion-delete",
+		ModifiedAt:  time.Now(),
+	}
+	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+		ID:         "chunk-discussion-delete",
+		DocumentID: document.ID,
+		Text:       "冒烟测试讨论内容",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/discussions/"+session.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE discussion status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	result, err := searchStore.Query(context.Background(), search.QueryRequest{Query: "冒烟测试讨论内容", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Hits) != 0 {
+		t.Fatalf("deleted discussion remained searchable: %#v", result.Hits)
+	}
+}
+
 func TestStreamDiscussionExpandsPreset(t *testing.T) {
 	llm := &discussionMockLLM{
 		providers: []discussion.ProviderInfo{
@@ -397,7 +454,7 @@ func TestStreamDiscussionExpandsPreset(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/stream", body)
 	rec := httptest.NewRecorder()
 
-	server.StreamDiscussion(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -469,7 +526,7 @@ func TestCreateDiscussionArtifactUsesSpecializedAgent(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -519,12 +576,12 @@ func TestCreateDiscussionArtifactParsesStructuredJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var resp DiscussionArtifactResponse
+	var resp discussion.ArtifactResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +600,7 @@ func TestCreateDiscussionArtifactRejectsUnknownType(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/discussions/artifacts", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateDiscussionArtifact(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -706,7 +763,7 @@ func TestDiscussionSessionRunRoundStopsAtWaitingUser(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var actionResp DiscussionStageActionResponse
+	var actionResp discussion.StageActionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &actionResp); err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +899,7 @@ func TestDiscussionStageActionReturnsBeforeRoundCompletes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var actionResp DiscussionStageActionResponse
+	var actionResp discussion.StageActionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &actionResp); err != nil {
 		t.Fatal(err)
 	}
@@ -991,7 +1048,7 @@ func TestDiscussionSessionMessagesSupportMentionScopedRound(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var msgResp DiscussionMessageResponse
+	var msgResp discussion.MessageResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &msgResp); err != nil {
 		t.Fatal(err)
 	}
@@ -1040,7 +1097,7 @@ func TestDiscussionMessageClassificationDetectsStageCommands(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
-	var msgResp DiscussionMessageResponse
+	var msgResp discussion.MessageResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &msgResp); err != nil {
 		t.Fatal(err)
 	}
@@ -1179,7 +1236,7 @@ func findTestArtifact(session discussion.DiscussionSession, artifactType discuss
 	return nil
 }
 
-func postStageAction(t *testing.T, router http.Handler, id, action, clientRequestID string) DiscussionStageActionResponse {
+func postStageAction(t *testing.T, router http.Handler, id, action, clientRequestID string) discussion.StageActionResponse {
 	t.Helper()
 	body := `{"action":"` + action + `","client_request_id":"` + clientRequestID + `"}`
 	rec := httptest.NewRecorder()
@@ -1187,7 +1244,7 @@ func postStageAction(t *testing.T, router http.Handler, id, action, clientReques
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stage action %s status %d body %s", action, rec.Code, rec.Body.String())
 	}
-	var resp DiscussionStageActionResponse
+	var resp discussion.StageActionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -1292,7 +1349,7 @@ func TestDiscussionStageActionEnforcesMaxRounds(t *testing.T) {
 
 // postStageActionExpectingFailure posts a stage action and waits until the
 // background run ends in an error event, returning the initial action response.
-func postStageActionExpectingFailure(t *testing.T, router http.Handler, id, action, clientRequestID string) DiscussionStageActionResponse {
+func postStageActionExpectingFailure(t *testing.T, router http.Handler, id, action, clientRequestID string) discussion.StageActionResponse {
 	t.Helper()
 	body := `{"action":"` + action + `","client_request_id":"` + clientRequestID + `"}`
 	rec := httptest.NewRecorder()
@@ -1300,7 +1357,7 @@ func postStageActionExpectingFailure(t *testing.T, router http.Handler, id, acti
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stage action %s status %d body %s", action, rec.Code, rec.Body.String())
 	}
-	var resp DiscussionStageActionResponse
+	var resp discussion.StageActionResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

@@ -1,157 +1,85 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 )
 
-type StartAgentSessionRequest struct {
-	Executor string `json:"executor"`
-	Workdir  string `json:"workdir"`
-	Prompt   string `json:"prompt"`
-	Mode     string `json:"mode"`
-}
-
-type AgentSessionInputRequest struct {
-	Text string `json:"text"`
-}
-
-type agentSessionBulkResponse struct {
-	Count int `json:"count"`
-}
-
-func (s *Server) ListAgentSessions(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ListAgentSessionSnapshots() ([]agenthost.SessionSnapshot, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return nil, errString("agent session manager is not configured")
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.agentSessions.List())
+	return s.agentSessions.List(), nil
 }
 
-func (s *Server) StartAgentSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) StartAgentSessionSnapshot(req agenthost.StartRequest) (agenthost.SessionSnapshot, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return agenthost.SessionSnapshot{}, errString("agent session manager is not configured")
 	}
-	var req StartAgentSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	session, err := s.agentSessions.Start(agenthost.StartRequest{
-		Executor: req.Executor,
-		Workdir:  req.Workdir,
-		Prompt:   req.Prompt,
-		Mode:     agenthost.SessionMode(req.Mode),
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(session)
+	return s.agentSessions.Start(req)
 }
 
-func (s *Server) GetAgentSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) GetAgentSessionSnapshot(id string) (agenthost.SessionSnapshot, bool, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return agenthost.SessionSnapshot{}, false, errString("agent session manager is not configured")
 	}
-	id := chi.URLParam(r, "id")
 	session, ok := s.agentSessions.Get(id)
-	if !ok {
-		http.Error(w, "agent session not found", http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(session)
+	return session, ok, nil
 }
 
-func (s *Server) SendAgentSessionInput(w http.ResponseWriter, r *http.Request) {
+func (s *Server) SendAgentSessionInputText(id, text string) (agenthost.SessionSnapshot, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return agenthost.SessionSnapshot{}, errString("agent session manager is not configured")
 	}
-	var req AgentSessionInputRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	id := chi.URLParam(r, "id")
-	if req.Text == "" {
-		http.Error(w, "input text is required", http.StatusBadRequest)
-		return
-	}
-	if err := s.agentSessions.Input(id, req.Text); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+	if err := s.agentSessions.Input(id, text); err != nil {
+		return agenthost.SessionSnapshot{}, err
 	}
 	session, _ := s.agentSessions.Get(id)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(session)
+	return session, nil
 }
 
-func (s *Server) StopAgentSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) StopAgentSessionSnapshot(id string) (agenthost.SessionSnapshot, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return agenthost.SessionSnapshot{}, errString("agent session manager is not configured")
 	}
-	id := chi.URLParam(r, "id")
 	if err := s.agentSessions.Stop(id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return agenthost.SessionSnapshot{}, err
 	}
 	session, _ := s.agentSessions.Get(id)
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(session)
+	return session, nil
 }
 
-func (s *Server) StopAllAgentSessions(w http.ResponseWriter, r *http.Request) {
+func (s *Server) StopAllAgentSessionSnapshots() (int, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return 0, errString("agent session manager is not configured")
 	}
-	count := s.agentSessions.StopAll()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(agentSessionBulkResponse{Count: count})
+	return s.agentSessions.StopAll(), nil
 }
 
-func (s *Server) RemoveAgentSession(w http.ResponseWriter, r *http.Request) {
+func (s *Server) RemoveAgentSessionSnapshot(id string) (agenthost.SessionSnapshot, bool, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return agenthost.SessionSnapshot{}, false, errString("agent session manager is not configured")
 	}
-	id := chi.URLParam(r, "id")
 	session, ok := s.agentSessions.Get(id)
 	if !ok {
-		http.Error(w, "agent session not found", http.StatusNotFound)
-		return
+		return agenthost.SessionSnapshot{}, false, nil
 	}
 	if err := s.agentSessions.Remove(id); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return agenthost.SessionSnapshot{}, false, err
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(session)
+	return session, true, nil
 }
 
-func (s *Server) ClearEndedAgentSessions(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ClearEndedAgentSessionSnapshots() (int, error) {
 	if s.agentSessions == nil {
-		http.Error(w, "agent session manager is not configured", http.StatusInternalServerError)
-		return
+		return 0, errString("agent session manager is not configured")
 	}
-	count := s.agentSessions.ClearEnded()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(agentSessionBulkResponse{Count: count})
+	return s.agentSessions.ClearEnded(), nil
 }
 
 func (s *Server) forwardAgentSessionEvent(event agenthost.Event) {

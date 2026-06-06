@@ -43,6 +43,11 @@ public struct SettingsView: View {
     @State private var automationError: String?
     @State private var isLoadingAutomation = false
     @State private var automationLoadToken = 0
+    @State private var researchConfig = ResearchConfig()
+    @State private var isLoadingResearchConfig = false
+    @State private var isSavingResearchConfig = false
+    @State private var researchConfigError: String?
+    @State private var researchConfigNotice: String?
 
     public init(section: SettingsCategory, apiClient: APIClient) {
         self.section = section
@@ -64,6 +69,9 @@ public struct SettingsView: View {
             }
             if section == .general || section == .notifications {
                 await loadAutomationData()
+            }
+            if section == .backend {
+                await loadResearchConfig()
             }
         }
     }
@@ -152,32 +160,48 @@ public struct SettingsView: View {
     }
 
     private var backendSection: some View {
-        settingsPanel("服务") {
-            settingsRow("HTTP API", detail: "客户端连接地址") {
-                Text(apiClient.baseURL)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(width: 240, alignment: .trailing)
-            }
+        VStack(alignment: .leading, spacing: 18) {
+            settingsPanel("服务") {
+                settingsRow("HTTP API", detail: "客户端连接地址") {
+                    Text(apiClient.baseURL)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(width: 240, alignment: .trailing)
+                }
 
-            StyledTextInput(
-                title: "服务端口",
-                help: "Go 后端监听端口",
-                placeholder: "8080",
-                text: $goServerPort,
-                width: 160
-            )
+                StyledTextInput(
+                    title: "服务端口",
+                    help: "Go 后端监听端口",
+                    placeholder: "8080",
+                    text: $goServerPort,
+                    width: 160
+                )
 
-            settingsRow("日志级别", detail: "运行日志输出") {
+                settingsRow("日志级别", detail: "运行日志输出") {
+                    LogLevelPicker(selection: $logLevel)
+                }
+
                 HStack(spacing: 8) {
-                    ForEach(["debug", "info", "warn", "error"], id: \.self) { level in
-                        PillButton(title: level, isSelected: logLevel == level) {
-                            logLevel = level
-                        }
+                    HStack(spacing: 4) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textTertiary)
+                        Text("修改后需重启服务才能生效")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    Spacer()
+                    GhostButton(title: "重启服务", icon: "arrow.clockwise") {
+                        // TODO: restart server
                     }
                 }
+                .padding(.top, 4)
+            }
+
+            settingsPanel("联网研究预算") {
+                researchConfigBlock
             }
         }
     }
@@ -209,6 +233,119 @@ public struct SettingsView: View {
                 placeholder: "https://...",
                 text: $webhookURL
             )
+        }
+    }
+
+    private var researchConfigBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("搜索、读取、并发和综合输出上限")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("深度联网搜索开启时使用深度预算；并发控制同时影响 query 搜索和网页读取。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                StatusPill("深度并发 \(researchConfig.deepBudget.maxConcurrency)", color: Theme.textTertiary, icon: "rectangle.3.group")
+                IconActionButton(icon: "arrow.clockwise", help: "刷新联网研究预算", isLoading: isLoadingResearchConfig) {
+                    Task { await loadResearchConfig() }
+                }
+                .disabled(isLoadingResearchConfig || isSavingResearchConfig)
+            }
+
+            if let researchConfigError {
+                statusMessage(researchConfigError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+            }
+            if let researchConfigNotice {
+                statusMessage(researchConfigNotice, color: Theme.success, icon: "checkmark.circle.fill")
+            }
+
+            if isLoadingResearchConfig {
+                compactLoadingState("加载联网研究预算")
+            } else {
+                researchBudgetEditor(
+                    title: "常规联网搜索",
+                    subtitle: "未开启深度检索时使用",
+                    budget: $researchConfig.budget
+                )
+                researchBudgetEditor(
+                    title: "深度联网搜索",
+                    subtitle: "同时开启“深度搜索”和“联网搜索”时使用",
+                    budget: $researchConfig.deepBudget
+                )
+                researchConfigActions
+            }
+        }
+    }
+
+    private func researchBudgetEditor(title: String, subtitle: String, budget: Binding<ResearchBudgetConfig>) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("搜索与读取")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 4)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                    ResearchBudgetStepper(title: "Query", detail: "最多规划和执行的查询组", value: budget.maxQueries, range: 1...32)
+                    ResearchBudgetStepper(title: "候选", detail: "跨来源保留的搜索候选", value: budget.maxSearchResults, range: 1...200)
+                    ResearchBudgetStepper(title: "读取", detail: "最多读取网页/文档数量", value: budget.maxFetches, range: 1...80)
+                    ResearchBudgetStepper(title: "并发", detail: "搜索和读取的最大并行数", value: budget.maxConcurrency, range: 1...24)
+                }
+            }
+
+            Divider()
+                .background(Theme.separator)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("输出与资源")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 4)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ResearchBudgetStepper(title: "超时", detail: "单次联网研究最长秒数", value: budget.maxRunSeconds, range: 10...900, step: 10, suffix: "s")
+                    ResearchBudgetStepper(title: "Token", detail: "综合输出和证据摘录预算", value: budget.maxTokens, range: 1200...128000, step: 2000)
+                    ResearchBudgetStepper(title: "Provider", detail: "最多调用多少个搜索 provider", value: budget.providerQuota, range: 1...32)
+                }
+            }
+        }
+        .padding(12)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var researchConfigActions: some View {
+        HStack(spacing: 8) {
+            GhostButton(title: "恢复默认", icon: "arrow.counterclockwise") {
+                researchConfig = ResearchConfig()
+                researchConfigNotice = nil
+                researchConfigError = nil
+            }
+            .disabled(isSavingResearchConfig)
+
+            Spacer()
+
+            PrimaryActionButton(title: isSavingResearchConfig ? "保存中" : "保存预算", icon: "checkmark") {
+                Task { await saveResearchConfig() }
+            }
+            .disabled(isSavingResearchConfig || isLoadingResearchConfig)
         }
     }
 
@@ -1113,6 +1250,37 @@ public struct SettingsView: View {
     }
 
     @MainActor
+    private func loadResearchConfig() async {
+        guard !isLoadingResearchConfig else { return }
+        isLoadingResearchConfig = true
+        researchConfigError = nil
+        researchConfigNotice = nil
+        defer { isLoadingResearchConfig = false }
+
+        do {
+            researchConfig = try await apiClient.fetchResearchConfig()
+        } catch {
+            researchConfigError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func saveResearchConfig() async {
+        guard !isSavingResearchConfig else { return }
+        isSavingResearchConfig = true
+        researchConfigError = nil
+        researchConfigNotice = nil
+        defer { isSavingResearchConfig = false }
+
+        do {
+            researchConfig = try await apiClient.updateResearchConfig(researchConfig)
+            researchConfigNotice = "已保存联网研究预算"
+        } catch {
+            researchConfigError = error.localizedDescription
+        }
+    }
+
+    @MainActor
     private func loadProviders() async {
         isLoadingProviders = true
         apiError = nil
@@ -1436,6 +1604,86 @@ private struct StyledTextArea: View {
     }
 }
 
+private struct ResearchBudgetStepper: View {
+    let title: String
+    let detail: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var step = 1
+    var suffix = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(detail)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Text("\(value)\(suffix)")
+                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.primary)
+                    .frame(minWidth: 58, alignment: .trailing)
+            }
+
+            Stepper("", value: $value, in: range, step: step)
+                .labelsHidden()
+                .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
+private struct LogLevelPicker: View {
+    @Binding var selection: String
+    private let levels = ["debug", "info", "warn", "error"]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(levels, id: \.self) { level in
+                let isSelected = selection == level
+                Button(action: { selection = level }) {
+                    Text(level)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? .white : Theme.textSecondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(isSelected ? Theme.primary : Color.clear)
+                }
+                .buttonStyle(.plain)
+                .clipShape(
+                    UnevenRoundedRectangle(
+                        topLeadingRadius: level == levels.first ? 8 : 0,
+                        bottomLeadingRadius: level == levels.first ? 8 : 0,
+                        bottomTrailingRadius: level == levels.last ? 8 : 0,
+                        topTrailingRadius: level == levels.last ? 8 : 0,
+                        style: .continuous
+                    )
+                )
+                .animation(.easeInOut(duration: 0.15), value: isSelected)
+            }
+        }
+        .background(Theme.hoverBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
 private struct PillButton: View {
     enum Role {
         case normal
@@ -1450,7 +1698,7 @@ private struct PillButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(foreground)
                 .padding(.horizontal, 12)
                 .frame(height: 30)
@@ -1458,10 +1706,12 @@ private struct PillButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(border, lineWidth: Theme.hairline)
+                        .stroke(border, lineWidth: isSelected ? 0 : Theme.hairline)
                 }
         }
         .buttonStyle(.plain)
+        .scaleEffect(isSelected ? 1.02 : 1.0)
+        .animation(.easeInOut(duration: 0.15), value: isSelected)
     }
 
     private var foreground: Color {

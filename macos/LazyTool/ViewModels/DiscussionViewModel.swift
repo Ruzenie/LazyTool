@@ -48,6 +48,19 @@ public final class DiscussionViewModel {
     }
 
     @MainActor
+    public func revealDiscussionSession(id: String) async {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let session = try await apiClient.fetchDiscussionSession(id: trimmed)
+            applySession(session, insertAtTop: true)
+            isCreatingDiscussion = false
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
     public func createDefaultDiscussion(topic: String, maxRounds: Int = 3) async {
         let trimmedTopic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTopic.isEmpty else {

@@ -1,6 +1,9 @@
 package core
 
 import (
+	"net/url"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -29,7 +32,7 @@ type Store struct {
 }
 
 func NewStore(dsn string) (*Store, error) {
-	db, err := sqlx.Open("sqlite", dsn)
+	db, err := sqlx.Open("sqlite", sqliteDSN(dsn))
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +53,17 @@ func NewStore(dsn string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+func sqliteDSN(dsn string) string {
+	trimmed := strings.TrimSpace(dsn)
+	if trimmed == "" || trimmed == ":memory:" || strings.HasPrefix(trimmed, "file:") {
+		return dsn
+	}
+	if !filepath.IsAbs(trimmed) {
+		return dsn
+	}
+	return (&url.URL{Scheme: "file", Path: trimmed}).String()
+}
 
 func (s *Store) SaveDevice(d Device) error {
 	_, err := s.db.NamedExec(`INSERT OR REPLACE INTO devices (id, name, platform, status, meta, last_seen)

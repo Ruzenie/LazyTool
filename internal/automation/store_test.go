@@ -39,6 +39,30 @@ func TestStoreRejectsExpiredPreview(t *testing.T) {
 	if _, ok := store.GetPreview("expired"); ok {
 		t.Fatal("expired preview should not be returned")
 	}
+	if _, ok := store.GetPreviewRaw("expired"); ok {
+		t.Fatal("expired preview should be removed after lookup")
+	}
+}
+
+func TestStoreGetPreviewRequiresExactID(t *testing.T) {
+	store := NewStore(t.TempDir())
+	store.SavePreview(Preview{
+		ID:        "preview-1",
+		Action:    "browser.open_url",
+		DeviceID:  "local-mac",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+
+	if _, ok := store.GetPreview("preview-1 "); ok {
+		t.Fatal("preview id with trailing whitespace should not match")
+	}
+	if _, ok := store.GetPreview("preview"); ok {
+		t.Fatal("partial preview id should not match")
+	}
+	if _, ok := store.GetPreview("preview-1"); !ok {
+		t.Fatal("exact preview id should match")
+	}
 }
 
 func TestWhitelistRoundTrip(t *testing.T) {

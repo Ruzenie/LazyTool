@@ -43,8 +43,20 @@ func TestListToolsReturnsDefaults(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Tools) != 5 {
-		t.Fatalf("expected 5 tools, got %#v", resp.Tools)
+	if len(resp.Tools) == 0 {
+		t.Fatalf("expected default tools, got none")
+	}
+	present := map[string]bool{}
+	for _, tool := range resp.Tools {
+		present[tool.Name] = true
+	}
+	for _, name := range []string{
+		"browser.open_url", "macos.open_app", "dev.run_cli_task",
+		"search.local", "search.web",
+	} {
+		if !present[name] {
+			t.Fatalf("expected default tool %q to be registered, got %#v", name, resp.Tools)
+		}
 	}
 }
 

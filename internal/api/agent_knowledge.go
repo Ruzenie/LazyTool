@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
 	"time"
 
@@ -17,12 +18,16 @@ type deviceMetaApp struct {
 }
 
 type deviceMetaProcess struct {
-	Name    string
-	Command string
-	Args    string
-	PID     int
-	Kind    string
-	IsAgent bool
+	Name          string
+	Command       string
+	Args          string
+	WorkingDir    string
+	PID           int
+	PPID          int
+	Kind          string
+	CPUPercent    float64
+	MemoryPercent float64
+	IsAgent       bool
 }
 
 type deviceMeta struct {
@@ -36,23 +41,21 @@ func parseDeviceMeta(raw string) deviceMeta {
 	return meta
 }
 
-func (s *Server) agentKnowledge() []AgentKnowledgeItem {
-	items := []AgentKnowledgeItem{
-		{Title: "导航页面", Content: "首页、设备监控、规则管理、讨论室、任务历史、设置。"},
-		{Title: "设置分类", Content: "通用设置、API 设置、后端服务、通知设置、关于。"},
-		{Title: "应用控制动作", Content: "可跳转页面、打开设置分类、刷新设备/任务/Agent 会话、进入规则创建、进入新建讨论、按 PID 终止进程、启动 codex/claude-code/opencode 托管会话。"},
-		{Title: "讨论室工作流", Content: "讨论室可新建讨论，为多个 AI 分配名称、职责、provider、model 和 system prompt，运行后展示多轮观点、共识分数和执行方案。"},
-		{Title: "文档知识系统", Content: "当前版本使用应用状态和内置功能说明作为检索上下文；后续可接入文件索引、向量库和权限系统。"},
+func (s *Server) agentKnowledge() []agentapi.KnowledgeItem {
+	items := []agentapi.KnowledgeItem{
+		{Title: "导航页面", Content: "首页、设备、规则、讨论室、任务、设置。"},
+		{Title: "应用控制", Content: "支持页面跳转、设置分类、设备/任务/Agent 刷新、讨论创建、托管会话启动、进程确认终止。"},
+		{Title: "搜索设置", Content: "搜索源和检索模式在设置的知识库区域。AI 查询理解独立于深度检索；深度检索用于文件正文、向量和重排。"},
 	}
 
 	if summary := s.cachedDeviceSummary(); summary != "" {
-		items = append(items, AgentKnowledgeItem{
+		items = append(items, agentapi.KnowledgeItem{
 			Title:   "设备状态",
 			Content: summary,
 		})
 	}
 	if tasks, err := s.store.ListTaskResults(8); err == nil {
-		items = append(items, AgentKnowledgeItem{
+		items = append(items, agentapi.KnowledgeItem{
 			Title:   "最近任务",
 			Content: summarizeTasks(tasks),
 		})
@@ -62,9 +65,9 @@ func (s *Server) agentKnowledge() []AgentKnowledgeItem {
 	providerName, _, model := configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
 	s.cfgMu.RUnlock()
 	if providerName == "" {
-		items = append(items, AgentKnowledgeItem{Title: "模型配置", Content: "尚未单独配置应用驱动 AI，系统会使用本地规则执行基础应用控制。"})
+		items = append(items, agentapi.KnowledgeItem{Title: "模型配置", Content: "尚未单独配置应用驱动 AI，系统会使用本地规则执行基础应用控制。"})
 	} else {
-		items = append(items, AgentKnowledgeItem{Title: "模型配置", Content: fmt.Sprintf("应用驱动 AI 使用 provider：%s，model：%s。", providerName, model)})
+		items = append(items, agentapi.KnowledgeItem{Title: "模型配置", Content: fmt.Sprintf("应用驱动 AI 使用 provider：%s，model：%s。", providerName, model)})
 	}
 	return items
 }

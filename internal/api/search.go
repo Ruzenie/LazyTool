@@ -1,0 +1,659 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
+	"github.com/ruzenie/lazy-tool/internal/search"
+)
+
+func (s *Server) searchService() *search.Store {
+	return s.searchStore
+}
+
+func (s *Server) SearchConfigSnapshot() config.SearchConfig {
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.cfg == nil {
+		return config.SearchConfig{}
+	}
+	return s.cfg.Search
+}
+
+func (s *Server) UpdateSearchConfigSnapshot(req config.SearchConfig) (config.SearchConfig, error) {
+	if s.cfg == nil || s.cfgPath == "" {
+		return config.SearchConfig{}, errString("config is not writable")
+	}
+	if req.DeepSearchEnabled && req.EmbeddingProvider != "" {
+		s.cfgMu.RLock()
+		provider, ok := s.cfg.Providers[req.EmbeddingProvider]
+		s.cfgMu.RUnlock()
+		if !ok {
+			return config.SearchConfig{}, errString("embedding provider not found")
+		}
+		if strings.TrimSpace(provider.APIKey) == "" {
+			return config.SearchConfig{}, errString("embedding provider has no API key")
+		}
+		if req.EmbeddingModel == "" {
+			return config.SearchConfig{}, errString("embedding model is required")
+		}
+	}
+
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.cfg.Search = req
+	if err := config.Save(s.cfgPath, s.cfg); err != nil {
+		return config.SearchConfig{}, err
+	}
+	return s.cfg.Search, nil
+}
+
+func (s *Server) ensureDefaultAppSearchSource(store *search.Store) (search.Source, error) {
+	id := search.NewSourceID(search.SourceApp, "LazyTool 内部数据", "")
+	if existing, ok, err := store.GetSource(id); err != nil || ok {
+		return existing, err
+	}
+	source := search.Source{
+		ID:      id,
+		Type:    search.SourceApp,
+		Title:   "LazyTool 内部数据",
+		Enabled: true,
+		Status:  search.SourceStatusIdle,
+	}
+	return source, store.UpsertSource(source)
+}
+
+func (s *Server) ListSearchSourceSnapshots() ([]search.Source, error) {
+	store := s.searchService()
+	if store == nil {
+		return nil, errString("search store is not configured")
+	}
+	if _, err := s.ensureDefaultAppSearchSource(store); err != nil {
+		return nil, err
+	}
+	sources, err := store.ListSources()
+	if err != nil {
+		return nil, err
+	}
+	return sources, nil
+}
+
+func (s *Server) CreateSearchSourceSnapshot(source search.Source) (search.Source, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.Source{}, errString("search store is not configured")
+	}
+	if err := store.UpsertSource(source); err != nil {
+		return search.Source{}, err
+	}
+	return source, nil
+}
+
+func (s *Server) UpdateSearchSourceSnapshot(source search.Source) (search.Source, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.Source{}, errString("search store is not configured")
+	}
+	if err := store.UpsertSource(source); err != nil {
+		return search.Source{}, err
+	}
+	return source, nil
+}
+
+func (s *Server) DeleteSearchSourceSnapshot(id string) (bool, error) {
+	store := s.searchService()
+	if store == nil {
+		return false, errString("search store is not configured")
+	}
+	return store.DeleteSource(id)
+}
+
+func (s *Server) IndexSearchSourceSnapshot(ctx context.Context, sourceID string) (search.IndexResult, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.IndexResult{}, errString("search store is not configured")
+	}
+	sources, err := store.ListSources()
+	if err != nil {
+		return search.IndexResult{}, err
+	}
+	var selected []search.Source
+	for _, source := range sources {
+		if sourceID == "" || source.ID == sourceID {
+			selected = append(selected, source)
+		}
+	}
+	if len(selected) == 0 {
+		return search.IndexResult{}, errString("source not found")
+	}
+	total := search.IndexResult{}
+	indexer := search.NewFolderIndexer(store)
+	for _, source := range selected {
+		if !source.Enabled {
+			continue
+		}
+		var result search.IndexResult
+		switch source.Type {
+		case search.SourceFolder:
+			result, err = indexer.Index(ctx, source)
+		case search.SourceApp:
+			result, err = s.indexAppSearchSource(ctx, store, source)
+		default:
+			continue
+		}
+		if err != nil {
+			return search.IndexResult{}, err
+		}
+		total.IndexedDocuments += result.IndexedDocuments
+		total.SkippedDocuments += result.SkippedDocuments
+		total.IndexedChunks += result.IndexedChunks
+	}
+	return total, nil
+}
+
+func (s *Server) QuerySearch(ctx context.Context, req search.QueryRequest) (search.QueryResponse, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.QueryResponse{}, errString("search store is not configured")
+	}
+	return s.querySearch(ctx, store, req)
+}
+
+type querySearchOptions struct {
+	deriveBodyContentFromDeepConfig bool
+}
+
+func (s *Server) querySearch(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
+	return s.querySearchWithOptions(ctx, store, req, querySearchOptions{deriveBodyContentFromDeepConfig: true})
+}
+
+func (s *Server) querySearchPlanned(ctx context.Context, store *search.Store, req search.QueryRequest) (search.QueryResponse, error) {
+	return s.querySearchWithOptions(ctx, store, req, querySearchOptions{})
+}
+
+func (s *Server) querySearchWithOptions(ctx context.Context, store *search.Store, req search.QueryRequest, opts querySearchOptions) (search.QueryResponse, error) {
+	// Standard public search matches paths/file names only; deep search additionally
+	// reaches into indexed file body text. Planned agent search passes explicit
+	// BodyContent values per stage, so it must not derive BodyContent here.
+	if !req.BodyContent && opts.deriveBodyContentFromDeepConfig && s.deepSearchEnabled() {
+		req.BodyContent = true
+	}
+	queries := s.searchQueries(ctx, req.Query)
+	if len(queries) <= 1 {
+		return store.Query(ctx, req)
+	}
+	return queryExpandedSearch(ctx, store, req, queries)
+}
+
+func (s *Server) searchQueries(ctx context.Context, query string) []string {
+	queries := []string{strings.TrimSpace(query)}
+	if !s.aiQueryExpansionEnabled() {
+		return compactSearchQueries(queries)
+	}
+	queries = append(queries, s.llmSearchQueryExpansion(ctx, query)...)
+	return compactSearchQueries(queries)
+}
+
+func queryExpandedSearch(ctx context.Context, store *search.Store, req search.QueryRequest, queries []string) (search.QueryResponse, error) {
+	start := time.Now()
+	limit := req.Limit
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	seenHits := map[string]bool{}
+	seenMedia := map[string]bool{}
+	hits := []search.Hit{}
+	media := []search.MediaResult{}
+	var firstErr error
+	for _, query := range prioritizedExpandedQueries(queries) {
+		expandedReq := req
+		expandedReq.Query = query
+		expandedReq.Limit = limit
+		if expandedReq.Limit < 12 {
+			expandedReq.Limit = 12
+		}
+		result, err := store.Query(ctx, expandedReq)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		for _, hit := range result.Hits {
+			key := hit.CitationID
+			if key == "" {
+				key = hit.ChunkID
+			}
+			if key == "" || seenHits[key] {
+				continue
+			}
+			seenHits[key] = true
+			hits = append(hits, hit)
+		}
+		for _, item := range result.Media {
+			key := item.ID
+			if key == "" {
+				key = item.MediaURL + item.Base64Data
+			}
+			if key == "" || seenMedia[key] {
+				continue
+			}
+			seenMedia[key] = true
+			media = append(media, item)
+		}
+	}
+	if len(hits) == 0 && firstErr != nil {
+		return search.QueryResponse{}, firstErr
+	}
+	rankExpandedHits(queries, hits)
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	choices := search.BuildChoices(hits)
+	return search.QueryResponse{
+		Hits:           hits,
+		Choices:        choices,
+		NeedsSelection: queryNeedsSelection(req, hits, choices),
+		Media:          media,
+		LatencyMS:      time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func rankExpandedHits(queries []string, hits []search.Hit) {
+	if len(hits) < 2 {
+		return
+	}
+	terms := expandedRankTerms(queries)
+	sort.SliceStable(hits, func(i, j int) bool {
+		left := expandedHitRank(hits[i], terms)
+		right := expandedHitRank(hits[j], terms)
+		if left != right {
+			return left > right
+		}
+		return hits[i].Score < hits[j].Score
+	})
+}
+
+func expandedRankTerms(queries []string) []string {
+	terms := []string{}
+	for _, query := range queries {
+		terms = append(terms, query)
+		terms = append(terms, searchTermHints(query)...)
+	}
+	return compactSearchQueries(terms)
+}
+
+func expandedHitRank(hit search.Hit, terms []string) int {
+	rank := 0
+	title := strings.ToLower(hit.Title)
+	path := strings.ToLower(hit.RelativePath)
+	snippet := strings.ToLower(hit.Snippet)
+	matchedTerms := 0
+	for _, term := range terms {
+		term = strings.ToLower(strings.TrimSpace(term))
+		if term == "" {
+			continue
+		}
+		matched := true
+		switch {
+		case title == term || path == term:
+			rank += 120
+		case strings.Contains(path, term):
+			rank += 80
+		case strings.Contains(title, term):
+			rank += 65
+		case strings.Contains(snippet, term):
+			rank += 35
+		default:
+			matched = false
+		}
+		if matched {
+			matchedTerms++
+		}
+	}
+	rank += matchedTerms * 500
+	return rank
+}
+
+func searchTermHints(query string) []string {
+	return search.CompoundObjectTerms(query)
+}
+
+func prioritizedExpandedQueries(queries []string) []string {
+	queries = compactSearchQueries(queries)
+	if len(queries) <= 1 {
+		return queries
+	}
+	prioritized := make([]string, 0, len(queries))
+	prioritized = append(prioritized, queries[1:]...)
+	prioritized = append(prioritized, queries[0])
+	return prioritized
+}
+
+func queryNeedsSelection(req search.QueryRequest, hits []search.Hit, choices []search.SearchChoice) bool {
+	if strings.TrimSpace(req.DocumentID) != "" || strings.TrimSpace(req.PathPrefix) != "" {
+		return false
+	}
+	if len(hits) > 0 && hits[0].SourceType != string(search.SourceFolder) {
+		return false
+	}
+	return len(choices) > 1
+}
+
+func compactSearchQueries(values []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, value)
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) BuildSearchAnswer(query string, hits []search.Hit) search.AnswerResponse {
+	return searchAnswerResponse(query, hits)
+}
+
+func (s *Server) RecordSearchFeedback(feedback search.Feedback) (search.Feedback, error) {
+	store := s.searchService()
+	if store == nil {
+		return search.Feedback{}, errString("search store is not configured")
+	}
+	if strings.TrimSpace(feedback.QueryLogID) == "" || strings.TrimSpace(feedback.Rating) == "" {
+		return search.Feedback{}, errString("query_log_id and rating are required")
+	}
+	return store.RecordFeedback(feedback)
+}
+
+func searchAnswerResponse(query string, hits []search.Hit) search.AnswerResponse {
+	if len(hits) == 0 {
+		return search.AnswerResponse{
+			Answer:    "没有找到足够证据，无法可靠回答这个问题。",
+			Citations: []search.Citation{},
+		}
+	}
+	citations := make([]search.Citation, 0, len(hits))
+	for _, hit := range hits {
+		citations = append(citations, search.Citation{
+			CitationID: hit.CitationID,
+			Title:      hit.Title,
+			URI:        hit.URI,
+			Snippet:    hit.Snippet,
+		})
+	}
+	return search.AnswerResponse{
+		Answer:    groundedAnswer(query, citations),
+		Citations: citations,
+	}
+}
+
+func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, source search.Source) (search.IndexResult, error) {
+	result := search.IndexResult{}
+	now := time.Now().UTC()
+	seenURIs := map[string]bool{}
+	for _, doc := range s.appSearchDocuments(now) {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		seenURIs[doc.URI] = true
+		documentID := search.NewSourceID(search.SourceApp, doc.URI, doc.Title)
+		document := search.Document{
+			ID:          documentID,
+			SourceID:    source.ID,
+			URI:         doc.URI,
+			Title:       doc.Title,
+			ContentHash: appContentHash(doc.Content),
+			ModifiedAt:  doc.ModifiedAt,
+			Metadata:    doc.Metadata,
+		}
+		if existing, ok, err := store.DocumentBySourceURI(source.ID, doc.URI); err != nil {
+			return result, err
+		} else if ok && existing.ContentHash == document.ContentHash && existing.ModifiedAt.Equal(document.ModifiedAt) {
+			result.SkippedDocuments++
+			continue
+		}
+		chunks := search.ChunkText(documentID, doc.Content)
+		if len(chunks) == 0 {
+			continue
+		}
+		if err := store.ReplaceDocument(document, chunks); err != nil {
+			return result, err
+		}
+		result.IndexedDocuments++
+		result.IndexedChunks += len(chunks)
+	}
+	if _, err := store.DeleteDocumentsExcept(source.ID, seenURIs); err != nil {
+		return result, err
+	}
+	source.LastIndexedAt = &now
+	source.Status = search.SourceStatusIdle
+	if err := store.UpsertSource(source); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func (s *Server) deleteSearchDocument(sourceType search.SourceType, uri string) {
+	if s == nil || s.searchStore == nil {
+		return
+	}
+	source, ok, err := s.findSearchSource(sourceType, "LazyTool 内部数据", "")
+	if err != nil || !ok {
+		return
+	}
+	_, _ = s.searchStore.DeleteDocumentBySourceURI(source.ID, uri)
+}
+
+func (s *Server) findSearchSource(sourceType search.SourceType, title, path string) (search.Source, bool, error) {
+	if s == nil || s.searchStore == nil {
+		return search.Source{}, false, nil
+	}
+	return s.searchStore.GetSource(search.NewSourceID(sourceType, title, path))
+}
+
+type appSearchDocument struct {
+	URI        string
+	Title      string
+	Content    string
+	ModifiedAt time.Time
+	Metadata   string
+}
+
+func (s *Server) appSearchDocuments(now time.Time) []appSearchDocument {
+	documents := []appSearchDocument{}
+	for _, item := range s.safeAgentKnowledge() {
+		documents = append(documents, appSearchDocument{
+			URI:        "lazytool://knowledge/" + search.NewSourceID(search.SourceApp, item.Title, item.Content),
+			Title:      item.Title,
+			Content:    item.Content,
+			ModifiedAt: now,
+			Metadata:   `{"type":"knowledge"}`,
+		})
+	}
+	if s.store != nil {
+		if devices, err := s.store.ListDevices(); err == nil {
+			for _, device := range devices {
+				documents = append(documents, appDeviceDocument(device, now))
+			}
+		}
+		if tasks, err := s.store.ListTaskResults(50); err == nil {
+			for _, task := range tasks {
+				content := fmt.Sprintf("任务 ID：%s\n状态：%s\n输出：%s", task.TaskID, task.Status, task.Output)
+				documents = append(documents, appSearchDocument{
+					URI:        "lazytool://tasks/" + task.TaskID,
+					Title:      "任务 " + task.TaskID,
+					Content:    content,
+					ModifiedAt: appTaskTime(task, now),
+					Metadata:   `{"type":"task"}`,
+				})
+			}
+		}
+	}
+	if s.discussionSessions != nil {
+		for _, session := range s.discussionSessions.List() {
+			documents = append(documents, appDiscussionDocuments(session, now)...)
+		}
+	}
+	return documents
+}
+
+func appDeviceDocument(device core.Device, fallback time.Time) appSearchDocument {
+	modified := device.LastSeen
+	if modified.IsZero() {
+		modified = fallback
+	}
+	meta := parseDeviceMeta(device.Meta)
+	var body strings.Builder
+	body.WriteString("设备 ID：")
+	body.WriteString(device.ID)
+	body.WriteString("\n名称：")
+	body.WriteString(device.Name)
+	body.WriteString("\n平台：")
+	body.WriteString(device.Platform)
+	body.WriteString("\n状态：")
+	body.WriteString(device.Status)
+	for _, app := range meta.Apps {
+		body.WriteString("\n运行应用：")
+		body.WriteString(app.Name)
+		if app.BundleID != "" {
+			body.WriteString(" bundle:")
+			body.WriteString(app.BundleID)
+		}
+		if app.PID != 0 {
+			body.WriteString(fmt.Sprintf(" pid:%d", app.PID))
+		}
+		if app.IsFront {
+			body.WriteString(" 前台应用")
+		}
+	}
+	for _, process := range meta.Processes {
+		body.WriteString("\n进程：")
+		body.WriteString(process.Name)
+		if process.PID != 0 {
+			body.WriteString(fmt.Sprintf(" pid:%d", process.PID))
+		}
+		if process.PPID != 0 {
+			body.WriteString(fmt.Sprintf(" ppid:%d", process.PPID))
+		}
+		if process.Kind != "" {
+			body.WriteString(" 类型:")
+			body.WriteString(process.Kind)
+		}
+		if process.Command != "" {
+			body.WriteString(" 命令:")
+			body.WriteString(process.Command)
+		}
+		if process.Args != "" {
+			body.WriteString(" 参数:")
+			body.WriteString(process.Args)
+		}
+		if process.WorkingDir != "" {
+			body.WriteString(" 工作目录:")
+			body.WriteString(process.WorkingDir)
+		}
+		if process.IsAgent {
+			body.WriteString(" AI进程 Agent进程")
+		}
+	}
+	return appSearchDocument{
+		URI:        "lazytool://devices/" + device.ID,
+		Title:      "设备 " + device.Name,
+		Content:    body.String(),
+		ModifiedAt: modified,
+		Metadata:   `{"type":"device"}`,
+	}
+}
+
+func (s *Server) safeAgentKnowledge() []agentapi.KnowledgeItem {
+	if s == nil || s.store == nil || s.cfg == nil {
+		return []agentapi.KnowledgeItem{
+			{Title: "导航页面", Content: "首页、设备、规则、讨论室、任务、设置。"},
+			{Title: "应用控制", Content: "支持页面跳转、设置分类、刷新、讨论创建、托管会话启动、进程确认终止。"},
+		}
+	}
+	return s.agentKnowledge()
+}
+
+func appDiscussionDocuments(session discussion.DiscussionSession, fallback time.Time) []appSearchDocument {
+	modified := session.UpdatedAt
+	if modified.IsZero() {
+		modified = session.CreatedAt
+	}
+	if modified.IsZero() {
+		modified = fallback
+	}
+	var body strings.Builder
+	body.WriteString("讨论主题：")
+	body.WriteString(session.Topic)
+	for _, message := range session.Messages {
+		body.WriteString("\n")
+		body.WriteString(string(message.SenderType))
+		body.WriteString("：")
+		body.WriteString(message.Content)
+	}
+	for _, artifact := range session.Artifacts {
+		body.WriteString("\n产物 ")
+		body.WriteString(string(artifact.Type))
+		body.WriteString("：")
+		body.WriteString(artifact.Content)
+	}
+	return []appSearchDocument{{
+		URI:        "lazytool://discussions/" + session.ID,
+		Title:      "讨论 " + session.Topic,
+		Content:    body.String(),
+		ModifiedAt: modified,
+		Metadata:   `{"type":"discussion"}`,
+	}}
+}
+
+func appTaskTime(task core.TaskResult, fallback time.Time) time.Time {
+	if task.CreatedAt.IsZero() {
+		return fallback
+	}
+	return task.CreatedAt
+}
+
+func appContentHash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+func groundedAnswer(query string, citations []search.Citation) string {
+	if len(citations) == 0 {
+		return "没有找到足够证据，无法可靠回答这个问题。"
+	}
+	var b strings.Builder
+	b.WriteString("找到了 ")
+	b.WriteString(fmt.Sprintf("%d", len(citations)))
+	b.WriteString(" 条相关证据，具体来源见下方引用")
+	for i := range citations {
+		if i > 0 {
+			b.WriteString(" ")
+		}
+		b.WriteString(" [")
+		b.WriteString(fmt.Sprintf("%d", i+1))
+		b.WriteString("]")
+	}
+	b.WriteString("。")
+	return b.String()
+}

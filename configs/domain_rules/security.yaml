@@ -1,0 +1,74 @@
+# Domain Rules — Security
+# Loaded into Layer 3 of SharedKnowledgeBase.
+# Visible to agents with capabilities: security, privacy, permissions, code-review
+# plus all agents via the "general" category.
+rules:
+  - id: SEC-001
+    category: security
+    severity: critical
+    pattern: '(?i)(password|secret|api_?key|token|private_?key)\s*[:=]\s*["''][^"'']{8,}["'']'
+    description: 硬编码的密钥/密码/Token — 攻击者可以通过代码审查或反编译获取
+    fix: 改用环境变量或密钥管理服务（如 AWS Secrets Manager、Vault）
+
+  - id: SEC-002
+    category: security
+    severity: critical
+    pattern: '(AKID|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----)'
+    description: 明文云服务密钥或私钥 — 泄露后攻击者可直接访问云资源
+    fix: 立即轮换密钥，使用环境变量注入
+
+  - id: SEC-003
+    category: security
+    severity: high
+    pattern: 'fmt\.Sprintf\(.*(?:SELECT|INSERT|UPDATE|DELETE)|"(?:SELECT|INSERT|UPDATE|DELETE).*%[sv]'
+    description: SQL 字符串拼接 — 可能导致 SQL 注入攻击
+    fix: 使用参数化查询或 ORM（如 sqlx Named 查询）
+
+  - id: SEC-004
+    category: security
+    severity: high
+    pattern: '(?i)(os\.system|exec\.Command|subprocess\.)'
+    description: 外部命令执行 — 如果参数来自用户输入，可能导致命令注入
+    fix: 对用户输入做严格校验和白名单过滤，避免直接拼接命令参数
+
+  - id: SEC-005
+    category: permissions
+    severity: high
+    pattern: '(?i)(admin|root|sudo|superuser)'
+    description: 特权操作 — 确认是否有越权风险
+    fix: 实现最小权限原则，对特权操作做二次认证
+
+  - id: SEC-006
+    category: security
+    severity: medium
+    pattern: '(?i)(http\.Get|http\.Post)\(.*http://'
+    description: 使用 HTTP 而非 HTTPS — 数据在传输中可能被窃听
+    fix: 改用 HTTPS，并在生产环境强制 TLS
+
+  - id: SEC-007
+    category: privacy
+    severity: high
+    pattern: '(?i)(phone|mobile|id_card|身份证|手机号|银行卡|bank_card)'
+    description: 敏感个人信息 — 需要确认合规要求（如《个人信息保护法》）
+    fix: 敏感数据加密存储，日志脱敏，实现数据删除权
+
+  - id: SEC-008
+    category: security
+    severity: medium
+    pattern: '(?i)cookie.*domain.*='
+    description: Cookie Domain 设置 — 过宽的 domain 可能导致 Cookie 被其他子域劫持
+    fix: 将 Cookie Domain 限制在当前子域
+
+  - id: SEC-009
+    category: security
+    severity: high
+    pattern: 'json\.Marshal\((?!.*error)'
+    description: 错误信息直接返回给客户端 — 可能泄露内部实现细节
+    fix: 包装错误信息，对外返回通用错误，内部日志记录详情
+
+  - id: SEC-010
+    category: general
+    severity: medium
+    pattern: 'TODO|FIXME|HACK'
+    description: 代码中的临时标记 — 可能表示未完成的工作或已知缺陷
+    fix: 为每个 TODO/FIXME 创建跟踪任务，避免遗留

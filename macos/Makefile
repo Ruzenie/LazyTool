@@ -31,6 +31,7 @@ bundle: build-icon build
 	cp $(APP_ICON) $(APP_BUNDLE)/Contents/Resources/AppIcon.icns
 	cp $(APP_MARK) $(APP_BUNDLE)/Contents/Resources/AppMark.png
 	rm -rf $(APP_BUNDLE)/Contents/Resources/AgentAvatars
+	rm -rf $(APP_BUNDLE)/Contents/Resources/data
 	mkdir -p $(APP_BUNDLE)/Contents/Resources/AgentAvatars
 	cp $(APP_AGENT_AVATARS)/*.png $(APP_BUNDLE)/Contents/Resources/AgentAvatars/
 	rm -f $(APP_BUNDLE)/Contents/Resources/AppLogo.png

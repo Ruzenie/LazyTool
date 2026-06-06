@@ -3,6 +3,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -14,6 +15,8 @@ type Config struct {
 	Providers  map[string]Provider     `yaml:"providers"`
 	Agent      AgentConfig             `yaml:"agent"`
 	Discussion DiscussionConfig        `yaml:"discussion"`
+	Search     SearchConfig            `yaml:"search"`
+	Research   ResearchConfig          `yaml:"research"`
 	Notify     map[string]NotifyConfig `yaml:"notify"`
 }
 
@@ -31,8 +34,25 @@ type Provider struct {
 }
 
 type AgentConfig struct {
-	Provider string `yaml:"provider"`
-	Model    string `yaml:"model"`
+	Provider                 string `yaml:"provider" json:"provider"`
+	Model                    string `yaml:"model" json:"model"`
+	RuntimeVersion           string `yaml:"runtime_version" json:"runtime_version"`
+	RuntimeV2Enabled         bool   `yaml:"runtime_v2_enabled" json:"runtime_v2_enabled"`
+	SmartResearchEscalation  *bool  `yaml:"smart_research_escalation" json:"smart_research_escalation"`
+	TurnTimeoutSeconds       int    `yaml:"turn_timeout_seconds" json:"turn_timeout_seconds"`
+	QATimeoutSeconds         int    `yaml:"qa_timeout_seconds" json:"qa_timeout_seconds"`
+	SearchTimeoutSeconds     int    `yaml:"search_timeout_seconds" json:"search_timeout_seconds"`
+	ResearchTimeoutSeconds   int    `yaml:"research_timeout_seconds" json:"research_timeout_seconds"`
+	ActionTimeoutSeconds     int    `yaml:"action_timeout_seconds" json:"action_timeout_seconds"`
+	DiscussionTimeoutSeconds int    `yaml:"discussion_timeout_seconds" json:"discussion_timeout_seconds"`
+}
+
+func (agent AgentConfig) SmartResearchEscalationEnabled() bool {
+	return agent.SmartResearchEscalation == nil || *agent.SmartResearchEscalation
+}
+
+func (agent *AgentConfig) SetSmartResearchEscalation(enabled bool) {
+	agent.SmartResearchEscalation = &enabled
 }
 
 type DiscussionConfig struct {
@@ -41,6 +61,53 @@ type DiscussionConfig struct {
 	ConsensusThresh  float64 `yaml:"consensus_threshold"`
 	JudgeModel       string  `yaml:"judge_model"`
 }
+
+type SearchConfig struct {
+	DeepSearchEnabled     bool   `yaml:"deep_search_enabled" json:"deep_search_enabled"`
+	EmbeddingProvider     string `yaml:"embedding_provider" json:"embedding_provider"`
+	EmbeddingModel        string `yaml:"embedding_model" json:"embedding_model"`
+	RerankEnabled         bool   `yaml:"rerank_enabled" json:"rerank_enabled"`
+	QueryExpansionEnabled bool   `yaml:"query_expansion_enabled" json:"query_expansion_enabled"`
+}
+
+type ResearchConfig struct {
+	SourcePolicy ResearchSourcePolicyConfig `yaml:"source_policy" json:"source_policy"`
+	WebSearch    ResearchWebSearchConfig    `yaml:"web_search" json:"web_search"`
+	Budget       ResearchBudgetConfig       `yaml:"budget" json:"budget"`
+	DeepBudget   ResearchBudgetConfig       `yaml:"deep_budget" json:"deep_budget"`
+}
+
+type ResearchWebSearchConfig struct {
+	Providers        []string `yaml:"providers" json:"providers"`
+	ProxyURL         string   `yaml:"proxy_url" json:"proxy_url"`
+	SearxNGEndpoints []string `yaml:"searxng_endpoints" json:"searxng_endpoints"`
+	BraveAPIKey      string   `yaml:"brave_api_key" json:"brave_api_key"`
+	SerpAPIKey       string   `yaml:"serpapi_key" json:"serpapi_key"`
+	GoogleAPIKey     string   `yaml:"google_api_key" json:"google_api_key"`
+	GoogleCX         string   `yaml:"google_cx" json:"google_cx"`
+}
+
+type ResearchSourcePolicyConfig struct {
+	AllowDomains  []string           `yaml:"allow_domains" json:"allow_domains"`
+	DenyDomains   []string           `yaml:"deny_domains" json:"deny_domains"`
+	BlockUGC      bool               `yaml:"block_ugc" json:"block_ugc"`
+	SourceWeights map[string]float64 `yaml:"source_weights" json:"source_weights"`
+}
+
+type ResearchBudgetConfig struct {
+	MaxQueries       int `yaml:"max_queries" json:"max_queries"`
+	MaxSearchResults int `yaml:"max_search_results" json:"max_search_results"`
+	MaxFetches       int `yaml:"max_fetches" json:"max_fetches"`
+	MaxConcurrency   int `yaml:"max_concurrency" json:"max_concurrency"`
+	MaxRunSeconds    int `yaml:"max_run_seconds" json:"max_run_seconds"`
+	MaxTokens        int `yaml:"max_tokens" json:"max_tokens"`
+	ProviderQuota    int `yaml:"provider_quota" json:"provider_quota"`
+}
+
+const (
+	ResearchMinTokens = 1200
+	ResearchMaxTokens = 128000
+)
 
 type NotifyConfig struct {
 	BotToken string `yaml:"bot_token"`
@@ -70,6 +137,7 @@ func Load(path string) (*Config, error) {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
 	applyDefaults(&cfg)
+	normalizePaths(&cfg, filepath.Dir(path))
 	return &cfg, nil
 }
 
@@ -80,6 +148,9 @@ func Save(path string, cfg *Config) error {
 	if cfg.Notify == nil {
 		cfg.Notify = map[string]NotifyConfig{}
 	}
+	normalizeAgentConfig(&cfg.Agent)
+	normalizeSearchConfig(&cfg.Search)
+	normalizeResearchConfig(&cfg.Research)
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -182,4 +253,237 @@ func applyDefaults(cfg *Config) {
 		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
 	}
+	normalizeAgentConfig(&cfg.Agent)
+	normalizeSearchConfig(&cfg.Search)
+	normalizeResearchConfig(&cfg.Research)
+}
+
+func normalizeAgentConfig(agent *AgentConfig) {
+	if agent == nil {
+		return
+	}
+	agent.Provider = strings.TrimSpace(agent.Provider)
+	agent.Model = strings.TrimSpace(agent.Model)
+	agent.RuntimeVersion = strings.TrimSpace(agent.RuntimeVersion)
+	if agent.RuntimeVersion == "" {
+		agent.RuntimeVersion = "v1"
+	}
+	if agent.SmartResearchEscalation == nil {
+		agent.SetSmartResearchEscalation(true)
+	}
+	if agent.TurnTimeoutSeconds <= 0 {
+		agent.TurnTimeoutSeconds = 60
+	}
+	if agent.QATimeoutSeconds <= 0 {
+		agent.QATimeoutSeconds = 20
+	}
+	if agent.SearchTimeoutSeconds <= 0 {
+		agent.SearchTimeoutSeconds = 15
+	}
+	if agent.ResearchTimeoutSeconds <= 0 {
+		agent.ResearchTimeoutSeconds = 30
+	}
+	if agent.ActionTimeoutSeconds <= 0 {
+		agent.ActionTimeoutSeconds = 10
+	}
+	if agent.DiscussionTimeoutSeconds <= 0 {
+		agent.DiscussionTimeoutSeconds = 10
+	}
+}
+
+func normalizeSearchConfig(search *SearchConfig) {
+	if search == nil {
+		return
+	}
+	search.EmbeddingProvider = strings.TrimSpace(search.EmbeddingProvider)
+	search.EmbeddingModel = strings.TrimSpace(search.EmbeddingModel)
+	if !search.DeepSearchEnabled {
+		search.RerankEnabled = false
+	}
+}
+
+func normalizeResearchConfig(research *ResearchConfig) {
+	NormalizeResearchConfig(research)
+}
+
+func NormalizeResearchConfig(research *ResearchConfig) {
+	if research == nil {
+		return
+	}
+	web := &research.WebSearch
+	web.Providers = normalizeResearchProviderNames(web.Providers)
+	if len(web.Providers) == 0 {
+		web.Providers = []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv", "searxng", "brave", "serpapi", "google_cse"}
+	}
+	web.ProxyURL = strings.TrimSpace(web.ProxyURL)
+	web.SearxNGEndpoints = normalizeResearchEndpoints(web.SearxNGEndpoints)
+	web.BraveAPIKey = strings.TrimSpace(web.BraveAPIKey)
+	web.SerpAPIKey = strings.TrimSpace(web.SerpAPIKey)
+	web.GoogleAPIKey = strings.TrimSpace(web.GoogleAPIKey)
+	web.GoogleCX = strings.TrimSpace(web.GoogleCX)
+
+	policy := &research.SourcePolicy
+	policy.AllowDomains = normalizeResearchDomains(policy.AllowDomains)
+	policy.DenyDomains = normalizeResearchDomains(policy.DenyDomains)
+	if len(policy.SourceWeights) > 0 {
+		weights := map[string]float64{}
+		for sourceType, weight := range policy.SourceWeights {
+			sourceType = strings.ToLower(strings.TrimSpace(sourceType))
+			if sourceType == "" {
+				continue
+			}
+			weights[sourceType] = weight
+		}
+		policy.SourceWeights = weights
+	}
+	research.Budget = NormalizeResearchBudget(research.Budget, DefaultResearchBudget())
+	research.DeepBudget = NormalizeResearchBudget(research.DeepBudget, DefaultDeepResearchBudget())
+}
+
+func DefaultResearchBudget() ResearchBudgetConfig {
+	return ResearchBudgetConfig{
+		MaxQueries:       8,
+		MaxSearchResults: 36,
+		MaxFetches:       16,
+		MaxConcurrency:   6,
+		MaxRunSeconds:    150,
+		MaxTokens:        4000,
+		ProviderQuota:    6,
+	}
+}
+
+func DefaultDeepResearchBudget() ResearchBudgetConfig {
+	return ResearchBudgetConfig{
+		MaxQueries:       12,
+		MaxSearchResults: 60,
+		MaxFetches:       30,
+		MaxConcurrency:   10,
+		MaxRunSeconds:    300,
+		MaxTokens:        8000,
+		ProviderQuota:    10,
+	}
+}
+
+func NormalizeResearchBudget(value, fallback ResearchBudgetConfig) ResearchBudgetConfig {
+	if value.MaxQueries <= 0 {
+		value.MaxQueries = fallback.MaxQueries
+	}
+	if value.MaxSearchResults <= 0 {
+		value.MaxSearchResults = fallback.MaxSearchResults
+	}
+	if value.MaxFetches <= 0 {
+		value.MaxFetches = fallback.MaxFetches
+	}
+	if value.MaxConcurrency <= 0 {
+		value.MaxConcurrency = fallback.MaxConcurrency
+	}
+	if value.MaxRunSeconds <= 0 {
+		value.MaxRunSeconds = fallback.MaxRunSeconds
+	}
+	if value.MaxTokens <= 0 {
+		value.MaxTokens = fallback.MaxTokens
+	}
+	if value.ProviderQuota <= 0 {
+		value.ProviderQuota = fallback.ProviderQuota
+	}
+	value.MaxQueries = clipInt(value.MaxQueries, 1, 32)
+	value.MaxSearchResults = clipInt(value.MaxSearchResults, 1, 200)
+	value.MaxFetches = clipInt(value.MaxFetches, 1, 80)
+	value.MaxConcurrency = clipInt(value.MaxConcurrency, 1, 24)
+	value.MaxRunSeconds = clipInt(value.MaxRunSeconds, 10, 900)
+	value.MaxTokens = clipInt(value.MaxTokens, ResearchMinTokens, ResearchMaxTokens)
+	value.ProviderQuota = clipInt(value.ProviderQuota, 1, 32)
+	return value
+}
+
+func clipInt(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
+func normalizeResearchProviderNames(providers []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, provider := range providers {
+		provider = strings.ToLower(strings.TrimSpace(provider))
+		provider = strings.ReplaceAll(provider, "-", "_")
+		provider = strings.ReplaceAll(provider, " ", "_")
+		switch provider {
+		case "ddg":
+			provider = "duckduckgo"
+		case "stack_overflow", "stackoverflow":
+			provider = "stackexchange"
+		case "google", "google_custom_search":
+			provider = "google_cse"
+		case "hn", "hacker_news":
+			provider = "hackernews"
+		case "semantic", "semanticscholar", "semantic_scholar_graph":
+			provider = "semantic_scholar"
+		case "open_alex":
+			provider = "openalex"
+		case "cross_ref":
+			provider = "crossref"
+		case "pub_med", "europepmc", "europe_pmc":
+			provider = "pubmed"
+		case "git_lab":
+			provider = "gitlab"
+		case "node", "nodejs", "npmjs":
+			provider = "npm"
+		case "crate", "crates_io", "rust":
+			provider = "crates"
+		case "maven_central", "mvn", "java":
+			provider = "maven"
+		}
+		if provider == "" || seen[provider] {
+			continue
+		}
+		seen[provider] = true
+		out = append(out, provider)
+	}
+	return out
+}
+
+func normalizeResearchEndpoints(endpoints []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, endpoint := range endpoints {
+		endpoint = strings.TrimSpace(endpoint)
+		if endpoint == "" || seen[endpoint] {
+			continue
+		}
+		seen[endpoint] = true
+		out = append(out, endpoint)
+	}
+	return out
+}
+
+func normalizeResearchDomains(domains []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, domain := range domains {
+		domain = strings.ToLower(strings.TrimSpace(domain))
+		domain = strings.TrimPrefix(domain, "www.")
+		if domain == "" || seen[domain] {
+			continue
+		}
+		seen[domain] = true
+		out = append(out, domain)
+	}
+	return out
+}
+
+func normalizePaths(cfg *Config, configDir string) {
+	dataDir := strings.TrimSpace(cfg.Server.DataDir)
+	if dataDir == "" || filepath.IsAbs(dataDir) {
+		return
+	}
+	if configDir == "" {
+		configDir = "."
+	}
+	cfg.Server.DataDir = filepath.Clean(filepath.Join(configDir, dataDir))
 }

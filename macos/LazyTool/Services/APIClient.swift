@@ -62,6 +62,7 @@ public struct ProviderConfigPayload {
     public let defaultModel: String
     public let `protocol`: String
     public let models: [String]
+    public let setAsAgentDefault: Bool
 
     public init(
         name: String,
@@ -70,7 +71,8 @@ public struct ProviderConfigPayload {
         baseURL: String,
         defaultModel: String,
         protocol: String,
-        models: [String]
+        models: [String],
+        setAsAgentDefault: Bool = false
     ) {
         self.name = name
         self.apiKey = apiKey
@@ -79,6 +81,7 @@ public struct ProviderConfigPayload {
         self.defaultModel = defaultModel
         self.protocol = `protocol`
         self.models = models
+        self.setAsAgentDefault = setAsAgentDefault
     }
 
     var body: [String: Any] {
@@ -88,7 +91,8 @@ public struct ProviderConfigPayload {
             "base_url": baseURL,
             "default_model": defaultModel,
             "protocol": `protocol`,
-            "models": models
+            "models": models,
+            "set_as_agent_default": setAsAgentDefault
         ]
         if let apiKey {
             body["api_key"] = apiKey
@@ -699,8 +703,139 @@ public struct AppAgentAction: Codable, Equatable, Identifiable {
 public struct AppAgentKnowledgeItem: Decodable, Equatable, Identifiable {
     public let title: String
     public let content: String
+    public let uri: String?
+    public let sourceTitle: String?
+    public let sourceType: String?
+    public let relativePath: String?
+    public let parentPath: String?
 
     public var id: String { title }
+
+    public init(
+        title: String,
+        content: String,
+        uri: String? = nil,
+        sourceTitle: String? = nil,
+        sourceType: String? = nil,
+        relativePath: String? = nil,
+        parentPath: String? = nil
+    ) {
+        self.title = title
+        self.content = content
+        self.uri = uri
+        self.sourceTitle = sourceTitle
+        self.sourceType = sourceType
+        self.relativePath = relativePath
+        self.parentPath = parentPath
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title
+        case content
+        case uri
+        case sourceTitle = "source_title"
+        case sourceType = "source_type"
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+    }
+}
+
+public struct AppAgentMemory: Codable, Equatable {
+    public var lastIntent: String?
+    public var lastPipeline: String?
+    public var lastSearchQuery: String?
+    public var lastResolvedTargets: [AppAgentMemoryTarget]
+    public var lastSearchChoices: [SearchChoice]
+    public var lastSelectedTarget: AppAgentMemoryTarget?
+    public var activeTask: AppAgentMemoryTask?
+    public var updatedAt: String?
+
+    public init(
+        lastIntent: String? = nil,
+        lastPipeline: String? = nil,
+        lastSearchQuery: String? = nil,
+        lastResolvedTargets: [AppAgentMemoryTarget] = [],
+        lastSearchChoices: [SearchChoice] = [],
+        lastSelectedTarget: AppAgentMemoryTarget? = nil,
+        activeTask: AppAgentMemoryTask? = nil,
+        updatedAt: String? = nil
+    ) {
+        self.lastIntent = lastIntent
+        self.lastPipeline = lastPipeline
+        self.lastSearchQuery = lastSearchQuery
+        self.lastResolvedTargets = lastResolvedTargets
+        self.lastSearchChoices = lastSearchChoices
+        self.lastSelectedTarget = lastSelectedTarget
+        self.activeTask = activeTask
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case lastIntent = "last_intent"
+        case lastPipeline = "last_pipeline"
+        case lastSearchQuery = "last_search_query"
+        case lastResolvedTargets = "last_resolved_targets"
+        case lastSearchChoices = "last_search_choices"
+        case lastSelectedTarget = "last_selected_target"
+        case activeTask = "active_task"
+        case updatedAt = "updated_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lastIntent = try container.decodeIfPresent(String.self, forKey: .lastIntent)
+        lastPipeline = try container.decodeIfPresent(String.self, forKey: .lastPipeline)
+        lastSearchQuery = try container.decodeIfPresent(String.self, forKey: .lastSearchQuery)
+        lastResolvedTargets = try container.decodeIfPresent([AppAgentMemoryTarget].self, forKey: .lastResolvedTargets) ?? []
+        lastSearchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .lastSearchChoices) ?? []
+        lastSelectedTarget = try container.decodeIfPresent(AppAgentMemoryTarget.self, forKey: .lastSelectedTarget)
+        activeTask = try container.decodeIfPresent(AppAgentMemoryTask.self, forKey: .activeTask)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct AppAgentMemoryTarget: Codable, Equatable {
+    public var type: String
+    public var title: String
+    public var uri: String?
+    public var path: String?
+    public var sourceTitle: String?
+    public var summary: String?
+
+    public init(
+        type: String = "",
+        title: String = "",
+        uri: String? = nil,
+        path: String? = nil,
+        sourceTitle: String? = nil,
+        summary: String? = nil
+    ) {
+        self.type = type
+        self.title = title
+        self.uri = uri
+        self.path = path
+        self.sourceTitle = sourceTitle
+        self.summary = summary
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case title
+        case uri
+        case path
+        case sourceTitle = "source_title"
+        case summary
+    }
+}
+
+public struct AppAgentMemoryTask: Codable, Equatable {
+    public var topic: String?
+    public var status: String?
+
+    public init(topic: String? = nil, status: String? = nil) {
+        self.topic = topic
+        self.status = status
+    }
 }
 
 public struct AppAgentConfig: Decodable, Equatable {
@@ -731,6 +866,653 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let actions: [AppAgentAction]
     public let knowledge: [AppAgentKnowledgeItem]
     public let provider: String?
+    public let searchPerformed: Bool
+    public let researchRunID: String?
+    public let needsSelection: Bool
+    public let searchChoices: [SearchChoice]
+    public let pipeline: String?
+    public let searchSteps: [AppAgentBackendSearchStep]
+    public let memory: AppAgentMemory
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case actions
+        case knowledge
+        case provider
+        case searchPerformed = "search_performed"
+        case researchRunID = "research_run_id"
+        case needsSelection = "needs_selection"
+        case searchChoices = "search_choices"
+        case pipeline
+        case searchSteps = "search_steps"
+        case memory
+    }
+
+    public init(
+        message: String,
+        actions: [AppAgentAction],
+        knowledge: [AppAgentKnowledgeItem],
+        provider: String?,
+        searchPerformed: Bool,
+        researchRunID: String? = nil,
+        needsSelection: Bool = false,
+        searchChoices: [SearchChoice] = [],
+        pipeline: String? = nil,
+        searchSteps: [AppAgentBackendSearchStep] = [],
+        memory: AppAgentMemory = AppAgentMemory()
+    ) {
+        self.message = message
+        self.actions = actions
+        self.knowledge = knowledge
+        self.provider = provider
+        self.searchPerformed = searchPerformed
+        self.researchRunID = researchRunID
+        self.needsSelection = needsSelection
+        self.searchChoices = searchChoices
+        self.pipeline = pipeline
+        self.searchSteps = searchSteps
+        self.memory = memory
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        message = try container.decode(String.self, forKey: .message)
+        actions = try container.decodeIfPresent([AppAgentAction].self, forKey: .actions) ?? []
+        knowledge = try container.decodeIfPresent([AppAgentKnowledgeItem].self, forKey: .knowledge) ?? []
+        provider = try container.decodeIfPresent(String.self, forKey: .provider)
+        searchPerformed = try container.decodeIfPresent(Bool.self, forKey: .searchPerformed) ?? false
+        researchRunID = try container.decodeIfPresent(String.self, forKey: .researchRunID)
+        needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
+        searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
+        pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
+        searchSteps = try container.decodeIfPresent([AppAgentBackendSearchStep].self, forKey: .searchSteps) ?? []
+        memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
+    }
+}
+
+public struct AppAgentBackendSearchStep: Decodable, Equatable {
+    public let kind: String
+    public let tool: String?
+    public let input: String?
+    public let summary: String
+    public let ok: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, tool, input, summary, ok
+    }
+
+    public init(kind: String, tool: String? = nil, input: String? = nil, summary: String, ok: Bool = true) {
+        self.kind = kind
+        self.tool = tool
+        self.input = input
+        self.summary = summary
+        self.ok = ok
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "thought"
+        tool = try container.decodeIfPresent(String.self, forKey: .tool)
+        input = try container.decodeIfPresent(String.self, forKey: .input)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+    }
+}
+
+public struct AgentSearchStreamEvent: Decodable, Equatable {
+    public let type: String
+    public let query: String?
+    public let step: AppAgentBackendSearchStep?
+    public let response: AppAgentResponse?
+}
+
+public struct ResearchRunEvent: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let runID: String
+    public let type: String
+    public let createdAt: Date
+    public let sequence: Int
+    public let payload: ResearchEventPayload?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case runID = "run_id"
+        case type
+        case createdAt = "created_at"
+        case sequence
+        case payload
+    }
+}
+
+public struct ResearchRunCreateResponse: Decodable, Equatable {
+    public let runID: String
+    public let status: String
+
+    private enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case status
+    }
+}
+
+public struct ResearchSynthesisRetryResponse: Decodable, Equatable {
+    public let runID: String
+    public let status: String
+    public let events: [ResearchRunEvent]
+
+    private enum CodingKeys: String, CodingKey {
+        case runID = "run_id"
+        case status
+        case events
+    }
+}
+
+public struct ResearchEventPayload: Decodable, Equatable {
+    public let query: String?
+    public let queryID: String?
+    public let resultCount: Int?
+    public let queryCount: Int?
+    public let maxQueries: Int?
+    public let maxSearchResults: Int?
+    public let maxFetches: Int?
+    public let maxConcurrency: Int?
+    public let maxRunSeconds: Int?
+    public let maxTokens: Int?
+    public let providerQuota: Int?
+    public let deepSearchEnabled: Bool?
+    public let searchMode: String?
+    public let evidenceCount: Int?
+    public let supportedClaims: Int?
+    public let weaklySupportedClaims: Int?
+    public let unsupported: Int?
+    public let agreementCount: Int?
+    public let conflictCount: Int?
+    public let weakCount: Int?
+    public let sourceCount: Int?
+    public let domainCount: Int?
+    public let sourceTypes: [String]?
+    public let conflictingClaims: [String]?
+    public let citationCount: Int?
+    public let coverageRatio: Double?
+    public let citationCoverageRatio: Double?
+    public let invalidCitations: [Int]?
+    public let unusedCitations: [Int]?
+    public let note: String?
+    public let notes: [String]?
+    public let unsupportedClaimTexts: [String]?
+    public let weakClaimTexts: [String]?
+    public let status: String?
+    public let statusCode: Int?
+    public let contentType: String?
+    public let language: String?
+    public let rendered: Bool?
+    public let contentLength: Int?
+    public let matchedQueryTerms: Int?
+    public let acceptedDomainCount: Int?
+    public let url: String?
+    public let title: String?
+    public let reason: String?
+    public let error: String?
+    public let text: String?
+    public let answer: String?
+    public let summary: String?
+    public let evidence: [ResearchEvidence]?
+    public let evidenceItem: ResearchEvidence?
+    public let domain: String?
+    public let sourceType: String?
+    public let sourceWeight: Double?
+    public let score: Double?
+    public let searchRelevance: Double?
+    public let searchProviders: [String]?
+    public let stats: ResearchRunStats?
+    public let retry: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case query
+        case queryID = "query_id"
+        case resultCount = "result_count"
+        case queryCount = "query_count"
+        case maxQueries = "max_queries"
+        case maxSearchResults = "max_search_results"
+        case maxFetches = "max_fetches"
+        case maxConcurrency = "max_concurrency"
+        case maxRunSeconds = "max_run_seconds"
+        case maxTokens = "max_tokens"
+        case providerQuota = "provider_quota"
+        case deepSearchEnabled = "deep_search_enabled"
+        case searchMode = "search_mode"
+        case evidenceCount = "evidence_count"
+        case supportedClaims = "supported_claims"
+        case weaklySupportedClaims = "weakly_supported_claims"
+        case unsupported
+        case agreementCount = "agreement_count"
+        case conflictCount = "conflict_count"
+        case weakCount = "weak_count"
+        case sourceCount = "source_count"
+        case domainCount = "domain_count"
+        case sourceTypes = "source_types"
+        case conflictingClaims = "conflicting_claims"
+        case citationCount = "citation_count"
+        case coverageRatio = "coverage_ratio"
+        case citationCoverageRatio = "citation_coverage_ratio"
+        case invalidCitations = "invalid_citations"
+        case unusedCitations = "unused_citations"
+        case note
+        case notes
+        case unsupportedClaimTexts = "unsupported_claim_texts"
+        case weakClaimTexts = "weak_claim_texts"
+        case status
+        case statusCode = "status_code"
+        case contentType = "content_type"
+        case language
+        case rendered
+        case contentLength = "content_length"
+        case matchedQueryTerms = "matched_query_terms"
+        case acceptedDomainCount = "accepted_domain_count"
+        case url
+        case title
+        case reason
+        case error
+        case text
+        case answer
+        case summary
+        case evidence
+        case evidenceItem = "evidence_item"
+        case domain
+        case sourceType = "source_type"
+        case sourceWeight = "source_weight"
+        case score
+        case searchRelevance = "search_relevance"
+        case searchProviders = "search_providers"
+        case stats
+        case retry
+    }
+}
+
+public struct ResearchEvidence: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let url: String
+    public let canonicalURL: String?
+    public let title: String
+    public let domain: String
+    public let sourceType: String
+    public let sourceWeight: Double?
+    public let language: String?
+    public let status: String
+    public let reason: String?
+    public let snippet: String?
+    public let searchProviders: [String]?
+    public let score: Double
+    public let citationID: Int?
+
+    public init(
+        id: String,
+        url: String,
+        canonicalURL: String?,
+        title: String,
+        domain: String,
+        sourceType: String,
+        sourceWeight: Double?,
+        language: String?,
+        status: String,
+        reason: String?,
+        snippet: String?,
+        searchProviders: [String]? = nil,
+        score: Double,
+        citationID: Int?
+    ) {
+        self.id = id
+        self.url = url
+        self.canonicalURL = canonicalURL
+        self.title = title
+        self.domain = domain
+        self.sourceType = sourceType
+        self.sourceWeight = sourceWeight
+        self.language = language
+        self.status = status
+        self.reason = reason
+        self.snippet = snippet
+        self.searchProviders = searchProviders
+        self.score = score
+        self.citationID = citationID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case url
+        case canonicalURL = "canonical_url"
+        case title
+        case domain
+        case sourceType = "source_type"
+        case sourceWeight = "source_weight"
+        case language
+        case status
+        case reason
+        case snippet
+        case searchProviders = "search_providers"
+        case score
+        case citationID = "citation_id"
+    }
+}
+
+public struct ResearchRunStats: Decodable, Equatable {
+    public let queryCount: Int
+    public let searchResultCount: Int
+    public let fetchCount: Int
+    public let acceptedEvidenceCount: Int
+    public let rejectedEvidenceCount: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case queryCount = "query_count"
+        case searchResultCount = "search_result_count"
+        case fetchCount = "fetch_count"
+        case acceptedEvidenceCount = "accepted_evidence_count"
+        case rejectedEvidenceCount = "rejected_evidence_count"
+    }
+}
+
+public enum SearchMediaKind: String, Codable, Equatable {
+    case image
+    case video
+}
+
+public struct SearchMediaResult: Codable, Equatable, Identifiable {
+    public let id: String
+    public let kind: SearchMediaKind
+    public let title: String
+    public let sourceURL: String?
+    public let mediaURL: String?
+    public let base64Data: String?
+    public let mimeType: String?
+    public let thumbnailURL: String?
+    public let width: Int?
+    public let height: Int?
+    public let duration: Double?
+    public let citationID: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case kind
+        case title
+        case sourceURL = "source_url"
+        case mediaURL = "media_url"
+        case base64Data = "base64_data"
+        case mimeType = "mime_type"
+        case thumbnailURL = "thumbnail_url"
+        case width
+        case height
+        case duration
+        case citationID = "citation_id"
+    }
+}
+
+public struct SearchHit: Decodable, Equatable, Identifiable {
+    public let citationID: String
+    public let sourceID: String
+    public let sourceType: String?
+    public let sourceTitle: String?
+    public let documentID: String
+    public let chunkID: String
+    public let title: String
+    public let uri: String
+    public let relativePath: String?
+    public let parentPath: String?
+    public let fileName: String?
+    public let fileExtension: String?
+    public let heading: String?
+    public let snippet: String
+    public let score: Double
+    public let updatedAt: Date
+
+    public var id: String { chunkID }
+
+    private enum CodingKeys: String, CodingKey {
+        case citationID = "citation_id"
+        case sourceID = "source_id"
+        case sourceType = "source_type"
+        case sourceTitle = "source_title"
+        case documentID = "document_id"
+        case chunkID = "chunk_id"
+        case title
+        case uri
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+        case fileName = "file_name"
+        case fileExtension = "extension"
+        case heading
+        case snippet
+        case score
+        case updatedAt = "updated_at"
+    }
+}
+
+public struct SearchChoice: Codable, Equatable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let sourceID: String
+    public let sourceTitle: String
+    public let documentID: String?
+    public let pathPrefix: String?
+    public let title: String
+    public let relativePath: String?
+    public let parentPath: String?
+    public let snippet: String
+    public let updatedAt: Date
+    public let score: Double
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case kind
+        case sourceID = "source_id"
+        case sourceTitle = "source_title"
+        case documentID = "document_id"
+        case pathPrefix = "path_prefix"
+        case title
+        case relativePath = "relative_path"
+        case parentPath = "parent_path"
+        case snippet
+        case updatedAt = "updated_at"
+        case score
+    }
+}
+
+public struct SearchQueryResponse: Decodable, Equatable {
+    public let hits: [SearchHit]
+    public let choices: [SearchChoice]
+    public let needsSelection: Bool
+    public let media: [SearchMediaResult]
+    public let latencyMS: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case hits
+        case choices
+        case needsSelection = "needs_selection"
+        case media
+        case latencyMS = "latency_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        hits = try container.decodeIfPresent([SearchHit].self, forKey: .hits) ?? []
+        choices = try container.decodeIfPresent([SearchChoice].self, forKey: .choices) ?? []
+        needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
+        media = try container.decodeIfPresent([SearchMediaResult].self, forKey: .media) ?? []
+        latencyMS = try container.decodeIfPresent(Int.self, forKey: .latencyMS) ?? 0
+    }
+}
+
+public enum SearchSourceType: String, Codable, Equatable {
+    case app
+    case folder
+    case network
+}
+
+public struct SearchSource: Decodable, Equatable, Identifiable {
+    public let id: String
+    public let type: SearchSourceType
+    public let title: String
+    public let path: String?
+    public let enabled: Bool
+    public let lastIndexedAt: Date?
+    public let status: String
+    public let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case type
+        case title
+        case path
+        case enabled
+        case lastIndexedAt = "last_indexed_at"
+        case status
+        case error
+    }
+}
+
+public struct SearchIndexResult: Decodable, Equatable {
+    public let indexedDocuments: Int
+    public let skippedDocuments: Int
+    public let indexedChunks: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case indexedDocuments = "indexed_documents"
+        case skippedDocuments = "skipped_documents"
+        case indexedChunks = "indexed_chunks"
+    }
+}
+
+public struct SearchConfig: Codable, Equatable {
+    public let deepSearchEnabled: Bool
+    public let embeddingProvider: String
+    public let embeddingModel: String
+    public let rerankEnabled: Bool
+    public let queryExpansionEnabled: Bool
+
+    public init(
+        deepSearchEnabled: Bool,
+        embeddingProvider: String = "",
+        embeddingModel: String = "",
+        rerankEnabled: Bool = false,
+        queryExpansionEnabled: Bool = true
+    ) {
+        self.deepSearchEnabled = deepSearchEnabled
+        self.embeddingProvider = embeddingProvider
+        self.embeddingModel = embeddingModel
+        self.rerankEnabled = rerankEnabled
+        self.queryExpansionEnabled = queryExpansionEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deepSearchEnabled = "deep_search_enabled"
+        case embeddingProvider = "embedding_provider"
+        case embeddingModel = "embedding_model"
+        case rerankEnabled = "rerank_enabled"
+        case queryExpansionEnabled = "query_expansion_enabled"
+    }
+
+    public var body: [String: Any] {
+        [
+            "deep_search_enabled": deepSearchEnabled,
+            "embedding_provider": embeddingProvider,
+            "embedding_model": embeddingModel,
+            "rerank_enabled": rerankEnabled,
+            "query_expansion_enabled": queryExpansionEnabled
+        ]
+    }
+}
+
+public struct ResearchBudgetConfig: Codable, Equatable {
+    public var maxQueries: Int
+    public var maxSearchResults: Int
+    public var maxFetches: Int
+    public var maxConcurrency: Int
+    public var maxRunSeconds: Int
+    public var maxTokens: Int
+    public var providerQuota: Int
+
+    public init(
+        maxQueries: Int,
+        maxSearchResults: Int,
+        maxFetches: Int,
+        maxConcurrency: Int,
+        maxRunSeconds: Int,
+        maxTokens: Int,
+        providerQuota: Int
+    ) {
+        self.maxQueries = maxQueries
+        self.maxSearchResults = maxSearchResults
+        self.maxFetches = maxFetches
+        self.maxConcurrency = maxConcurrency
+        self.maxRunSeconds = maxRunSeconds
+        self.maxTokens = maxTokens
+        self.providerQuota = providerQuota
+    }
+
+    public static let standardDefault = ResearchBudgetConfig(
+        maxQueries: 8,
+        maxSearchResults: 36,
+        maxFetches: 16,
+        maxConcurrency: 6,
+        maxRunSeconds: 150,
+        maxTokens: 4000,
+        providerQuota: 6
+    )
+
+    public static let deepDefault = ResearchBudgetConfig(
+        maxQueries: 12,
+        maxSearchResults: 60,
+        maxFetches: 30,
+        maxConcurrency: 10,
+        maxRunSeconds: 300,
+        maxTokens: 8000,
+        providerQuota: 10
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case maxQueries = "max_queries"
+        case maxSearchResults = "max_search_results"
+        case maxFetches = "max_fetches"
+        case maxConcurrency = "max_concurrency"
+        case maxRunSeconds = "max_run_seconds"
+        case maxTokens = "max_tokens"
+        case providerQuota = "provider_quota"
+    }
+
+    public var body: [String: Any] {
+        [
+            "max_queries": maxQueries,
+            "max_search_results": maxSearchResults,
+            "max_fetches": maxFetches,
+            "max_concurrency": maxConcurrency,
+            "max_run_seconds": maxRunSeconds,
+            "max_tokens": maxTokens,
+            "provider_quota": providerQuota
+        ]
+    }
+}
+
+public struct ResearchConfig: Codable, Equatable {
+    public var budget: ResearchBudgetConfig
+    public var deepBudget: ResearchBudgetConfig
+
+    public init(
+        budget: ResearchBudgetConfig = .standardDefault,
+        deepBudget: ResearchBudgetConfig = .deepDefault
+    ) {
+        self.budget = budget
+        self.deepBudget = deepBudget
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case budget
+        case deepBudget = "deep_budget"
+    }
+
+    public var body: [String: Any] {
+        [
+            "budget": budget.body,
+            "deep_budget": deepBudget.body
+        ]
+    }
 }
 
 public extension JSONDecoder {
@@ -775,6 +1557,62 @@ public struct AutomationPreview: Decodable, Equatable, Identifiable {
         case expiresAt = "expires_at"
     }
 
+    public init(
+        id: String,
+        action: String,
+        target: String? = nil,
+        deviceID: String = "local-mac",
+        risk: String = "low",
+        permissions: [String] = [],
+        summary: String,
+        parameters: [String: String] = [:],
+        requiresConfirmation: Bool = true,
+        allowWhitelist: Bool = false,
+        whitelisted: Bool = false,
+        createdAt: Date = Date(),
+        expiresAt: Date? = nil
+    ) {
+        self.id = id
+        self.action = action
+        self.target = target
+        self.deviceID = deviceID
+        self.risk = risk
+        self.permissions = permissions
+        self.summary = summary
+        self.parameters = parameters
+        self.requiresConfirmation = requiresConfirmation
+        self.allowWhitelist = allowWhitelist
+        self.whitelisted = whitelisted
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt ?? createdAt.addingTimeInterval(10 * 60)
+    }
+
+    public init?(actionPayload payload: [String: String], now: Date = Date()) {
+        guard let id = Self.trimmed(payload["preview_id"] ?? payload["id"]),
+              let action = Self.trimmed(payload["capability"] ?? payload["action"]) else {
+            return nil
+        }
+        let target = Self.trimmed(payload["target"])
+        let summary = Self.trimmed(payload["summary"])
+            ?? [action, target].compactMap { $0 }.joined(separator: " ")
+        let createdAt = Self.date(payload["created_at"]) ?? now
+        self.init(
+            id: id,
+            action: action,
+            target: target,
+            deviceID: Self.trimmed(payload["device_id"]) ?? "local-mac",
+            risk: Self.trimmed(payload["risk"]) ?? "low",
+            permissions: Self.permissions(payload["permissions"]),
+            summary: summary,
+            parameters: Self.parameters(from: payload),
+            requiresConfirmation: Self.bool(payload["requires_confirmation"]) ?? true,
+            allowWhitelist: Self.bool(payload["allow_whitelist"]) ?? false,
+            whitelisted: Self.bool(payload["whitelisted"]) ?? false,
+            createdAt: createdAt,
+            expiresAt: Self.date(payload["expires_at"])
+        )
+    }
+
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
@@ -790,6 +1628,220 @@ public struct AutomationPreview: Decodable, Equatable, Identifiable {
         whitelisted = try container.decode(Bool.self, forKey: .whitelisted)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         expiresAt = try container.decode(Date.self, forKey: .expiresAt)
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static func bool(_ value: String?) -> Bool? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "1", "yes", "y": return true
+        case "false", "0", "no", "n": return false
+        default: return nil
+        }
+    }
+
+    private static func date(_ value: String?) -> Date? {
+        guard let value = trimmed(value) else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: value) {
+            return date
+        }
+        return ISO8601DateFormatter().date(from: value)
+    }
+
+    private static func permissions(_ value: String?) -> [String] {
+        guard let value = trimmed(value) else { return [] }
+        return value
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func parameters(from payload: [String: String]) -> [String: String] {
+        let reserved: Set<String> = [
+            "preview_id", "id", "capability", "action", "target", "device_id",
+            "risk", "summary", "requires_confirmation", "allow_whitelist",
+            "whitelisted", "created_at", "expires_at", "permissions"
+        ]
+        return payload.reduce(into: [:]) { result, item in
+            guard !reserved.contains(item.key),
+                  let value = trimmed(item.value) else { return }
+            result[item.key] = value
+        }
+    }
+}
+
+public extension AppAgentAction {
+    var automationPreviewID: String? {
+        AutomationPreview(actionPayload: payload)?.id
+    }
+
+    var automationPreview: AutomationPreview? {
+        AutomationPreview(actionPayload: payload)
+    }
+}
+
+public extension AgentTurnProposal {
+    var actionPreviewID: String? {
+        guard type == "action.execute" else { return nil }
+        return payload.stringValue(for: "preview_id")
+    }
+
+    var automationAction: AppAgentAction? {
+        guard type == "action.execute",
+              actionPreviewID != nil else { return nil }
+        let stringPayload = payload.agentActionStringPayload()
+        return AppAgentAction(
+            type: "automation_request",
+            target: stringPayload["target"],
+            payload: stringPayload
+        )
+    }
+
+    func discussionStartAction(route: AgentTurnRoute) -> AppAgentAction? {
+        guard type == "discussion.start" else { return nil }
+        var stringPayload = payload.agentActionStringPayload()
+        if stringPayload["proposal_id"] == nil, let id {
+            stringPayload["proposal_id"] = id
+        }
+        if stringPayload["topic"] == nil, !route.query.isEmpty {
+            stringPayload["topic"] = route.query
+        }
+        stringPayload["route_kind"] = route.kind
+        stringPayload["route_name"] = route.name
+        stringPayload["route_query"] = route.query
+        return AppAgentAction(type: "start_discussion", payload: stringPayload)
+    }
+}
+
+public extension AgentTurnResult {
+    var automationActions: [AppAgentAction] {
+        proposals.compactMap(\.automationAction)
+    }
+
+    var discussionStartActions: [AppAgentAction] {
+        proposals.compactMap { $0.discussionStartAction(route: route) }
+    }
+
+    var discussionSessionActions: [AppAgentAction] {
+        artifacts.compactMap { artifact in
+            guard artifact.type == "discussion.session" else { return nil }
+            var payload = artifact.payload.agentActionStringPayload()
+            if payload["session_id"] == nil, let id = artifact.id, !id.isEmpty {
+                payload["session_id"] = id
+            }
+            guard payload["session_id"] != nil else { return nil }
+            return AppAgentAction(type: "open_discussion_session", payload: payload)
+        }
+    }
+
+    var researchRunID: String? {
+        artifacts
+            .first { $0.type == "research.run" }?
+            .payload
+            .stringValue(for: "research_run_id")
+    }
+
+    var knowledgeItems: [AppAgentKnowledgeItem] {
+        evidence.map {
+            AppAgentKnowledgeItem(
+                title: $0.title,
+                content: $0.snippet,
+                uri: $0.uri,
+                sourceTitle: $0.source,
+                sourceType: route.kind,
+                relativePath: nil,
+                parentPath: nil
+            )
+        }
+    }
+
+    var appAgentResponse: AppAgentResponse {
+        let pipeline = route.kind.isEmpty ? nil : route.kind
+        let searchPerformed = route.kind == "search" || !evidence.isEmpty
+        return AppAgentResponse(
+            message: message,
+            actions: automationActions + discussionStartActions + discussionSessionActions,
+            knowledge: knowledgeItems,
+            provider: nil,
+            searchPerformed: searchPerformed,
+            researchRunID: researchRunID,
+            pipeline: pipeline,
+            memory: AppAgentMemory(
+                lastIntent: pipeline,
+                lastPipeline: pipeline,
+                lastSearchQuery: searchPerformed ? route.query : nil
+            )
+        )
+    }
+}
+
+private extension Dictionary where Key == String, Value == JSONValue {
+    func stringValue(for key: String) -> String? {
+        guard let value = self[key]?.stringPayloadValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    func agentActionStringPayload() -> [String: String] {
+        reduce(into: [:]) { result, item in
+            if let value = item.value.stringPayloadValue,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                result[item.key] = value
+            }
+        }
+    }
+}
+
+private extension AgentTurnRoute {
+    var body: [String: Any] {
+        var out: [String: Any] = [
+            "kind": kind,
+            "name": name,
+            "query": query
+        ]
+        if let reason, !reason.isEmpty {
+            out["reason"] = reason
+        }
+        if let scope, !scope.isEmpty {
+            out["scope"] = scope
+        }
+        if !tags.isEmpty {
+            out["tags"] = tags
+        }
+        if allowNetwork {
+            out["allow_network"] = allowNetwork
+        }
+        if let confidence {
+            out["confidence"] = confidence
+        }
+        return out
+    }
+}
+
+private extension JSONValue {
+    var stringPayloadValue: String? {
+        switch self {
+        case let .string(value):
+            return value
+        case let .number(value):
+            if value.rounded() == value {
+                return String(Int(value))
+            }
+            return String(value)
+        case let .bool(value):
+            return value ? "true" : "false"
+        case let .array(values):
+            let parts = values.compactMap(\.stringPayloadValue)
+            return parts.count == values.count ? parts.joined(separator: ",") : nil
+        default:
+            return nil
+        }
     }
 }
 
@@ -1205,12 +2257,262 @@ public final class APIClient {
         }
     }
 
-    public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
+    public func sendAgentMessage(
+        _ message: String,
+        sessionID: String,
+        history: [AppAgentHistoryItem],
+        memory: AppAgentMemory
+    ) async throws -> AppAgentResponse {
         let body: [String: Any] = [
+            "session_id": sessionID,
+            "message": message,
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
+        ]
+        return try await post("/api/agent/chat", body: body)
+    }
+
+    public func sendAgentMessage(_ message: String, history: [AppAgentHistoryItem]) async throws -> AppAgentResponse {
+        try await sendAgentMessage(message, sessionID: "", history: history, memory: AppAgentMemory())
+    }
+
+    /// Streams the unified agent pipeline. The backend classifies intent and
+    /// dispatches to research / action / search / qa; only search emits live
+    /// "step" events, every other intent resolves in the terminal "done" event.
+    /// onEvent is called on the main actor for each NDJSON event.
+    public func streamAgentSearch(
+        _ message: String,
+        sessionID: String = "",
+        history: [AppAgentHistoryItem] = [],
+        memory: AppAgentMemory = AppAgentMemory(),
+        onEvent: @escaping @MainActor (AgentSearchStreamEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + "/api/agent/search-stream")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        let body: [String: Any] = [
+            "session_id": sessionID,
+            "message": message,
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw APIClientError.httpStatus(httpResponse.statusCode, "")
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let event = try? decoder.decode(AgentSearchStreamEvent.self, from: Data(trimmed.utf8)) {
+                await onEvent(event)
+            }
+        }
+    }
+
+    public func streamAgentTurn(
+        _ message: String,
+        sessionID: String? = nil,
+        history: [AppAgentHistoryItem] = [],
+        forceKind: String? = nil,
+        forceScope: String? = nil,
+        allowNetwork: Bool? = nil,
+        controlAction: String? = nil,
+        previousRoute: AgentTurnRoute? = nil,
+        contextParams: [String: String] = [:],
+        onEvent: @escaping @MainActor (AgentTurnEvent) async -> Void
+    ) async throws {
+        let url = URL(string: baseURL + "/api/agent/turns/stream")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+        var body: [String: Any] = [
+            "protocol_version": "v2",
             "message": message,
             "history": history.map(\.body)
         ]
-        return try await post("/api/agent/chat", body: body)
+        if let sessionID, !sessionID.isEmpty {
+            body["session_id"] = sessionID
+        }
+        if let forceKind, !forceKind.isEmpty {
+            body["force_kind"] = forceKind
+        }
+        if let forceScope, !forceScope.isEmpty {
+            body["force_scope"] = forceScope
+        }
+        if let allowNetwork {
+            body["allow_network"] = allowNetwork
+        }
+        if let controlAction, !controlAction.isEmpty {
+            body["control_action"] = controlAction
+        }
+        var context: [String: Any] = [:]
+        if let previousRoute {
+            context["previous_route"] = previousRoute.body
+        }
+        if !contextParams.isEmpty {
+            context["params"] = contextParams
+        }
+        if !context.isEmpty {
+            body["context"] = context
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            var message = ""
+            for try await line in bytes.lines {
+                message += line
+            }
+            throw APIClientError.httpStatus(
+                httpResponse.statusCode,
+                message.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        var lineNumber = 0
+        for try await line in bytes.lines {
+            lineNumber += 1
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            do {
+                let event = try decoder.decode(AgentTurnEvent.self, from: Data(trimmed.utf8))
+                await onEvent(event)
+            } catch let error as DecodingError {
+                throw APIClientError.decoding(
+                    "Decode failed for /api/agent/turns/stream line \(lineNumber): \(Self.describeDecodingError(error))"
+                )
+            } catch {
+                throw error
+            }
+        }
+    }
+
+    public func streamResearchRunEvents(
+        runID: String,
+        onEvent: @escaping @MainActor (ResearchRunEvent) async -> Void
+    ) async throws {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        let url = URL(string: baseURL + "/api/research/runs/\(encodedID)/events")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "GET"
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw APIClientError.httpStatus(httpResponse.statusCode, "")
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let event = try? decoder.decode(ResearchRunEvent.self, from: Data(trimmed.utf8)) {
+                await onEvent(event)
+            }
+        }
+    }
+
+    public func createResearchRun(query: String, sessionID: String) async throws -> ResearchRunCreateResponse {
+        var body: [String: Any] = [
+            "query": query
+        ]
+        let trimmedSessionID = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSessionID.isEmpty {
+            body["session_id"] = trimmedSessionID
+        }
+        return try await post("/api/research/runs", body: body)
+    }
+
+    public func cancelResearchRun(_ runID: String) async throws {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        let _: EmptyResponse = try await post("/api/research/runs/\(encodedID)/cancel", body: [:])
+    }
+
+    public func retryResearchSynthesis(_ runID: String) async throws -> ResearchSynthesisRetryResponse {
+        let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
+        return try await post("/api/research/runs/\(encodedID)/retry-synthesis", body: [:])
+    }
+
+    public func querySearch(
+        _ query: String,
+        limit: Int = 10,
+        sourceID: String? = nil,
+        pathPrefix: String? = nil,
+        documentID: String? = nil
+    ) async throws -> SearchQueryResponse {
+        var body: [String: Any] = [
+            "query": query,
+            "limit": limit
+        ]
+        if let sourceID, !sourceID.isEmpty {
+            body["source_id"] = sourceID
+        }
+        if let pathPrefix, !pathPrefix.isEmpty {
+            body["path_prefix"] = pathPrefix
+        }
+        if let documentID, !documentID.isEmpty {
+            body["document_id"] = documentID
+        }
+        return try await post("/api/search/query", body: body)
+    }
+
+    public func fetchSearchSources() async throws -> [SearchSource] {
+        try await get("/api/search/sources")
+    }
+
+    public func fetchSearchConfig() async throws -> SearchConfig {
+        try await get("/api/search/config")
+    }
+
+    public func updateSearchConfig(_ config: SearchConfig) async throws -> SearchConfig {
+        try await put("/api/search/config", body: config.body)
+    }
+
+    public func fetchResearchConfig() async throws -> ResearchConfig {
+        try await get("/api/research/config")
+    }
+
+    public func updateResearchConfig(_ config: ResearchConfig) async throws -> ResearchConfig {
+        try await put("/api/research/config", body: config.body)
+    }
+
+    public func createSearchSource(type: SearchSourceType, title: String, path: String, enabled: Bool = true) async throws -> SearchSource {
+        try await post("/api/search/sources", body: [
+            "type": type.rawValue,
+            "title": title,
+            "path": path,
+            "enabled": enabled
+        ])
+    }
+
+    public func updateSearchSource(_ source: SearchSource, enabled: Bool) async throws -> SearchSource {
+        try await patch("/api/search/sources/\(source.id)", body: [
+            "type": source.type.rawValue,
+            "title": source.title,
+            "path": source.path ?? "",
+            "enabled": enabled
+        ])
+    }
+
+    public func deleteSearchSource(id: String) async throws {
+        let _: EmptyResponse = try await delete("/api/search/sources/\(id)")
+    }
+
+    public func indexSearchSource(id: String? = nil) async throws -> SearchIndexResult {
+        try await post("/api/search/index", body: [
+            "source_id": id ?? ""
+        ])
     }
 
     public func createAutomationPreview(from action: AppAgentAction) async throws -> AutomationPreview {
@@ -1301,6 +2603,13 @@ public final class APIClient {
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
         try await send(path, method: "POST", body: body)
+    }
+
+    private func jsonObject<T: Encodable>(from value: T) throws -> Any {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(value)
+        return try JSONSerialization.jsonObject(with: data)
     }
 
     static func decodeAutomationReceiptError(from data: Data, statusCode _: Int) -> APIClientError? {

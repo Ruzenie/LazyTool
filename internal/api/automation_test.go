@@ -28,7 +28,7 @@ func TestAutomationPreviewHandler(t *testing.T) {
 	body := bytes.NewBufferString(`{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"https://example.com"}}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", body)
 	rec := httptest.NewRecorder()
-	server.CreateAutomationPreview(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -49,7 +49,7 @@ func TestAutomationPreviewRoutesRegisteredToolThroughToolService(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateAutomationPreview(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -71,7 +71,7 @@ func TestAutomationPreviewRejectsNonHTTPBrowserURLThroughToolService(t *testing.
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", body)
 	rec := httptest.NewRecorder()
 
-	server.CreateAutomationPreview(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -94,7 +94,7 @@ func TestAutomationExecuteRoutesRegisteredToolThroughToolService(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/execute", body)
 	rec := httptest.NewRecorder()
 
-	server.ExecuteAutomation(rec, req)
+	server.Router().ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
@@ -130,7 +130,7 @@ func TestAutomationExecuteHandlerReturnsReceiptWithError(t *testing.T) {
 	body := bytes.NewBufferString(`{"preview_id":"` + preview.ID + `","confirmed":true}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/execute", body)
 	rec := httptest.NewRecorder()
-	server.ExecuteAutomation(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -152,6 +152,29 @@ func TestAutomationExecuteHandlerReturnsReceiptWithError(t *testing.T) {
 	}
 }
 
+func TestAutomationExecuteRequiresExactPreviewID(t *testing.T) {
+	server := &Server{
+		automationBridge: automation.NewBridge(
+			automation.NewStore(t.TempDir()),
+			testPermissions{},
+			map[string]automation.Adapter{"browser.open_url": fakeAutomationAdapter{}},
+		),
+	}
+	preview := createAutomationPreview(t, server, `{"intent":{"capability":"browser.open_url","device_id":"local-mac","parameters":{"url":"https://example.com"}}}`)
+
+	body := bytes.NewBufferString(`{"preview_id":"` + preview.ID + "-changed" + `","confirmed":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/automation/execute", body)
+	rec := httptest.NewRecorder()
+	server.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), automation.ErrPreviewNotFound.Error()) {
+		t.Fatalf("body %q does not mention preview not found", rec.Body.String())
+	}
+}
+
 func TestListTasksReturnsEmptyArray(t *testing.T) {
 	store, err := core.NewStore(t.TempDir() + "/tasks.db")
 	if err != nil {
@@ -162,7 +185,7 @@ func TestListTasksReturnsEmptyArray(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	rec := httptest.NewRecorder()
-	server.ListTasks(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -189,7 +212,7 @@ func TestListTasksReturnsSwiftTaskRecordShape(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	rec := httptest.NewRecorder()
-	server.ListTasks(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -326,7 +349,7 @@ func createAutomationPreview(t *testing.T, server *Server, body string) automati
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/automation/preview", bytes.NewBufferString(body))
 	rec := httptest.NewRecorder()
-	server.CreateAutomationPreview(rec, req)
+	server.Router().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview status %d body %s", rec.Code, rec.Body.String())
 	}

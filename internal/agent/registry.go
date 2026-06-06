@@ -1,9 +1,14 @@
 package agent
 
-import "sort"
+import (
+	"encoding/json"
+	"sort"
+	"time"
+)
 
 // SystemAgent describes a discussion participant role exposed in the catalog.
 type SystemAgent struct {
+	// === 现有字段（不变）===
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
 	Category        string   `json:"category"`
@@ -15,6 +20,35 @@ type SystemAgent struct {
 	StyleRules      []string `json:"style_rules"`
 	OutputContract  string   `json:"output_contract"`
 	AvailableIn     []string `json:"available_in"`
+
+	// === 新增字段（Phase 0-2）===
+	// OutputSchema is the JSON Schema that constrains this agent's output.
+	// When set, the agent should produce JSON conforming to this schema.
+	OutputSchema *json.RawMessage `json:"output_schema,omitempty"`
+
+	// ThinkingMode controls DeepSeek V4 thinking token budget.
+	// "deep" | "medium" | "light" | "skip" | "" (provider default)
+	ThinkingMode string `json:"thinking_mode,omitempty"`
+
+	// ToolSet lists tool names this agent is allowed to call.
+	// Tools are registered in the global tool registry; this is a filter.
+	// Max 8 tools for DeepSeek function calling accuracy.
+	ToolSet []string `json:"tool_set,omitempty"`
+
+	// MaxToolCalls caps the number of tool calls per agent invocation (0 = no tools).
+	MaxToolCalls int `json:"max_tool_calls,omitempty"`
+
+	// MaxLoopSteps caps the agentic loop steps (0 = single-pass, no loop).
+	MaxLoopSteps int `json:"max_loop_steps,omitempty"`
+
+	// Temperature for LLM sampling. 0 means use provider default.
+	Temperature float64 `json:"temperature,omitempty"`
+
+	// TopP for nucleus sampling. 0 means use provider default.
+	TopP float64 `json:"top_p,omitempty"`
+
+	// Timeout per agent invocation. 0 means use provider default.
+	Timeout time.Duration `json:"timeout,omitempty"`
 }
 
 // registeredAgent wraps a SystemAgent with a display order. order is kept out of

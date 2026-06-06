@@ -48,7 +48,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general: return "启动与界面偏好"
         case .api: return "模型提供商与可用模型"
         case .agentLibrary: return "启用、停用和自定义 Agent"
-        case .backend: return "服务端口与日志"
+        case .backend: return "服务端口、日志与研究预算"
         case .notifications: return "系统、Telegram、Webhook"
         case .about: return "版本与运行信息"
         }
@@ -149,11 +149,13 @@ public final class AppState {
         let userConfigDir = Self.userConfigDirectory()
         let configPath = userConfigDir.appendingPathComponent("server.yaml").path
         let rulesPath = userConfigDir.appendingPathComponent("rules.yaml").path
+        let dataDir = Self.userDataDirectory()
         Self.prepareUserConfig(
             bundledConfigPath: bundledConfigPath,
             bundledRulesPath: bundledRulesPath,
             configPath: configPath,
-            rulesPath: rulesPath
+            rulesPath: rulesPath,
+            dataDir: dataDir.path
         )
 
         var args: [String] = []
@@ -165,7 +167,11 @@ public final class AppState {
         let debug = "exec: \(execURL.path)\nresource: \(resourceDir)\nbinary: \(binaryPath)\nexists: \(FileManager.default.fileExists(atPath: binaryPath))\nconfig: \(configPath)\nconfigExists: \(FileManager.default.fileExists(atPath: configPath))\nargs: \(args)\n"
         try? debug.write(toFile: "/tmp/lazytool-debug.txt", atomically: true, encoding: .utf8)
 
-        serverManager = GoServerManager(binaryPath: binaryPath, arguments: args)
+        serverManager = GoServerManager(
+            binaryPath: binaryPath,
+            arguments: args,
+            preferredWorkingDirectoryPath: dataDir.path
+        )
         apiClient = APIClient()
         wsClient = WebSocketClient()
         deviceVM = DeviceViewModel(apiClient: apiClient)
@@ -337,6 +343,15 @@ public final class AppState {
                     }
                     executed.append("创建讨论")
                 }
+            case "open_discussion_session":
+                currentPage = .discussion
+                if let sessionID = action.payload["session_id"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !sessionID.isEmpty {
+                    Task {
+                        await discussionVM.revealDiscussionSession(id: sessionID)
+                    }
+                    executed.append("打开讨论")
+                }
             case "kill_process":
                 if let pidText = action.payload["pid"], let pid = Int(pidText) {
                     let force = action.payload["force"] == "true"
@@ -414,10 +429,32 @@ public final class AppState {
     }
 
     @MainActor
+    public func confirmStartDiscussion(messageID: UUID, action: AppAgentAction) async {
+        guard action.type == "start_discussion" else { return }
+        if let response = await agentVM.confirmDiscussionStart(messageID: messageID, action: action) {
+            applyAgentActions(response.actions.filter { $0.type == "open_discussion_session" })
+        }
+    }
+
+    @MainActor
     public func prepareAutomationPreview(messageID: UUID, action: AppAgentAction) async {
         if let current = agentVM.automationState(messageID: messageID, action: action) {
             let canRetryPreview = current.status == .failed && current.preview == nil && current.receipt == nil
             guard canRetryPreview || current.status == .cancelled else { return }
+        }
+        if let preview = action.automationPreview {
+            agentVM.setAutomationState(
+                AppAgentAutomationState(
+                    status: .ready,
+                    preview: preview,
+                    receipt: nil,
+                    error: nil,
+                    rememberForLowRisk: false
+                ),
+                messageID: messageID,
+                action: action
+            )
+            return
         }
         agentVM.setAutomationState(
             AppAgentAutomationState(
@@ -599,22 +636,60 @@ public final class AppState {
         return base.appendingPathComponent("LazyTool/configs", isDirectory: true)
     }
 
+    private static func userDataDirectory() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("LazyTool/data", isDirectory: true)
+    }
+
     private static func prepareUserConfig(
         bundledConfigPath: String,
         bundledRulesPath: String,
         configPath: String,
-        rulesPath: String
+        rulesPath: String,
+        dataDir: String
     ) {
         let fileManager = FileManager.default
         let configURL = URL(fileURLWithPath: configPath)
         try? fileManager.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: URL(fileURLWithPath: dataDir), withIntermediateDirectories: true)
         if !fileManager.fileExists(atPath: configPath),
            fileManager.fileExists(atPath: bundledConfigPath) {
             try? fileManager.copyItem(atPath: bundledConfigPath, toPath: configPath)
         }
+        Self.ensureUserConfigDataDir(configPath: configPath, dataDir: dataDir)
         if !fileManager.fileExists(atPath: rulesPath),
            fileManager.fileExists(atPath: bundledRulesPath) {
             try? fileManager.copyItem(atPath: bundledRulesPath, toPath: rulesPath)
         }
+    }
+
+    private static func ensureUserConfigDataDir(configPath: String, dataDir: String) {
+        guard var content = try? String(contentsOfFile: configPath, encoding: .utf8) else {
+            return
+        }
+        let escapedDataDir = dataDir.replacingOccurrences(of: "\"", with: "\\\"")
+        let dataDirLine = "\(serverChildIndent(in: content))data_dir: \"\(escapedDataDir)\""
+        if let range = content.range(of: #"(?m)^([ \t]*data_dir:\s*).*$"#, options: .regularExpression) {
+            content.replaceSubrange(range, with: dataDirLine)
+        } else if let serverRange = content.range(of: #"(?m)^server:\s*$"#, options: .regularExpression) {
+            content.insert(contentsOf: "\n\(dataDirLine)", at: serverRange.upperBound)
+        } else {
+            content = "server:\n\(dataDirLine)\n" + content
+        }
+        try? content.write(toFile: configPath, atomically: true, encoding: .utf8)
+    }
+
+    private static func serverChildIndent(in content: String) -> String {
+        guard let serverRange = content.range(of: #"(?m)^server:\s*$"#, options: .regularExpression) else {
+            return "    "
+        }
+        let tail = content[serverRange.upperBound...]
+        if let childRange = tail.range(of: #"(?m)^[ \t]+\S+:"#,
+                                       options: .regularExpression) {
+            let line = String(tail[childRange])
+            return String(line.prefix { $0 == " " || $0 == "\t" })
+        }
+        return "    "
     }
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ruzenie/lazy-tool/internal/agent"
 )
 
 type RoomConfig struct {
@@ -28,6 +30,7 @@ type Room struct {
 	llm          LLMClient
 	participants []Participant
 	history      []RoundMessage
+	kb           *agent.SharedKnowledgeBase
 }
 
 type RoomStreamCallbacks struct {
@@ -37,6 +40,14 @@ type RoomStreamCallbacks struct {
 
 func NewRoom(config RoomConfig, llm LLMClient) *Room {
 	return &Room{config: config, llm: llm}
+}
+
+// SetKnowledgeBase attaches a shared KB to the room.
+// When set, every agent call will receive the KB's Layer 1–3 context
+// prepended to its system prompt. The KB prefix is byte-stable across
+// all agents within the same discussion, maximising DeepSeek prefix cache hits.
+func (r *Room) SetKnowledgeBase(kb *agent.SharedKnowledgeBase) {
+	r.kb = kb
 }
 
 func (r *Room) AddParticipant(p Participant) {
@@ -161,7 +172,7 @@ func (r *Room) runRound(ctx context.Context, round int, topic string) []RoundMes
 		go func(index int, p Participant) {
 			defer wg.Done()
 			prompt := r.buildPrompt(p, round, topic)
-			system := fmt.Sprintf("You are %s (role: %s). %s Keep responses concise.", p.Name, p.Role, p.System)
+			system := r.buildSystem(p)
 			resp, err := r.llm.Chat(ctx, p.Provider, p.Model, system, prompt, r.config.MaxTokensPerTurn)
 			if err != nil {
 				resp = fmt.Sprintf("[error: %v]", err)
@@ -171,6 +182,35 @@ func (r *Room) runRound(ctx context.Context, round int, topic string) []RoundMes
 	}
 	wg.Wait()
 	return messages
+}
+
+// buildSystem constructs the system prompt for a participant.
+// When the room has a KB, it injects the shared context (Layer 1–3) as a
+// cache-stable prefix before the agent-specific role prompt.
+// When the agent also has tools registered, runs them against the KB and
+// injects results as additional context.
+func (r *Room) buildSystem(p Participant) string {
+	if r.kb == nil {
+		return fmt.Sprintf("You are %s (role: %s). %s Keep responses concise.", p.Name, p.Role, p.System)
+	}
+	// Look up the system agent to check for tools and build enriched prompt.
+	sa, ok := agent.FindSystemAgent(p.ID)
+	if !ok {
+		return fmt.Sprintf("You are %s (role: %s).\n%s\nKeep responses concise.", p.Name, p.Role, p.System)
+	}
+	// Use AgentRuntime for tool-enriched system prompt when agent has tools.
+	if len(sa.ToolSet) > 0 {
+		rt := agent.NewAgentRuntime(r.kb)
+		return rt.EnrichSystemPrompt(sa)
+	}
+	// Standard KB mode: shared prefix + role prompt.
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("You are %s (role: %s).\n", p.Name, p.Role))
+	sb.WriteString(r.kb.RenderSharedPrefix(sa))
+	sb.WriteString("\n---\n")
+	sb.WriteString(p.System)
+	sb.WriteString("\nKeep responses concise.")
+	return sb.String()
 }
 
 func (r *Room) runRoundWithHeartbeat(ctx context.Context, round int, topic string, onHeartbeat func()) []RoundMessage {

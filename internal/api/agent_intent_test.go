@@ -1,6 +1,10 @@
 package api
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
+)
 
 func TestInferDiscussionTopic(t *testing.T) {
 	cases := []struct{ in, want string }{
@@ -66,23 +70,37 @@ func TestParseAgentJSON(t *testing.T) {
 	}
 }
 
-func TestEnsureAgentIntentActionsAddsDiscussion(t *testing.T) {
-	actions := ensureAgentIntentActions("帮我创建一个讨论 登录方案", nil)
-	var hasNav, hasStart bool
-	var topic string
+func TestEnsureAgentIntentActionsCompletesDiscussionPayload(t *testing.T) {
+	// The router produced a start_discussion; ensureAgentIntentActions fills in
+	// the missing topic/max_rounds defaults but does not invent the action.
+	actions := ensureAgentIntentActions("帮我创建一个讨论 登录方案", []agentapi.Action{
+		{Type: "start_discussion", Payload: map[string]string{}},
+	})
+	var hasStart bool
+	var topic, maxRounds string
 	for _, a := range actions {
-		if a.Type == "navigate" && a.Target == "discussion" {
-			hasNav = true
-		}
 		if a.Type == "start_discussion" {
 			hasStart = true
 			topic = a.Payload["topic"]
+			maxRounds = a.Payload["max_rounds"]
 		}
 	}
-	if !hasNav || !hasStart {
-		t.Fatalf("expected navigate+start_discussion, got %#v", actions)
+	if !hasStart {
+		t.Fatalf("expected start_discussion preserved, got %#v", actions)
 	}
 	if topic == "" {
 		t.Error("expected topic to be filled")
+	}
+	if maxRounds == "" {
+		t.Error("expected max_rounds to be filled")
+	}
+}
+
+func TestEnsureAgentIntentActionsDoesNotSynthesizeDiscussion(t *testing.T) {
+	// Intent is the router's job: phrasing alone must not inject discussion
+	// actions when the router produced none.
+	actions := ensureAgentIntentActions("帮我创建一个讨论 登录方案", nil)
+	if len(actions) != 0 {
+		t.Fatalf("expected no synthesized actions, got %#v", actions)
 	}
 }

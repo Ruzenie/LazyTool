@@ -1,0 +1,72 @@
+# Domain Rules — Architecture & Design
+# Visible to agents with capabilities: architecture, interfaces, maintainability, design
+rules:
+  - id: ARCH-001
+    category: architecture
+    severity: critical
+    pattern: ''
+    description: 循环依赖 — 模块 A 依赖 B 且 B 依赖 A，破坏分层，使测试和替换困难
+    fix: 引入接口层（依赖倒置），或提取共享模块
+
+  - id: ARCH-002
+    category: architecture
+    severity: high
+    pattern: ''
+    description: 模块边界模糊 — 一个模块直接访问另一个模块的内部实现细节
+    fix: 通过公开接口（interface）暴露能力，隐藏实现细节
+
+  - id: ARCH-003
+    category: architecture
+    severity: medium
+    pattern: ''
+    description: 接口过大（Interface Segregation）— 一个接口包含过多方法，实现方被迫实现不需要的方法
+    fix: 拆分为多个小接口，每个接口只包含紧密相关的方法
+
+  - id: ARCH-004
+    category: architecture
+    severity: high
+    pattern: ''
+    description: 数据库直接暴露给上层 — 业务层直接操作数据库，未来切换存储成本极高
+    fix: 引入 Repository 模式，业务层只依赖接口
+
+  - id: ARCH-005
+    category: maintainability
+    severity: medium
+    pattern: ''
+    description: 配置散落各处 — 配置项分散在代码中，修改需要重新编译
+    fix: 配置集中管理（环境变量 / 配置文件 / 配置中心）
+
+  - id: ARCH-006
+    category: architecture
+    severity: medium
+    pattern: ''
+    description: 缺乏幂等性设计 — 重试操作可能导致重复副作用
+    fix: 关键操作（支付、消息发送）实现幂等键
+
+  - id: ARCH-007
+    category: architecture
+    severity: medium
+    pattern: ''
+    description: 同步调用链路过长 — 一次请求经过多个同步服务调用，延迟叠加且单点故障放大
+    fix: 引入异步消息队列解耦，或实现断路器模式
+
+  - id: ARCH-008
+    category: general
+    severity: medium
+    pattern: ''
+    description: 过度设计（YAGNI）— 实现了当前不需要的抽象层，增加维护成本
+    fix: 只在明确有第二个用例时才引入抽象，遵循 "You Aren't Gonna Need It"
+
+  - id: ARCH-009
+    category: architecture
+    severity: low
+    pattern: ''
+    description: 日志缺失结构化信息 — 排查问题困难
+    fix: 使用结构化日志（如 slog），包含 trace_id、user_id 等上下文
+
+  - id: ARCH-010
+    category: architecture
+    severity: medium
+    pattern: ''
+    description: 未定义错误码体系 — 不同模块各自定义错误，客户端无法统一处理
+    fix: 定义统一的错误码枚举，每个错误码有明确的含义和处理建议

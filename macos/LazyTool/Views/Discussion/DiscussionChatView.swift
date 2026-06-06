@@ -750,12 +750,19 @@ public struct DiscussionChatView: View {
     private func thinkingBlock(_ title: String) -> some View {
         HStack(spacing: 10) {
             if title.hasSuffix("思考中") {
-                ProgressView()
-                    .controlSize(.small)
+                ThinkingPulsingDots()
             }
-            Text(title)
-                .font(.system(size: 12, weight: title.hasSuffix("思考中") ? .medium : .regular))
-                .foregroundStyle(title.hasSuffix("思考中") ? Theme.primary : Theme.textTertiary)
+            if title.hasSuffix("思考中") {
+                WaveHighlightText(
+                    text: title,
+                    font: .system(size: 12, weight: .medium),
+                    baseColor: Theme.textTertiary
+                )
+            } else {
+                Text(title)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(Theme.textTertiary)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 70)
         .background(Theme.hoverBackground.opacity(0.65))
@@ -996,6 +1003,49 @@ public struct DiscussionChatView: View {
             case .mention: "@"
             case .all: "全员"
             }
+        }
+    }
+}
+
+private struct ThinkingPulsingDots: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.1)) { timeline in
+            let beat = Int(timeline.date.timeIntervalSinceReferenceDate * 3) % 3
+            HStack(spacing: 5) {
+                ForEach(0..<3, id: \.self) { index in
+                    let isActive = index == beat
+                    Circle()
+                        .fill(Theme.primary)
+                        .frame(width: 5, height: 5)
+                        .scaleEffect(isActive ? 1.2 : 0.92)
+                        .offset(y: isActive ? -2 : 0)
+                        .opacity(isActive ? 1.0 : 0.42)
+                        .animation(.easeOut(duration: 0.28), value: beat)
+                }
+            }
+            .frame(width: 28, height: 12)
+        }
+    }
+}
+
+/// A text view that gently breathes its opacity to signal ongoing activity.
+private struct WaveHighlightText: View {
+    let text: String
+    let font: Font
+    let baseColor: Color
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.05)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let phase = (t.truncatingRemainder(dividingBy: 2.0)) / 2.0
+            Text(text)
+                .font(font)
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
+                        startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
+                        endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
+                    )
+                )
         }
     }
 }
