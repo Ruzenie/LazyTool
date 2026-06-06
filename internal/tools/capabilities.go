@@ -2,9 +2,8 @@ package tools
 
 import "context"
 
-// This file defines the search/research CAPABILITY contract that builtin tools
-// (builtin_search_local.go, builtin_search_web.go) call through. The concrete
-// implementations live in internal/api (the Server's search/research engines)
+// This file defines capability contracts that builtin tools call through. The
+// concrete implementations live in internal/api (the Server's engines)
 // and are injected at wiring time via DefaultExecutors — internal/tools must
 // never import internal/api, so the dependency arrow stays correct.
 
@@ -57,6 +56,40 @@ type WebResearchResult struct {
 	NetworkMessage string      `json:"network_message,omitempty"`
 }
 
+type MediaImageRequest struct {
+	Prompt   string         `json:"prompt"`
+	Provider string         `json:"provider,omitempty"`
+	Model    string         `json:"model,omitempty"`
+	Size     string         `json:"size,omitempty"`
+	Count    int            `json:"count,omitempty"`
+	Options  map[string]any `json:"options,omitempty"`
+}
+
+type MediaVideoRequest struct {
+	Prompt          string         `json:"prompt"`
+	Provider        string         `json:"provider,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	DurationSeconds int            `json:"duration_seconds,omitempty"`
+	AspectRatio     string         `json:"aspect_ratio,omitempty"`
+	Options         map[string]any `json:"options,omitempty"`
+}
+
+type MediaItem struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	LocalURL string `json:"local_url,omitempty"`
+}
+
+type MediaImageResult struct {
+	Items []MediaItem `json:"items"`
+}
+
+type MediaTask struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+}
+
 // LocalSearchProvider is implemented in internal/api over the existing local
 // search engine and injected via DefaultExecutors.LocalSearch.
 type LocalSearchProvider interface {
@@ -67,4 +100,9 @@ type LocalSearchProvider interface {
 // pipeline and injected via DefaultExecutors.WebResearch.
 type WebResearchProvider interface {
 	ResearchWeb(ctx context.Context, req WebResearchRequest) (WebResearchResult, error)
+}
+
+type MediaProvider interface {
+	GenerateImage(ctx context.Context, req MediaImageRequest) (MediaImageResult, error)
+	StartVideo(ctx context.Context, req MediaVideoRequest) (MediaTask, error)
 }

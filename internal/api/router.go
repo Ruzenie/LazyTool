@@ -145,6 +145,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		DevTask:     tools.AutomationAdapterExecutor{Adapter: devTaskAdapter},
 		LocalSearch: serverLocalSearchProvider{s: s},
 		WebResearch: serverWebResearchProvider{s: s},
+		Media:       serverMediaToolProvider{s: s},
 	}); err != nil {
 		panic(err)
 	}

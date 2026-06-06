@@ -8,6 +8,7 @@ import (
 
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/mediaproviders"
+	"github.com/ruzenie/lazy-tool/internal/tools"
 )
 
 type mediaService interface {
@@ -49,6 +50,49 @@ func (s *Server) GenerateImage(ctx context.Context, req mediaproviders.ImageRequ
 		return mediaproviders.ImageResult{}, mediaproviders.Error{Code: mediaproviders.ErrProviderNotConfigured, Message: "media service is not configured"}
 	}
 	return service.GenerateImage(ctx, req)
+}
+
+type serverMediaToolProvider struct {
+	s *Server
+}
+
+func (p serverMediaToolProvider) GenerateImage(ctx context.Context, req tools.MediaImageRequest) (tools.MediaImageResult, error) {
+	result, err := p.s.GenerateImage(ctx, mediaproviders.ImageRequest{
+		Prompt:   req.Prompt,
+		Model:    req.Model,
+		Size:     req.Size,
+		Provider: req.Provider,
+	})
+	if err != nil {
+		return tools.MediaImageResult{}, err
+	}
+	items := make([]tools.MediaItem, 0, len(result.Items))
+	for _, item := range result.Items {
+		items = append(items, tools.MediaItem{
+			ID:       item.ID,
+			Kind:     string(item.Kind),
+			LocalURL: item.LocalURL,
+		})
+	}
+	return tools.MediaImageResult{Items: items}, nil
+}
+
+func (p serverMediaToolProvider) StartVideo(ctx context.Context, req tools.MediaVideoRequest) (tools.MediaTask, error) {
+	task, err := p.s.StartVideo(ctx, mediaproviders.VideoRequest{
+		Prompt:         req.Prompt,
+		Model:          req.Model,
+		DurationSecond: req.DurationSeconds,
+		AspectRatio:    req.AspectRatio,
+		Provider:       req.Provider,
+	})
+	if err != nil {
+		return tools.MediaTask{}, err
+	}
+	return tools.MediaTask{
+		ID:     task.ID,
+		Kind:   string(task.Kind),
+		Status: string(task.Status),
+	}, nil
 }
 
 func (s *Server) StartVideo(ctx context.Context, req mediaproviders.VideoRequest) (mediaproviders.MediaTask, error) {

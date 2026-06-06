@@ -18,6 +18,7 @@ type DefaultExecutors struct {
 	// tool catalog is stable. They are injected by internal/api at wiring time.
 	LocalSearch LocalSearchProvider
 	WebResearch WebResearchProvider
+	Media       MediaProvider
 }
 
 type AutomationAdapterExecutor struct {
@@ -95,4 +96,9 @@ func intInput(input map[string]any, field string) int {
 	default:
 		return 0
 	}
+}
+
+func objectInput(input map[string]any, field string) map[string]any {
+	value, _ := input[field].(map[string]any)
+	return value
 }
