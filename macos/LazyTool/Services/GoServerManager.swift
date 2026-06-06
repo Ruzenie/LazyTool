@@ -10,6 +10,7 @@ public final class GoServerManager {
     private var process: Process?
     private let binaryPath: String
     private let arguments: [String]
+    private let preferredWorkingDirectoryPath: String?
     private let port: Int
     private let healthPath: String
     private let healthTimeout: TimeInterval
@@ -19,12 +20,14 @@ public final class GoServerManager {
     public init(
         binaryPath: String,
         arguments: [String] = [],
+        preferredWorkingDirectoryPath: String? = nil,
         port: Int = 8080,
         healthPath: String = "/api/devices",
         healthTimeout: TimeInterval = 10.0
     ) {
         self.binaryPath = binaryPath
         self.arguments = arguments
+        self.preferredWorkingDirectoryPath = preferredWorkingDirectoryPath
         self.port = port
         self.healthPath = healthPath
         self.healthTimeout = healthTimeout
@@ -38,8 +41,12 @@ public final class GoServerManager {
         proc.executableURL = URL(fileURLWithPath: binaryPath)
         proc.arguments = arguments
 
-        let binaryDir = URL(fileURLWithPath: binaryPath).deletingLastPathComponent()
-        proc.currentDirectoryURL = binaryDir
+        let workingDirectory = Self.backendWorkingDirectory(
+            binaryPath: binaryPath,
+            preferredWorkingDirectoryPath: preferredWorkingDirectoryPath
+        )
+        try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
+        proc.currentDirectoryURL = workingDirectory
 
         let logPath = "/tmp/lazy-tool-server.log"
         FileManager.default.createFile(atPath: logPath, contents: nil)
@@ -135,6 +142,17 @@ public final class GoServerManager {
     static func shouldTerminatePortOwner(commandLine: String) -> Bool {
         let normalized = commandLine.lowercased()
         return normalized.contains("lazy-tool-server")
+    }
+
+    static func backendWorkingDirectory(
+        binaryPath: String,
+        preferredWorkingDirectoryPath: String? = nil
+    ) -> URL {
+        if let preferredWorkingDirectoryPath,
+           !preferredWorkingDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: preferredWorkingDirectoryPath)
+        }
+        return URL(fileURLWithPath: binaryPath).deletingLastPathComponent()
     }
 
     private static func listeningPIDs(on port: Int) -> [Int] {

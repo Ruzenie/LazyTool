@@ -43,4 +43,15 @@ struct GoServerManagerTests {
         #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/usr/bin/python3 -m http.server 8080") == false)
         #expect(GoServerManager.shouldTerminatePortOwner(commandLine: "/Applications/Other.app/Contents/MacOS/server") == false)
     }
+
+    @Test("Bundled backend uses external working directory")
+    func bundledBackendUsesExternalWorkingDirectory() {
+        let workingDirectory = GoServerManager.backendWorkingDirectory(
+            binaryPath: "/Applications/LazyTool.app/Contents/Resources/lazy-tool-server",
+            preferredWorkingDirectoryPath: "/Users/me/Library/Application Support/LazyTool/data"
+        )
+
+        #expect(workingDirectory.path == "/Users/me/Library/Application Support/LazyTool/data")
+        #expect(!workingDirectory.path.contains(".app/Contents/Resources"))
+    }
 }

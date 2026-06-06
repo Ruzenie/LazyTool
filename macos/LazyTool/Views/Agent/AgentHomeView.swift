@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum AgentInputBarLayout {
+    static let minimumTextLines = 1
+    static let maximumTextLines = 6
+    static let verticalOffset: CGFloat = 14
+}
+
 public struct AgentHomeView: View {
     @Bindable public var appState: AppState
     @State private var selectedTab: AgentHomeResultTab = .answer
@@ -387,7 +393,7 @@ public struct AgentHomeView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(2...6)
+                    .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
                     .padding(.leading, 2)
                     .padding(.vertical, 8)
                     .focused($isInputFocused)
@@ -421,6 +427,7 @@ public struct AgentHomeView: View {
         .frame(maxWidth: 820)
         .padding(.horizontal, 28)
         .padding(.bottom, 8)
+        .offset(y: AgentInputBarLayout.verticalOffset)
         .frame(maxWidth: .infinity)
     }
 

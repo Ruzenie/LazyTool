@@ -167,7 +167,11 @@ public final class AppState {
         let debug = "exec: \(execURL.path)\nresource: \(resourceDir)\nbinary: \(binaryPath)\nexists: \(FileManager.default.fileExists(atPath: binaryPath))\nconfig: \(configPath)\nconfigExists: \(FileManager.default.fileExists(atPath: configPath))\nargs: \(args)\n"
         try? debug.write(toFile: "/tmp/lazytool-debug.txt", atomically: true, encoding: .utf8)
 
-        serverManager = GoServerManager(binaryPath: binaryPath, arguments: args)
+        serverManager = GoServerManager(
+            binaryPath: binaryPath,
+            arguments: args,
+            preferredWorkingDirectoryPath: dataDir.path
+        )
         apiClient = APIClient()
         wsClient = WebSocketClient()
         deviceVM = DeviceViewModel(apiClient: apiClient)
