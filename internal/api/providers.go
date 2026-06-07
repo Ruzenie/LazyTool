@@ -120,8 +120,15 @@ func (s *Server) DeleteProviderConfig(name string) (bool, error) {
 func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string, error) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
+	provider, ok := s.cfg.Providers[strings.TrimSpace(name)]
 	s.cfgMu.RUnlock()
 
+	if !ok {
+		return nil, modelproviders.ErrProviderNotFound
+	}
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return nil, modelproviders.InvalidInput("provider kind does not support model listing")
+	}
 	if llmClient == nil {
 		return nil, modelproviders.ErrNoLLMProviders
 	}
@@ -159,6 +166,9 @@ func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Prov
 }
 
 func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Provider) error {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return errString("agent provider must be text")
+	}
 	if strings.TrimSpace(provider.APIKey) == "" {
 		return errString("agent provider has no API key")
 	}
@@ -172,6 +182,9 @@ func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Prov
 }
 
 func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.Provider) {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return
+	}
 	if strings.TrimSpace(provider.APIKey) == "" || strings.TrimSpace(provider.DefaultModel) == "" {
 		return
 	}
@@ -191,7 +204,7 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 	}
 	names := make([]string, 0, len(s.cfg.Providers))
 	for name, provider := range s.cfg.Providers {
-		if strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
+		if config.NormalizeProviderKind(provider.Kind) == "text" && strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
 			names = append(names, name)
 		}
 	}
@@ -212,9 +225,15 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 }
 
 func (s *Server) rebuildLLMClientLocked() {
-	if len(s.cfg.Providers) == 0 {
+	textProviders := map[string]config.Provider{}
+	for name, provider := range s.cfg.Providers {
+		if config.NormalizeProviderKind(provider.Kind) == "text" {
+			textProviders[name] = provider
+		}
+	}
+	if len(textProviders) == 0 {
 		s.llmClient = nil
 		return
 	}
-	s.llmClient = discussion.NewMultiLLMClient(s.cfg.Providers)
+	s.llmClient = discussion.NewMultiLLMClient(textProviders)
 }

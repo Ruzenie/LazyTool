@@ -104,6 +104,16 @@ research:
     google_api_key: "${GOOGLE_SEARCH_API_KEY}"
     google_cx: "${GOOGLE_SEARCH_CX}"
 
+media:
+  image:
+    provider: ""
+    model: ""
+  video:
+    provider: ""
+    model: ""
+  output_dir: "./data/generated-media"
+  task_ttl_hours: 168
+
 notify:
   telegram:
     bot_token: "${TELEGRAM_BOT_TOKEN}"

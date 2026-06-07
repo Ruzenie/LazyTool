@@ -777,6 +777,56 @@ func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
 	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
+func TestSaveImageProviderDoesNotSetAgentDefault(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{},
+			Agent:     agentRuntimeSettingsFixture("", ""),
+		},
+		cfgPath: cfgPath,
+	}
+
+	err := server.saveProviderLocked("openai-image", config.Provider{
+		Kind:         "image",
+		APIKey:       "sk-test",
+		BaseURL:      "https://api.openai.com/v1",
+		DefaultModel: "gpt-image-1",
+		Protocol:     "openai_images",
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.cfg.Agent.Provider != "" || server.cfg.Agent.Model != "" {
+		t.Fatalf("image provider should not become agent default: %#v", server.cfg.Agent)
+	}
+}
+
+func TestUpdateAgentConfigRejectsImageProvider(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"openai-image": {
+					Kind:         "image",
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.openai.com/v1",
+					DefaultModel: "gpt-image-1",
+					Protocol:     "openai_images",
+				},
+			},
+			Agent: agentRuntimeSettingsFixture("", ""),
+		},
+		cfgPath: cfgPath,
+	}
+
+	_, _, _, err := server.UpdateAgentConfigSelection("openai-image", "gpt-image-1")
+	if err == nil || err.Error() != "agent provider must be text" {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
 	cfgPath := t.TempDir() + "/config.yaml"
 	server := &Server{

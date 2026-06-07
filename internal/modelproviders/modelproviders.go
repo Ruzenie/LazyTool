@@ -16,6 +16,7 @@ type ProtocolInfo struct {
 
 type ConfigResponse struct {
 	Name             string   `json:"name"`
+	Kind             string   `json:"kind"`
 	APIKeyConfigured bool     `json:"api_key_configured"`
 	BaseURL          string   `json:"base_url"`
 	DefaultModel     string   `json:"default_model"`
@@ -26,6 +27,7 @@ type ConfigResponse struct {
 
 type UpsertRequest struct {
 	Name              string   `json:"name"`
+	Kind              string   `json:"kind"`
 	APIKey            *string  `json:"api_key"`
 	ClearAPIKey       bool     `json:"clear_api_key"`
 	BaseURL           string   `json:"base_url"`
@@ -88,13 +90,28 @@ func Protocols() []ProtocolInfo {
 			Label:       "Gemini Native generateContent (需开启路由)",
 			Description: "Google Gemini generateContent 协议。",
 		},
+		{ID: "openai_images", Label: "OpenAI Images", Description: "OpenAI Images API。"},
+		{ID: "gemini_image", Label: "Gemini Image", Description: "Gemini 图像生成协议。"},
+		{ID: "stability_image", Label: "Stability Image", Description: "Stability AI 图像生成协议。"},
+		{ID: "gemini_video", Label: "Gemini Video", Description: "Gemini / Veo 视频生成协议。"},
+		{ID: "replicate_predictions", Label: "Replicate Predictions", Description: "Replicate 预测任务协议。"},
+		{ID: "fal_queue", Label: "fal Queue", Description: "fal 队列任务协议。"},
+		{ID: "runway_video", Label: "Runway Video", Description: "Runway 视频生成协议。"},
+		{ID: "custom_http_json", Label: "Custom HTTP JSON", Description: "自定义 HTTP JSON 媒体生成协议。"},
 	}
 }
 
 func ProviderFromRequest(req UpsertRequest, existing config.Provider) (config.Provider, error) {
+	kind := config.NormalizeProviderKind(req.Kind)
+	if !SupportedKind(kind) {
+		return config.Provider{}, InvalidInput("unsupported provider kind")
+	}
 	protocol := config.NormalizeProtocol(req.Protocol)
-	if !SupportedProtocol(protocol) {
-		return config.Provider{}, InvalidInput("unsupported protocol")
+	if !SupportedProtocolForKind(kind, protocol) {
+		if kind == "text" {
+			return config.Provider{}, InvalidInput("unsupported protocol")
+		}
+		return config.Provider{}, InvalidInput("unsupported protocol for provider kind")
 	}
 
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
@@ -115,6 +132,7 @@ func ProviderFromRequest(req UpsertRequest, existing config.Provider) (config.Pr
 	}
 
 	return config.Provider{
+		Kind:         kind,
 		APIKey:       apiKey,
 		BaseURL:      baseURL,
 		DefaultModel: defaultModel,
@@ -131,12 +149,14 @@ func ValidateName(name string) error {
 }
 
 func ProviderResponse(name string, provider config.Provider) ConfigResponse {
+	kind := config.NormalizeProviderKind(provider.Kind)
 	protocol := config.NormalizeProtocol(provider.Protocol)
 	if protocol == "" {
 		protocol = provider.Protocol
 	}
 	return ConfigResponse{
 		Name:             name,
+		Kind:             kind,
 		APIKeyConfigured: provider.APIKey != "",
 		BaseURL:          provider.BaseURL,
 		DefaultModel:     provider.DefaultModel,
@@ -165,9 +185,28 @@ func CleanModels(models []string) []string {
 }
 
 func SupportedProtocol(protocol string) bool {
+	return SupportedProtocolForKind("text", protocol)
+}
+
+func SupportedKind(kind string) bool {
+	switch kind {
+	case "text", "image", "video":
+		return true
+	default:
+		return false
+	}
+}
+
+func SupportedProtocolForKind(kind, protocol string) bool {
 	switch protocol {
 	case "anthropic_messages", "openai_chat_completions", "openai_responses_api", "gemini_generate_content":
-		return true
+		return kind == "text"
+	case "openai_images", "gemini_image", "stability_image":
+		return kind == "image"
+	case "gemini_video", "runway_video":
+		return kind == "video"
+	case "replicate_predictions", "fal_queue", "custom_http_json":
+		return kind == "image" || kind == "video"
 	default:
 		return false
 	}

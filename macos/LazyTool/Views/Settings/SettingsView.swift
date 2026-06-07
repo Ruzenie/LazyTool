@@ -22,6 +22,11 @@ public struct SettingsView: View {
     @State private var agentConfig: AppAgentConfig?
     @State private var agentProviderName = ""
     @State private var agentModel = ""
+    @State private var mediaConfig = MediaConfigPayload()
+    @State private var mediaImageProviderName = ""
+    @State private var mediaImageModel = ""
+    @State private var mediaVideoProviderName = ""
+    @State private var mediaVideoModel = ""
     @State private var isCreatingProvider = false
     @State private var selectedPresetID = "custom"
     @State private var providerName = ""
@@ -30,12 +35,15 @@ public struct SettingsView: View {
     @State private var providerBaseURL = ""
     @State private var providerDefaultModel = ""
     @State private var providerProtocol = "openai_chat_completions"
+    @State private var providerKind: ProviderKind = .text
     @State private var providerModelsText = ""
     @State private var showModelList = false
     @State private var isLoadingProviders = false
     @State private var isLoadingAgentConfig = false
+    @State private var isLoadingMediaConfig = false
     @State private var isSavingProvider = false
     @State private var isSavingAgentConfig = false
+    @State private var isSavingMediaConfig = false
     @State private var isDeletingProvider = false
     @State private var isProbingModels = false
     @State private var loadingModelProviders: Set<String> = []
@@ -143,16 +151,20 @@ public struct SettingsView: View {
                 agentConfigBlock
             }
 
+            if let apiError {
+                statusMessage(apiError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
+            }
+
+            if let apiNotice {
+                statusMessage(apiNotice, color: Theme.success, icon: "checkmark.circle.fill")
+            }
+
+            settingsPanel("媒体生成") {
+                mediaConfigBlock
+            }
+
             settingsPanel("模型提供商") {
                 apiToolbar
-
-                if let apiError {
-                    statusMessage(apiError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
-                }
-
-                if let apiNotice {
-                    statusMessage(apiNotice, color: Theme.success, icon: "checkmark.circle.fill")
-                }
 
                 if isCreatingProvider {
                     createProviderWizard
@@ -558,6 +570,156 @@ public struct SettingsView: View {
         }
     }
 
+    private var mediaConfigBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("图片与视频模型")
+                        .font(Theme.sectionTitleFont())
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("用于媒体生成任务；可分别指定 provider 和默认模型。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                StatusPill(hasMediaConfig ? "已配置" : "未配置", color: hasMediaConfig ? Theme.success : Theme.textTertiary, icon: hasMediaConfig ? "checkmark.circle.fill" : "minus.circle")
+                IconActionButton(icon: "arrow.clockwise", help: "刷新媒体配置", isLoading: isLoadingMediaConfig) {
+                    Task { await loadMediaConfig() }
+                }
+                .disabled(isLoadingMediaConfig || isSavingMediaConfig)
+            }
+
+            if isLoadingMediaConfig {
+                compactLoadingState("加载媒体生成配置")
+            } else {
+                mediaModelEditor(
+                    title: "图片",
+                    detail: "图像生成 provider 和默认模型",
+                    providers: imageProviders,
+                    selectedProviderName: $mediaImageProviderName,
+                    selectedModel: $mediaImageModel,
+                    modelChoices: mediaImageModelChoices
+                )
+
+                mediaModelEditor(
+                    title: "视频",
+                    detail: "视频生成 provider 和默认模型",
+                    providers: videoProviders,
+                    selectedProviderName: $mediaVideoProviderName,
+                    selectedModel: $mediaVideoModel,
+                    modelChoices: mediaVideoModelChoices
+                )
+
+                mediaConfigActions
+            }
+        }
+    }
+
+    private func mediaModelEditor(
+        title: String,
+        detail: String,
+        providers: [LLMProviderInfo],
+        selectedProviderName: Binding<String>,
+        selectedModel: Binding<String>,
+        modelChoices: [String]
+    ) -> some View {
+        let selectedProvider = providers.first { $0.name == selectedProviderName.wrappedValue }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                if let selectedProvider {
+                    IconActionButton(
+                        icon: "arrow.clockwise",
+                        help: "拉取模型",
+                        isLoading: loadingModelProviders.contains(selectedProvider.name)
+                    ) {
+                        Task { await loadModels(for: selectedProvider) }
+                    }
+                    .disabled(selectedProvider.kind != .text || !selectedProvider.available || loadingModelProviders.contains(selectedProvider.name))
+                }
+            }
+
+            if providers.isEmpty {
+                statusMessage("暂无可用\(title)供应商，请先新增\(title)类型 provider。", color: Theme.textTertiary, icon: "network.slash")
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(providers) { provider in
+                        AgentProviderOptionButton(
+                            title: providerDisplayName(provider.name),
+                            subtitle: provider.defaultModel,
+                            isSelected: selectedProviderName.wrappedValue == provider.name
+                        ) {
+                            if selectedProviderName.wrappedValue != provider.name {
+                                selectedModel.wrappedValue = provider.defaultModel
+                            }
+                            selectedProviderName.wrappedValue = provider.name
+                            apiError = nil
+                            apiNotice = nil
+                        }
+                    }
+                }
+
+                StyledTextInput(
+                    title: "模型",
+                    help: "手动输入或从拉取到的模型中选择",
+                    placeholder: "model-id",
+                    text: selectedModel
+                )
+
+                if !modelChoices.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(modelChoices, id: \.self) { model in
+                            ModelChoiceButton(
+                                title: model,
+                                isSelected: selectedModel.wrappedValue == model
+                            ) {
+                                selectedModel.wrappedValue = model
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    private var mediaConfigActions: some View {
+        HStack(spacing: 8) {
+            GhostButton(title: "清空", icon: "xmark") {
+                mediaImageProviderName = ""
+                mediaImageModel = ""
+                mediaVideoProviderName = ""
+                mediaVideoModel = ""
+                apiError = nil
+                apiNotice = nil
+            }
+            .disabled(isSavingMediaConfig)
+
+            Spacer()
+
+            PrimaryActionButton(title: isSavingMediaConfig ? "保存中" : "保存媒体配置", icon: "checkmark") {
+                Task { await saveMediaConfig() }
+            }
+            .disabled(!canSaveMediaConfig || isSavingMediaConfig || isLoadingMediaConfig)
+        }
+    }
+
     private var providerDashboard: some View {
         VStack(alignment: .leading, spacing: 12) {
             if isLoadingProviders && providers.isEmpty {
@@ -575,9 +737,27 @@ public struct SettingsView: View {
     }
 
     private var providerList: some View {
-        VStack(spacing: 10) {
-            ForEach(sortedProviders) { provider in
-                providerRow(provider)
+        VStack(alignment: .leading, spacing: 12) {
+            providerListSection(title: "文本", providers: textProviders)
+            providerListSection(title: "图片", providers: imageProviders)
+            providerListSection(title: "视频", providers: videoProviders)
+        }
+    }
+
+    private func providerListSection(title: String, providers: [LLMProviderInfo]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.horizontal, 4)
+            if providers.isEmpty {
+                statusMessage("暂无\(title)供应商。", color: Theme.textTertiary, icon: "network.slash")
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(providers) { provider in
+                        providerRow(provider)
+                    }
+                }
             }
         }
     }
@@ -662,6 +842,7 @@ public struct SettingsView: View {
                 text: $providerDefaultModel
             )
 
+            providerKindSelector(isCreate: isCreate)
             protocolSelector
             StyledTextInput(
                 title: "请求地址",
@@ -706,8 +887,25 @@ public struct SettingsView: View {
 
     private func presetSummary(_ preset: ProviderPreset) -> some View {
         HStack(spacing: 10) {
+            providerMetric("类型", value: preset.kind.title)
             providerMetric("协议", value: protocolLabel(preset.protocol))
             providerMetric("请求地址", value: preset.baseURL)
+        }
+    }
+
+    private func providerKindSelector(isCreate: Bool) -> some View {
+        settingsRow("类型", detail: isCreate ? "决定可选协议和用途" : "编辑时保持现有类型") {
+            HStack(spacing: 8) {
+                ForEach(ProviderKind.allCases) { kind in
+                    PillButton(title: kind.title, isSelected: providerKind == kind) {
+                        if isCreate {
+                            providerKind = kind
+                            ensureProtocolSupportedByKind()
+                        }
+                    }
+                    .disabled(!isCreate)
+                }
+            }
         }
     }
 
@@ -723,7 +921,7 @@ public struct SettingsView: View {
             }
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], alignment: .leading, spacing: 8) {
-                ForEach(providerProtocols) { item in
+                ForEach(filteredProviderProtocols) { item in
                     ProtocolOptionButton(
                         title: item.label,
                         isSelected: providerProtocol == item.id
@@ -759,7 +957,7 @@ public struct SettingsView: View {
                     GhostButton(title: isProbingModels ? "探测中" : "模型探针", icon: "antenna.radiowaves.left.and.right") {
                         Task { await probeModels() }
                     }
-                    .disabled(!canProbeModels || isProbingModels)
+                    .disabled(providerKind != .text || !canProbeModels || isProbingModels)
                 } else if let provider {
                     IconActionButton(
                         icon: "arrow.clockwise",
@@ -768,7 +966,7 @@ public struct SettingsView: View {
                     ) {
                         Task { await loadModels(for: provider) }
                     }
-                    .disabled(!provider.available || loadingModelProviders.contains(provider.name))
+                    .disabled(provider.kind != .text || !provider.available || loadingModelProviders.contains(provider.name))
                 }
                 GhostButton(title: showModelList ? "收起" : "展开", icon: showModelList ? "chevron.up" : "chevron.down") {
                     showModelList.toggle()
@@ -936,6 +1134,18 @@ public struct SettingsView: View {
         configuredProviders.sorted { providerDisplayName($0.name) < providerDisplayName($1.name) }
     }
 
+    private var textProviders: [LLMProviderInfo] {
+        sortedProviders.filter { $0.kind == .text }
+    }
+
+    private var imageProviders: [LLMProviderInfo] {
+        sortedProviders.filter { $0.kind == .image }
+    }
+
+    private var videoProviders: [LLMProviderInfo] {
+        sortedProviders.filter { $0.kind == .video }
+    }
+
     private var configuredProviders: [LLMProviderInfo] {
         providers.filter(\.apiKeyConfigured)
     }
@@ -946,7 +1156,15 @@ public struct SettingsView: View {
     }
 
     private var selectedAgentProvider: LLMProviderInfo? {
-        configuredProviders.first { $0.name == agentProviderName }
+        textProviders.first { $0.name == agentProviderName }
+    }
+
+    private var selectedMediaImageProvider: LLMProviderInfo? {
+        imageProviders.first { $0.name == mediaImageProviderName }
+    }
+
+    private var selectedMediaVideoProvider: LLMProviderInfo? {
+        videoProviders.first { $0.name == mediaVideoProviderName }
     }
 
     private var selectedPreset: ProviderPreset? {
@@ -969,6 +1187,45 @@ public struct SettingsView: View {
         return knownModels(for: provider)
     }
 
+    private var mediaImageModelChoices: [String] {
+        guard let provider = selectedMediaImageProvider else { return [] }
+        return knownModels(for: provider)
+    }
+
+    private var mediaVideoModelChoices: [String] {
+        guard let provider = selectedMediaVideoProvider else { return [] }
+        return knownModels(for: provider)
+    }
+
+    private var hasMediaConfig: Bool {
+        hasCompleteImageMediaConfig || hasCompleteVideoMediaConfig
+    }
+
+    private var canSaveMediaConfig: Bool {
+        let imageEmpty = mediaImageProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            mediaImageModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let videoEmpty = mediaVideoProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            mediaVideoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return !hasPartialMediaConfig &&
+            (imageEmpty || hasCompleteImageMediaConfig) &&
+            (videoEmpty || hasCompleteVideoMediaConfig)
+    }
+
+    private var hasPartialMediaConfig: Bool {
+        (mediaImageProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != mediaImageModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) ||
+            (mediaVideoProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != mediaVideoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var hasCompleteImageMediaConfig: Bool {
+        selectedMediaImageProvider != nil &&
+            !mediaImageModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasCompleteVideoMediaConfig: Bool {
+        selectedMediaVideoProvider != nil &&
+            !mediaVideoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     private var canSaveProvider: Bool {
         let hasRequiredKey = isCreatingProvider
             ? !providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -978,6 +1235,17 @@ public struct SettingsView: View {
             !providerDefaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             !providerProtocol.isEmpty &&
             hasRequiredKey
+    }
+
+    private var filteredProviderProtocols: [ProviderProtocolInfo] {
+        let supported = Set(providerKind.supportedProtocols)
+        let filtered = providerProtocols.filter { supported.contains($0.id) }
+        if filtered.isEmpty {
+            return providerKind.supportedProtocols.map { id in
+                ProviderProtocolInfo(id: id, label: id, description: "")
+            }
+        }
+        return filtered
     }
 
     private var canProbeModels: Bool {
@@ -1084,7 +1352,7 @@ public struct SettingsView: View {
                     ) {
                         Task { await loadModels(for: provider) }
                     }
-                    .disabled(!provider.available || loadingModelProviders.contains(provider.name))
+                    .disabled(provider.kind != .text || !provider.available || loadingModelProviders.contains(provider.name))
 
                     GhostButton(title: "编辑", icon: "pencil") {
                         selectProvider(provider)
@@ -1228,7 +1496,9 @@ public struct SettingsView: View {
         providerName = ""
         providerBaseURL = preset.baseURL
         providerDefaultModel = ""
+        providerKind = preset.kind
         providerProtocol = preset.protocol
+        ensureProtocolSupportedByKind()
         providerModelsText = ""
         clearProviderAPIKey = false
         showModelList = false
@@ -1243,7 +1513,9 @@ public struct SettingsView: View {
         clearProviderAPIKey = false
         providerBaseURL = provider.baseURL
         providerDefaultModel = provider.defaultModel
+        providerKind = provider.kind
         providerProtocol = provider.protocol
+        ensureProtocolSupportedByKind()
         providerModelsText = knownModels(for: provider).joined(separator: "\n")
         showModelList = false
         apiError = nil
@@ -1259,10 +1531,24 @@ public struct SettingsView: View {
         apiNotice = nil
     }
 
+    private func ensureProtocolSupportedByKind() {
+        if !providerKind.supportedProtocols.contains(providerProtocol) {
+            providerProtocol = providerKind.supportedProtocols.first ?? providerProtocol
+        }
+    }
+
     private func applyAgentConfig(_ config: AppAgentConfig) {
         agentConfig = config
         agentProviderName = config.provider
         agentModel = config.model
+    }
+
+    private func applyMediaConfig(_ config: MediaConfigPayload) {
+        mediaConfig = config
+        mediaImageProviderName = config.image?.provider ?? ""
+        mediaImageModel = config.image?.model ?? ""
+        mediaVideoProviderName = config.video?.provider ?? ""
+        mediaVideoModel = config.video?.model ?? ""
     }
 
     private func cancelEditing() {
@@ -1289,7 +1575,7 @@ public struct SettingsView: View {
 
     @MainActor
     private func loadProvidersIfNeeded() async {
-        if providers.isEmpty || agentConfig == nil {
+        if providers.isEmpty || agentConfig == nil || mediaConfig.outputDir.isEmpty {
             await loadProviders()
         }
     }
@@ -1364,6 +1650,7 @@ public struct SettingsView: View {
             providers = try await apiClient.fetchProviders()
             providerModels = Dictionary(uniqueKeysWithValues: providers.map { ($0.name, $0.models) })
             await loadAgentConfig(clearMessages: false)
+            await loadMediaConfig(clearMessages: false)
             if isCreatingProvider {
                 return
             }
@@ -1389,6 +1676,23 @@ public struct SettingsView: View {
         do {
             let config = try await apiClient.fetchAgentConfig()
             applyAgentConfig(config)
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadMediaConfig(clearMessages: Bool = true) async {
+        isLoadingMediaConfig = true
+        if clearMessages {
+            apiError = nil
+            apiNotice = nil
+        }
+        defer { isLoadingMediaConfig = false }
+
+        do {
+            let config = try await apiClient.fetchMediaConfig()
+            applyMediaConfig(config)
         } catch {
             apiError = error.localizedDescription
         }
@@ -1447,6 +1751,7 @@ public struct SettingsView: View {
         let key = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = ProviderConfigPayload(
             name: trimmedName,
+            kind: providerKind,
             apiKey: key.isEmpty ? nil : key,
             clearAPIKey: clearProviderAPIKey,
             baseURL: providerBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1503,6 +1808,42 @@ public struct SettingsView: View {
             )
             applyAgentConfig(saved)
             apiNotice = "已停用应用驱动 AI 专用模型"
+        } catch {
+            apiError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func saveMediaConfig() async {
+        guard canSaveMediaConfig else { return }
+        isSavingMediaConfig = true
+        apiError = nil
+        apiNotice = nil
+        defer { isSavingMediaConfig = false }
+
+        let imageConfig = hasCompleteImageMediaConfig ? selectedMediaImageProvider.map { provider in
+            MediaModelConfig(
+                provider: provider.name,
+                model: mediaImageModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        } : nil
+        let videoConfig = hasCompleteVideoMediaConfig ? selectedMediaVideoProvider.map { provider in
+            MediaModelConfig(
+                provider: provider.name,
+                model: mediaVideoModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        } : nil
+        let payload = MediaConfigPayload(
+            outputDir: mediaConfig.outputDir,
+            taskTTLHours: mediaConfig.taskTTLHours,
+            image: imageConfig,
+            video: videoConfig
+        )
+
+        do {
+            let saved = try await apiClient.updateMediaConfig(payload)
+            applyMediaConfig(saved)
+            apiNotice = "已保存媒体生成配置"
         } catch {
             apiError = error.localizedDescription
         }

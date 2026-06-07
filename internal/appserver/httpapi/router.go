@@ -18,6 +18,7 @@ type Handlers interface {
 	ResearchBackend
 	ResearchAdminBackend
 	SearchAdminBackend
+	MediaConfigBackend
 	SearchBackend
 	AgentSessionsBackend
 	ProvidersBackend
@@ -49,6 +50,8 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/search/sources", ListSearchSourcesHandler(h))
 	r.Get("/api/search/config", GetSearchConfigHandler(h))
 	r.Put("/api/search/config", UpdateSearchConfigHandler(h))
+	r.Get("/api/media/config", GetMediaConfigHandler(h))
+	r.Put("/api/media/config", UpdateMediaConfigHandler(h))
 	r.Post("/api/search/sources", CreateSearchSourceHandler(h))
 	r.Patch("/api/search/sources/{id}", UpdateSearchSourceHandler(h))
 	r.Delete("/api/search/sources/{id}", DeleteSearchSourceHandler(h))

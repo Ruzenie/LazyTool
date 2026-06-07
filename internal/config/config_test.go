@@ -241,6 +241,40 @@ func TestSaveConfigKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	}
 }
 
+func TestSaveConfigNormalizesMediaConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080, DataDir: "./data"},
+		Media: MediaConfig{
+			Image:        MediaProviderConfig{Provider: " openai ", Model: " gpt-image-1 "},
+			Video:        MediaProviderConfig{Provider: " gemini ", Model: " veo "},
+			TaskTTLHours: 0,
+		},
+		Providers: map[string]Provider{},
+		Notify:    map[string]NotifyConfig{},
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Media.Image.Provider != "openai" || loaded.Media.Image.Model != "gpt-image-1" {
+		t.Fatalf("image config=%#v", loaded.Media.Image)
+	}
+	if loaded.Media.Video.Provider != "gemini" || loaded.Media.Video.Model != "veo" {
+		t.Fatalf("video config=%#v", loaded.Media.Video)
+	}
+	if loaded.Media.TaskTTLHours != 168 {
+		t.Fatalf("task ttl=%d", loaded.Media.TaskTTLHours)
+	}
+	if !filepath.IsAbs(loaded.Media.OutputDir) {
+		t.Fatalf("output dir should be absolute after load, got %q", loaded.Media.OutputDir)
+	}
+}
+
 func TestLoadConfigNormalizesResearchSourcePolicy(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")

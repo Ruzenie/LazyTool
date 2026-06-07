@@ -234,6 +234,7 @@ struct AppAgentSearchUITests {
     func providerPayloadCanRequestAppAgentDefault() {
         let payload = ProviderConfigPayload(
             name: "deepseek",
+            kind: .text,
             apiKey: "sk-test",
             baseURL: "https://api.deepseek.com",
             defaultModel: "deepseek-v4-pro",
@@ -243,6 +244,22 @@ struct AppAgentSearchUITests {
         )
 
         #expect(payload.body["set_as_agent_default"] as? Bool == true)
+        #expect(payload.body["kind"] as? String == "text")
+    }
+
+    @Test("provider payload can mark image provider kind")
+    func providerPayloadCanMarkImageProviderKind() {
+        let payload = ProviderConfigPayload(
+            name: "openai-image",
+            kind: .image,
+            apiKey: "sk-test",
+            baseURL: "https://api.openai.com/v1",
+            defaultModel: "gpt-image-1",
+            protocol: "openai_images",
+            models: ["gpt-image-1"]
+        )
+
+        #expect(payload.body["kind"] as? String == "image")
     }
 
     @Test("message copy feedback uses copied title")
