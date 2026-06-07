@@ -161,7 +161,7 @@ func TestRegistryListsDefinitionsSorted(t *testing.T) {
 	}
 }
 
-func TestDefaultDefinitionsExposeCoreAndMediaTools(t *testing.T) {
+func TestDefaultDefinitionsExposeFiveTools(t *testing.T) {
 	registry := NewRegistry()
 	if err := RegisterDefaults(registry, DefaultExecutors{}); err != nil {
 		t.Fatal(err)
@@ -171,7 +171,7 @@ func TestDefaultDefinitionsExposeCoreAndMediaTools(t *testing.T) {
 	for _, item := range items {
 		names[item.Name] = true
 	}
-	for _, name := range []string{"macos.open_app", "macos.read_frontmost_context", "browser.open_url", "shortcut.run", "dev.run_cli_task", "media.generate_image", "media.generate_video"} {
+	for _, name := range []string{"macos.open_app", "macos.read_frontmost_context", "browser.open_url", "shortcut.run", "dev.run_cli_task"} {
 		if !names[name] {
 			t.Fatalf("missing default tool %s in %#v", name, items)
 		}

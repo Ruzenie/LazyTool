@@ -777,33 +777,6 @@ func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
 	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
-func TestSaveProviderDoesNotSetImageProviderAsAgentDefault(t *testing.T) {
-	cfgPath := t.TempDir() + "/config.yaml"
-	server := &Server{
-		cfg: &config.Config{
-			Providers: map[string]config.Provider{},
-			Agent:     agentRuntimeSettingsFixture("", ""),
-		},
-		cfgPath: cfgPath,
-	}
-
-	err := server.saveProviderLocked("image", config.Provider{
-		Kind:         "image",
-		APIKey:       "sk-test",
-		BaseURL:      "https://api.example.com/v1",
-		DefaultModel: "image-model",
-		Protocol:     "openai_images",
-	})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if server.cfg.Agent.Provider != "" || server.cfg.Agent.Model != "" {
-		t.Fatalf("agent config = %#v", server.cfg.Agent)
-	}
-	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
-}
-
 func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
 	cfgPath := t.TempDir() + "/config.yaml"
 	server := &Server{
@@ -840,32 +813,6 @@ func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
 	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }
 
-func TestUpsertProviderRejectsNonTextAgentDefault(t *testing.T) {
-	cfgPath := t.TempDir() + "/config.yaml"
-	server := &Server{
-		cfg: &config.Config{
-			Providers: map[string]config.Provider{},
-			Agent:     agentRuntimeSettingsFixture("", ""),
-		},
-		cfgPath: cfgPath,
-	}
-	apiKey := "sk-test"
-
-	_, err := server.CreateProviderConfig(modelproviders.UpsertRequest{
-		Name:              "image",
-		Kind:              "image",
-		APIKey:            &apiKey,
-		BaseURL:           "https://api.example.com/v1",
-		DefaultModel:      "image-model",
-		Protocol:          "openai_images",
-		SetAsAgentDefault: true,
-	})
-
-	if err == nil || err.Error() != "agent provider must be a text provider" {
-		t.Fatalf("error = %v", err)
-	}
-}
-
 func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
 	cfgPath := t.TempDir() + "/config.yaml"
 	server := &Server{
@@ -899,38 +846,6 @@ func TestUpsertProviderCanExplicitlySetAgentDefault(t *testing.T) {
 	}
 	if server.cfg.Agent.Model != "deepseek-v4-pro" {
 		t.Fatalf("expected model deepseek-v4-pro, got %q", server.cfg.Agent.Model)
-	}
-	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
-}
-
-func TestEnsureAgentDefaultFromProvidersIgnoresNonTextProviders(t *testing.T) {
-	cfgPath := t.TempDir() + "/config.yaml"
-	server := &Server{
-		cfg: &config.Config{
-			Providers: map[string]config.Provider{
-				"image": {
-					Kind:         "image",
-					APIKey:       "sk-test",
-					BaseURL:      "https://api.example.com/v1",
-					DefaultModel: "image-model",
-					Protocol:     "openai_images",
-				},
-			},
-			Agent: agentRuntimeSettingsFixture("", ""),
-		},
-		cfgPath: cfgPath,
-	}
-
-	changed, err := server.ensureAgentDefaultFromProvidersLocked()
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if changed {
-		t.Fatal("non-text provider should not repair agent config")
-	}
-	if server.cfg.Agent.Provider != "" || server.cfg.Agent.Model != "" {
-		t.Fatalf("agent config = %#v", server.cfg.Agent)
 	}
 	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
 }

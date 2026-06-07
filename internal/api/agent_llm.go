@@ -309,7 +309,7 @@ func configuredAgentProvider(agent config.AgentConfig, providers map[string]conf
 		return "", config.Provider{}, ""
 	}
 	provider, ok := providers[providerName]
-	if !ok || config.NormalizeProviderKind(provider.Kind) != "text" || strings.TrimSpace(provider.APIKey) == "" {
+	if !ok || strings.TrimSpace(provider.APIKey) == "" {
 		return "", config.Provider{}, ""
 	}
 	model := strings.TrimSpace(agent.Model)

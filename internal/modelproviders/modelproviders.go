@@ -16,7 +16,6 @@ type ProtocolInfo struct {
 
 type ConfigResponse struct {
 	Name             string   `json:"name"`
-	Kind             string   `json:"kind"`
 	APIKeyConfigured bool     `json:"api_key_configured"`
 	BaseURL          string   `json:"base_url"`
 	DefaultModel     string   `json:"default_model"`
@@ -27,7 +26,6 @@ type ConfigResponse struct {
 
 type UpsertRequest struct {
 	Name              string   `json:"name"`
-	Kind              string   `json:"kind"`
 	APIKey            *string  `json:"api_key"`
 	ClearAPIKey       bool     `json:"clear_api_key"`
 	BaseURL           string   `json:"base_url"`
@@ -94,16 +92,9 @@ func Protocols() []ProtocolInfo {
 }
 
 func ProviderFromRequest(req UpsertRequest, existing config.Provider) (config.Provider, error) {
-	kind := config.NormalizeProviderKind(req.Kind)
-	if !SupportedKind(kind) {
-		return config.Provider{}, InvalidInput("unsupported provider kind")
-	}
 	protocol := config.NormalizeProtocol(req.Protocol)
-	if !SupportedProtocolForKind(kind, protocol) {
-		if kind == "text" {
-			return config.Provider{}, InvalidInput("unsupported protocol")
-		}
-		return config.Provider{}, InvalidInput("unsupported protocol for provider kind")
+	if !SupportedProtocol(protocol) {
+		return config.Provider{}, InvalidInput("unsupported protocol")
 	}
 
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
@@ -124,7 +115,6 @@ func ProviderFromRequest(req UpsertRequest, existing config.Provider) (config.Pr
 	}
 
 	return config.Provider{
-		Kind:         kind,
 		APIKey:       apiKey,
 		BaseURL:      baseURL,
 		DefaultModel: defaultModel,
@@ -141,14 +131,12 @@ func ValidateName(name string) error {
 }
 
 func ProviderResponse(name string, provider config.Provider) ConfigResponse {
-	kind := config.NormalizeProviderKind(provider.Kind)
 	protocol := config.NormalizeProtocol(provider.Protocol)
 	if protocol == "" {
 		protocol = provider.Protocol
 	}
 	return ConfigResponse{
 		Name:             name,
-		Kind:             kind,
 		APIKeyConfigured: provider.APIKey != "",
 		BaseURL:          provider.BaseURL,
 		DefaultModel:     provider.DefaultModel,
@@ -177,35 +165,10 @@ func CleanModels(models []string) []string {
 }
 
 func SupportedProtocol(protocol string) bool {
-	return SupportedProtocolForKind("text", protocol)
-}
-
-func SupportedKind(kind string) bool {
-	switch kind {
-	case "text", "image", "video":
+	switch protocol {
+	case "anthropic_messages", "openai_chat_completions", "openai_responses_api", "gemini_generate_content":
 		return true
 	default:
 		return false
 	}
-}
-
-func SupportedProtocolForKind(kind, protocol string) bool {
-	switch kind {
-	case "text":
-		switch protocol {
-		case "anthropic_messages", "openai_chat_completions", "openai_responses_api", "gemini_generate_content":
-			return true
-		}
-	case "image":
-		switch protocol {
-		case "openai_images", "gemini_image", "stability_image", "replicate_predictions", "fal_queue", "custom_http_json":
-			return true
-		}
-	case "video":
-		switch protocol {
-		case "gemini_video", "replicate_predictions", "fal_queue", "runway_video", "custom_http_json":
-			return true
-		}
-	}
-	return false
 }

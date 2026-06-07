@@ -6,16 +6,14 @@ public struct ProviderPreset: Identifiable, Equatable {
     public let title: String
     public let baseURL: String
     public let `protocol`: String
-    public let kind: ProviderKind
     public let badge: String?
 
-    public init(id: String, name: String, title: String, baseURL: String, protocol: String, kind: ProviderKind = .text, badge: String? = nil) {
+    public init(id: String, name: String, title: String, baseURL: String, protocol: String, badge: String? = nil) {
         self.id = id
         self.name = name
         self.title = title
         self.baseURL = baseURL
         self.protocol = `protocol`
-        self.kind = kind
         self.badge = badge
     }
 }
@@ -38,13 +36,6 @@ public enum ProviderPresetCatalog {
         ProviderPreset(id: "novita", name: "novita", title: "Novita AI", baseURL: "https://api.novita.ai/openai/v1", protocol: "openai_chat_completions"),
         ProviderPreset(id: "nvidia", name: "nvidia", title: "Nvidia", baseURL: "https://integrate.api.nvidia.com/v1", protocol: "openai_chat_completions"),
         ProviderPreset(id: "minimax", name: "minimax", title: "MiniMax", baseURL: "https://api.minimax.io/v1", protocol: "openai_chat_completions"),
-        ProviderPreset(id: "openai_image", name: "openai-image", title: "OpenAI Image", baseURL: "https://api.openai.com/v1", protocol: "openai_images", kind: .image),
-        ProviderPreset(id: "gemini_image", name: "gemini-image", title: "Gemini Image", baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "gemini_image", kind: .image),
-        ProviderPreset(id: "gemini_veo", name: "gemini-veo", title: "Gemini Veo", baseURL: "https://generativelanguage.googleapis.com/v1beta", protocol: "gemini_video", kind: .video),
-        ProviderPreset(id: "stability_image", name: "stability-image", title: "Stability Image", baseURL: "https://api.stability.ai", protocol: "stability_image", kind: .image),
-        ProviderPreset(id: "replicate", name: "replicate", title: "Replicate", baseURL: "https://api.replicate.com/v1", protocol: "replicate_predictions", kind: .image),
-        ProviderPreset(id: "fal", name: "fal", title: "fal", baseURL: "https://queue.fal.run", protocol: "fal_queue", kind: .image),
-        ProviderPreset(id: "runway", name: "runway", title: "Runway", baseURL: "https://api.dev.runwayml.com/v1", protocol: "runway_video", kind: .video),
     ]
 
     public static let defaultPresetID = "deepseek"
@@ -70,13 +61,6 @@ public enum ProviderPresetCatalog {
         case "novita": return "deepseek/deepseek-v4-pro"
         case "nvidia": return "deepseek-ai/deepseek-v4-flash"
         case "minimax": return "MiniMax-M2.7"
-        case "openai_image": return "gpt-image-1"
-        case "gemini_image": return "gemini-2.5-flash-image-preview"
-        case "gemini_veo": return "veo-3.1-generate-preview"
-        case "stability_image": return "stable-image-core"
-        case "replicate": return "black-forest-labs/flux-schnell"
-        case "fal": return "fal-ai/flux/schnell"
-        case "runway": return "gen4_turbo"
         default: return ""
         }
     }

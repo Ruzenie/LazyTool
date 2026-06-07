@@ -17,7 +17,6 @@ type Config struct {
 	Discussion DiscussionConfig        `yaml:"discussion"`
 	Search     SearchConfig            `yaml:"search"`
 	Research   ResearchConfig          `yaml:"research"`
-	Media      MediaConfig             `yaml:"media"`
 	Notify     map[string]NotifyConfig `yaml:"notify"`
 }
 
@@ -27,24 +26,11 @@ type ServerConfig struct {
 }
 
 type Provider struct {
-	Kind         string   `yaml:"kind"`
 	APIKey       string   `yaml:"api_key"`
 	BaseURL      string   `yaml:"base_url"`
 	DefaultModel string   `yaml:"default_model"`
 	Protocol     string   `yaml:"protocol"`
 	Models       []string `yaml:"models"`
-}
-
-type MediaConfig struct {
-	Image        MediaProviderConfig `yaml:"image" json:"image"`
-	Video        MediaProviderConfig `yaml:"video" json:"video"`
-	OutputDir    string              `yaml:"output_dir" json:"output_dir"`
-	TaskTTLHours int                 `yaml:"task_ttl_hours" json:"task_ttl_hours"`
-}
-
-type MediaProviderConfig struct {
-	Provider string `yaml:"provider" json:"provider"`
-	Model    string `yaml:"model" json:"model"`
 }
 
 type AgentConfig struct {
@@ -165,8 +151,6 @@ func Save(path string, cfg *Config) error {
 	normalizeAgentConfig(&cfg.Agent)
 	normalizeSearchConfig(&cfg.Search)
 	normalizeResearchConfig(&cfg.Research)
-	normalizeProviderKinds(cfg.Providers)
-	normalizeMediaConfig(&cfg.Media, cfg.Server.DataDir)
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return err
@@ -194,63 +178,54 @@ func NormalizeProtocol(protocol string) string {
 func applyDefaults(cfg *Config) {
 	defaults := map[string]Provider{
 		"claude": {
-			Kind:         "text",
 			BaseURL:      "https://api.anthropic.com/v1",
 			Protocol:     "anthropic_messages",
 			DefaultModel: "claude-sonnet-4-6",
 			Models:       []string{"claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"},
 		},
 		"openai": {
-			Kind:         "text",
 			BaseURL:      "https://api.openai.com/v1",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "gpt-4o",
 			Models:       []string{"gpt-4o", "gpt-4o-mini", "o3-mini"},
 		},
 		"gemini": {
-			Kind:         "text",
 			BaseURL:      "https://generativelanguage.googleapis.com/v1beta",
 			Protocol:     "gemini_generate_content",
 			DefaultModel: "gemini-2.5-pro",
 			Models:       []string{"gemini-2.5-pro", "gemini-2.5-flash"},
 		},
 		"deepseek": {
-			Kind:         "text",
 			BaseURL:      "https://api.deepseek.com",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "deepseek-chat",
 			Models:       []string{"deepseek-chat", "deepseek-reasoner"},
 		},
 		"kimi": {
-			Kind:         "text",
 			BaseURL:      "https://api.moonshot.ai/v1",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "moonshot-v1-auto",
 			Models:       []string{"moonshot-v1-auto", "moonshot-v1-32k", "moonshot-v1-128k"},
 		},
 		"kimi-coding": {
-			Kind:         "text",
 			BaseURL:      "https://api.kimi.com/coding",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "kimi-coding",
 			Models:       []string{"kimi-coding"},
 		},
 		"glm": {
-			Kind:         "text",
 			BaseURL:      "https://open.bigmodel.cn/api/paas/v4",
 			Protocol:     "openai_chat_completions",
 			DefaultModel: "glm-4-plus",
 			Models:       []string{"glm-4-plus", "glm-4-flash", "glm-4-long"},
 		},
 		"mimo": {
-			Kind:         "text",
 			BaseURL:      "https://api.xiaomimimo.com/anthropic",
 			Protocol:     "anthropic_messages",
 			DefaultModel: "MiMo-Coding",
 			Models:       []string{"MiMo-Coding"},
 		},
 		"mimo-token-plan": {
-			Kind:         "text",
 			BaseURL:      "https://token-plan-sgp.xiaomimimo.com/anthropic",
 			Protocol:     "anthropic_messages",
 			DefaultModel: "MiMo-Coding",
@@ -275,30 +250,12 @@ func applyDefaults(cfg *Config) {
 		if len(p.Models) == 0 {
 			p.Models = def.Models
 		}
-		p.Kind = NormalizeProviderKind(p.Kind)
 		p.Protocol = NormalizeProtocol(p.Protocol)
 		cfg.Providers[name] = p
 	}
-	normalizeProviderKinds(cfg.Providers)
 	normalizeAgentConfig(&cfg.Agent)
 	normalizeSearchConfig(&cfg.Search)
 	normalizeResearchConfig(&cfg.Research)
-	normalizeMediaConfig(&cfg.Media, cfg.Server.DataDir)
-}
-
-func NormalizeProviderKind(kind string) string {
-	kind = strings.TrimSpace(kind)
-	if kind == "" {
-		return "text"
-	}
-	return kind
-}
-
-func normalizeProviderKinds(providers map[string]Provider) {
-	for name, provider := range providers {
-		provider.Kind = NormalizeProviderKind(provider.Kind)
-		providers[name] = provider
-	}
 }
 
 func normalizeAgentConfig(agent *AgentConfig) {
@@ -347,23 +304,6 @@ func normalizeSearchConfig(search *SearchConfig) {
 
 func normalizeResearchConfig(research *ResearchConfig) {
 	NormalizeResearchConfig(research)
-}
-
-func normalizeMediaConfig(media *MediaConfig, dataDir string) {
-	if media == nil {
-		return
-	}
-	media.Image.Provider = strings.TrimSpace(media.Image.Provider)
-	media.Image.Model = strings.TrimSpace(media.Image.Model)
-	media.Video.Provider = strings.TrimSpace(media.Video.Provider)
-	media.Video.Model = strings.TrimSpace(media.Video.Model)
-	media.OutputDir = strings.TrimSpace(media.OutputDir)
-	if media.OutputDir == "" {
-		media.OutputDir = filepath.Join(dataDir, "generated-media")
-	}
-	if media.TaskTTLHours <= 0 {
-		media.TaskTTLHours = 168
-	}
 }
 
 func NormalizeResearchConfig(research *ResearchConfig) {
@@ -539,14 +479,11 @@ func normalizeResearchDomains(domains []string) []string {
 
 func normalizePaths(cfg *Config, configDir string) {
 	dataDir := strings.TrimSpace(cfg.Server.DataDir)
+	if dataDir == "" || filepath.IsAbs(dataDir) {
+		return
+	}
 	if configDir == "" {
 		configDir = "."
 	}
-	if dataDir != "" && !filepath.IsAbs(dataDir) {
-		cfg.Server.DataDir = filepath.Clean(filepath.Join(configDir, dataDir))
-	}
-	outputDir := strings.TrimSpace(cfg.Media.OutputDir)
-	if outputDir != "" && !filepath.IsAbs(outputDir) {
-		cfg.Media.OutputDir = filepath.Clean(filepath.Join(configDir, outputDir))
-	}
+	cfg.Server.DataDir = filepath.Clean(filepath.Join(configDir, dataDir))
 }

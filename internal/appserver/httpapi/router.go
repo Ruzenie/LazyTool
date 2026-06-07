@@ -21,7 +21,6 @@ type Handlers interface {
 	SearchBackend
 	AgentSessionsBackend
 	ProvidersBackend
-	MediaBackend
 	WebSocketBackend
 	AgentCatalogBackend
 	DiscussionSessionsBackend
@@ -87,12 +86,6 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Put("/api/providers/{name}", UpsertProviderHandler(h))
 	r.Delete("/api/providers/{name}", DeleteProviderHandler(h))
 	r.Get("/api/providers/{name}/models", ListModelsHandler(h))
-	r.Get("/api/media/config", GetMediaConfigHandler(h))
-	r.Put("/api/media/config", UpdateMediaConfigHandler(h))
-	r.Post("/api/media/image/generate", GenerateImageHandler(h))
-	r.Post("/api/media/video/generate", StartVideoHandler(h))
-	r.Get("/api/media/tasks/{id}", GetMediaTaskHandler(h))
-	r.Get("/api/media/files/{name}", ServeMediaFileHandler(h))
 	r.Get("/ws", WebSocketHandler(h))
 	r.Get("/api/system-agents", ListSystemAgentsHandler())
 	r.Get("/api/agents", ListAgentsHandler(h))

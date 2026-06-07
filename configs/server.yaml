@@ -5,49 +5,32 @@ server:
 
 providers:
   claude:
-    kind: text
     api_key: "${ANTHROPIC_API_KEY}"
     default_model: "claude-sonnet-4-6"
   openai:
-    kind: text
     api_key: "${OPENAI_API_KEY}"
     default_model: "gpt-4o"
   gemini:
-    kind: text
     api_key: "${GEMINI_API_KEY}"
     default_model: "gemini-2.5-pro"
   deepseek:
-    kind: text
     api_key: "${DEEPSEEK_API_KEY}"
     default_model: "deepseek-chat"
   kimi:
-    kind: text
     api_key: "${KIMI_API_KEY}"
     default_model: "moonshot-v1-auto"
   kimi-coding:
-    kind: text
     api_key: "${KIMI_API_KEY}"
     default_model: "kimi-coding"
   glm:
-    kind: text
     api_key: "${GLM_API_KEY}"
     default_model: "glm-4-plus"
   mimo:
-    kind: text
     api_key: "${MIMO_API_KEY}"
     default_model: "MiMo-Coding"
   mimo-token-plan:
-    kind: text
     api_key: "${MIMO_TOKEN_PLAN_API_KEY}"
     default_model: "MiMo-Coding"
-  openai-image:
-    kind: image
-    api_key: "${OPENAI_API_KEY}"
-    default_model: "gpt-image-1"
-  openai-video:
-    kind: video
-    api_key: "${OPENAI_API_KEY}"
-    default_model: "sora-2"
 
 agent:
   provider: ""
@@ -74,16 +57,6 @@ search:
   embedding_model: ""
   rerank_enabled: false
   query_expansion_enabled: true
-
-media:
-  image:
-    provider: "openai-image"
-    model: "gpt-image-1"
-  video:
-    provider: "openai-video"
-    model: "sora-2"
-  output_dir: "./data/generated-media"
-  task_ttl_hours: 168
 
 research:
   budget:

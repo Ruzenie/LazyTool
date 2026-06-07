@@ -28,7 +28,6 @@ public enum APIClientError: Error, LocalizedError {
 
 public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
     public let name: String
-    public let kind: ProviderKind
     public let apiKeyConfigured: Bool
     public let baseURL: String
     public let defaultModel: String
@@ -40,25 +39,12 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case name
-        case kind
         case apiKeyConfigured = "api_key_configured"
         case baseURL = "base_url"
         case defaultModel = "default_model"
         case `protocol`
         case models
         case available
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        name = try container.decode(String.self, forKey: .name)
-        kind = try container.decodeIfPresent(ProviderKind.self, forKey: .kind) ?? .text
-        apiKeyConfigured = try container.decode(Bool.self, forKey: .apiKeyConfigured)
-        baseURL = try container.decode(String.self, forKey: .baseURL)
-        defaultModel = try container.decode(String.self, forKey: .defaultModel)
-        `protocol` = try container.decode(String.self, forKey: .protocol)
-        models = try container.decode([String].self, forKey: .models)
-        available = try container.decode(Bool.self, forKey: .available)
     }
 }
 
@@ -70,7 +56,6 @@ public struct ProviderProtocolInfo: Identifiable, Decodable, Equatable {
 
 public struct ProviderConfigPayload {
     public let name: String
-    public let kind: ProviderKind
     public let apiKey: String?
     public let clearAPIKey: Bool
     public let baseURL: String
@@ -81,7 +66,6 @@ public struct ProviderConfigPayload {
 
     public init(
         name: String,
-        kind: ProviderKind = .text,
         apiKey: String?,
         clearAPIKey: Bool = false,
         baseURL: String,
@@ -91,7 +75,6 @@ public struct ProviderConfigPayload {
         setAsAgentDefault: Bool = false
     ) {
         self.name = name
-        self.kind = kind
         self.apiKey = apiKey
         self.clearAPIKey = clearAPIKey
         self.baseURL = baseURL
@@ -104,7 +87,6 @@ public struct ProviderConfigPayload {
     var body: [String: Any] {
         var body: [String: Any] = [
             "name": name,
-            "kind": kind.rawValue,
             "clear_api_key": clearAPIKey,
             "base_url": baseURL,
             "default_model": defaultModel,
@@ -114,62 +96,6 @@ public struct ProviderConfigPayload {
         ]
         if let apiKey {
             body["api_key"] = apiKey
-        }
-        return body
-    }
-}
-
-public struct MediaModelConfig: Codable, Equatable {
-    public let provider: String
-    public let model: String
-
-    public init(provider: String, model: String) {
-        self.provider = provider
-        self.model = model
-    }
-}
-
-public struct MediaConfigPayload: Codable, Equatable {
-    public let outputDir: String
-    public let taskTTLHours: Int
-    public let image: MediaModelConfig?
-    public let video: MediaModelConfig?
-
-    public init(
-        outputDir: String,
-        taskTTLHours: Int,
-        image: MediaModelConfig? = nil,
-        video: MediaModelConfig? = nil
-    ) {
-        self.outputDir = outputDir
-        self.taskTTLHours = taskTTLHours
-        self.image = image
-        self.video = video
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case outputDir = "output_dir"
-        case taskTTLHours = "task_ttl_hours"
-        case image
-        case video
-    }
-
-    var body: [String: Any] {
-        var body: [String: Any] = [
-            "output_dir": outputDir,
-            "task_ttl_hours": taskTTLHours
-        ]
-        if let image {
-            body["image"] = [
-                "provider": image.provider,
-                "model": image.model
-            ]
-        }
-        if let video {
-            body["video"] = [
-                "provider": video.provider,
-                "model": video.model
-            ]
         }
         return body
     }
@@ -2628,14 +2554,6 @@ public final class APIClient {
 
     public func updateAgentConfig(_ payload: AppAgentConfigPayload) async throws -> AppAgentConfig {
         try await put("/api/agent/config", body: payload.body)
-    }
-
-    public func fetchMediaConfig() async throws -> MediaConfigPayload {
-        try await get("/api/media/config")
-    }
-
-    public func updateMediaConfig(_ payload: MediaConfigPayload) async throws -> MediaConfigPayload {
-        try await put("/api/media/config", body: payload.body)
     }
 
     public func fetchProviders() async throws -> [LLMProviderInfo] {
