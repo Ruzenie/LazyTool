@@ -115,6 +115,25 @@ struct AppAgentSearchUITests {
         ])
     }
 
+    @Test("thinking indicator stops after short assistant reply")
+    func thinkingIndicatorStopsAfterShortAssistantReply() {
+        #expect(AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: true,
+            lastMessageRole: .user
+        ))
+        #expect(!AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: false,
+            lastMessageRole: .assistant
+        ))
+        #expect(!AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: true,
+            lastMessageRole: .assistant
+        ))
+    }
+
     @Test("knowledge items map to citation sources")
     func knowledgeItemsMapToCitationSources() {
         let sources = AppAgentCitationSource.sources(from: [
@@ -166,6 +185,67 @@ struct AppAgentSearchUITests {
         )
 
         #expect(AppAgentSearchResult.shouldShowNavigation(searchPerformed: false, sources: [], media: [media]))
+    }
+
+    @Test("media download suggests safe filenames")
+    func mediaDownloadSuggestsSafeFilenames() {
+        let image = SearchMediaResult(
+            id: "generated-1",
+            kind: .image,
+            title: "小狗/图片?",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "aW1hZ2U=",
+            mimeType: "image/png",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+        let video = SearchMediaResult(
+            id: "generated-video-1",
+            kind: .video,
+            title: "短片",
+            sourceURL: nil,
+            mediaURL: "https://example.com/render/output.webm",
+            base64Data: nil,
+            mimeType: "video/mp4",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+
+        #expect(AppAgentMediaDownload.suggestedFilename(for: image) == "小狗-图片.png")
+        #expect(AppAgentMediaDownload.suggestedFilename(for: video) == "短片.webm")
+    }
+
+    @Test("media download writes base64 media to disk")
+    func mediaDownloadWritesBase64MediaToDisk() async throws {
+        let media = SearchMediaResult(
+            id: "generated-1",
+            kind: .video,
+            title: "生成视频",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "dmlkZW8=",
+            mimeType: "video/mp4",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LazyTool-MediaDownloadTests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("video.mp4")
+
+        try await AppAgentMediaDownload.save(media, to: destination)
+
+        let saved = try Data(contentsOf: destination)
+        #expect(String(data: saved, encoding: .utf8) == "video")
     }
 
     @Test("question rail highlight follows the prompt under interaction")
@@ -1459,6 +1539,34 @@ struct AppAgentViewModelTests {
         #expect(vm.lastSearchQuery == "工具模块")
         #expect(vm.searchResultSessionID == "s1")
         #expect(vm.searchChoices.first?.title == "工具模块")
+    }
+
+    @MainActor
+    @Test("media turn does not leave search progress after completion")
+    func mediaTurnDoesNotLeaveSearchProgressAfterCompletion() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-media-000001","turn_id":"turn-media","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"route.started","payload":{"message_length":9}}
+        {"protocol_version":"v2","event_id":"turn-media-000002","turn_id":"turn-media","sequence":2,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-media","message":"已生成图片。","route":{"kind":"media","name":"generate_image","query":"小狗图片"},"artifacts":[{"type":"media.generated","id":"media-1","title":"生成图片","payload":{"media":[{"id":"generated-image-1","kind":"image","title":"生成图片","base64_data":"aW1hZ2U=","mime_type":"image/png"}]}}]}}}
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("生成一张小狗图片")
+
+        #expect(vm.activeSearchProgress == nil)
+        #expect(vm.lastSearchPerformed == false)
+        #expect(vm.searchMedia.first?.base64Data == "aW1hZ2U=")
+        let assistant = try #require(vm.sessions.first?.messages.last)
+        #expect(assistant.role == .assistant)
+        #expect(assistant.searchPerformed == false)
+        #expect(assistant.searchMedia.first?.base64Data == "aW1hZ2U=")
     }
 
     @MainActor

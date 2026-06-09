@@ -799,9 +799,7 @@ public final class AppAgentViewModel {
             guard let self else { return }
             switch event.type {
             case "route.started":
-                if self.selectedSessionID == sessionID {
-                    self.activeSearchProgress = .pending(query: query)
-                }
+                break
             case "search.step":
                 if let payload = event.payload,
                    let step = AppAgentBackendSearchStep(turnSearchPayload: payload.raw) {

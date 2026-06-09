@@ -1,5 +1,6 @@
-import Foundation
 import AppKit
+import Foundation
+import ImageIO
 
 public enum AppAgentSearchPhase: String, Codable, Equatable {
     case querying
@@ -157,6 +158,122 @@ public enum AppAgentSearchResult {
     }
 }
 
+public enum AppAgentThinkingIndicator {
+    public static func shouldShow(
+        activeSearchProgress: AppAgentSearchProgress?,
+        isSending: Bool,
+        lastMessageRole: AppAgentMessageRole?
+    ) -> Bool {
+        activeSearchProgress != nil || (isSending && lastMessageRole == .user)
+    }
+}
+
+public enum AppAgentInlineMedia {
+    public static func visibleMedia(from media: [SearchMediaResult]) -> [SearchMediaResult] {
+        media.filter(AppAgentMediaRenderer.isRenderable)
+    }
+}
+
+public enum AppAgentMediaDownloadError: LocalizedError, Equatable {
+    case noMediaData
+    case httpStatus(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .noMediaData:
+            "没有可下载的媒体数据。"
+        case let .httpStatus(status):
+            "媒体下载失败：HTTP \(status)"
+        }
+    }
+}
+
+public enum AppAgentMediaDownload {
+    public static func suggestedFilename(for media: SearchMediaResult) -> String {
+        let rawName = media.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? media.id
+            : media.title
+        let baseName = sanitizedBasename(rawName).isEmpty ? media.id : sanitizedBasename(rawName)
+        return baseName + "." + fileExtension(for: media)
+    }
+
+    public static func canDownload(_ media: SearchMediaResult) -> Bool {
+        AppAgentMediaRenderer.hasEmbeddedData(media.base64Data) || sourceURL(for: media) != nil
+    }
+
+    public static func save(_ media: SearchMediaResult, to destination: URL) async throws {
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+
+        if let data = AppAgentMediaRenderer.decodedData(from: media.base64Data) {
+            try data.write(to: destination, options: .atomic)
+            return
+        }
+        guard let source = sourceURL(for: media) else {
+            throw AppAgentMediaDownloadError.noMediaData
+        }
+        if source.isFileURL {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return
+        }
+        let (temporaryURL, response) = try await URLSession.shared.download(from: source)
+        if let http = response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            throw AppAgentMediaDownloadError.httpStatus(http.statusCode)
+        }
+        try FileManager.default.copyItem(at: temporaryURL, to: destination)
+    }
+
+    private static func sourceURL(for media: SearchMediaResult) -> URL? {
+        guard let mediaURL = media.mediaURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !mediaURL.isEmpty else {
+            return nil
+        }
+        return URL(string: mediaURL)
+    }
+
+    private static func fileExtension(for media: SearchMediaResult) -> String {
+        if let mediaURL = media.mediaURL,
+           let url = URL(string: mediaURL) {
+            let ext = url.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ext.isEmpty {
+                return ext.lowercased()
+            }
+        }
+        switch media.mimeType?.lowercased() {
+        case "image/jpeg", "image/jpg":
+            return "jpg"
+        case "image/webp":
+            return "webp"
+        case "image/gif":
+            return "gif"
+        case "video/webm":
+            return "webm"
+        case "video/quicktime":
+            return "mov"
+        case "video/x-m4v":
+            return "m4v"
+        case "video/mp4":
+            return "mp4"
+        default:
+            return media.kind == .video ? "mp4" : "png"
+        }
+    }
+
+    private static func sanitizedBasename(_ value: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")
+        return value
+            .components(separatedBy: invalid)
+            .joined(separator: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: " .-"))
+    }
+}
+
 public enum AppAgentQuestionRailVisualState {
     public enum DisplayMode: Equatable {
         case rail
@@ -256,18 +373,61 @@ public struct AppAgentMessageDeleteConfirmation: Equatable {
 }
 
 public enum AppAgentMediaRenderer {
+    private static let dataCache = NSCache<NSString, NSData>()
+    private static let imageCache = NSCache<NSString, NSImage>()
+    private static let previewMaxPixelSize = 1_600
+
     public static func image(from media: SearchMediaResult) -> NSImage? {
-        if let base64 = decodedData(from: media.base64Data) {
-            return NSImage(data: base64)
+        guard let key = cacheKey(for: media) else {
+            return nil
         }
-        return nil
+        if let cached = imageCache.object(forKey: key as NSString) {
+            return cached
+        }
+        guard let image = decodeImage(from: media) else {
+            return nil
+        }
+        imageCache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    public static func cachedImage(from media: SearchMediaResult) -> NSImage? {
+        guard let key = cacheKey(for: media) else {
+            return nil
+        }
+        return imageCache.object(forKey: key as NSString)
+    }
+
+    public static func loadImage(from media: SearchMediaResult) async -> NSImage? {
+        if let cached = cachedImage(from: media) {
+            return cached
+        }
+        return await Task.detached(priority: .userInitiated) {
+            guard let key = cacheKey(for: media),
+                  let image = decodeImage(from: media) else {
+                return nil
+            }
+            imageCache.setObject(image, forKey: key as NSString)
+            return image
+        }.value
     }
 
     public static func isRenderable(_ media: SearchMediaResult) -> Bool {
         if let mediaURL = media.mediaURL?.trimmingCharacters(in: .whitespacesAndNewlines), URL(string: mediaURL) != nil {
             return true
         }
-        return decodedData(from: media.base64Data) != nil
+        return hasEmbeddedData(media.base64Data)
+    }
+
+    public static func hasEmbeddedData(_ value: String?) -> Bool {
+        guard let value else {
+            return false
+        }
+        return value.contains { !$0.isWhitespace }
+    }
+
+    public static func renderIdentifier(for media: SearchMediaResult) -> String {
+        cacheKey(for: media) ?? "\(media.kind.rawValue):\(media.id)"
     }
 
     public static func url(from media: SearchMediaResult) -> URL? {
@@ -302,7 +462,20 @@ public enum AppAgentMediaRenderer {
         if let comma = text.firstIndex(of: ",") {
             text = String(text[text.index(after: comma)...])
         }
-        return Data(base64Encoded: text)
+        let key = dataCacheKey(for: text) as NSString
+        if let cached = dataCache.object(forKey: key) {
+            return cached as Data
+        }
+        guard let data = Data(base64Encoded: text) else {
+            return nil
+        }
+        dataCache.setObject(data as NSData, forKey: key)
+        return data
+    }
+
+    public static func clearCachesForTesting() {
+        dataCache.removeAllObjects()
+        imageCache.removeAllObjects()
     }
 
     private static func videoExtension(for mimeType: String?) -> String {
@@ -312,5 +485,41 @@ public enum AppAgentMediaRenderer {
         case "video/x-m4v": return "m4v"
         default: return "mp4"
         }
+    }
+
+    private static func decodeImage(from media: SearchMediaResult) -> NSImage? {
+        guard media.kind == .image,
+              let data = decodedData(from: media.base64Data) else {
+            return nil
+        }
+        return downsampledImage(from: data) ?? NSImage(data: data)
+    }
+
+    private static func downsampledImage(from data: Data) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: previewMaxPixelSize
+              ] as CFDictionary) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+    }
+
+    private static func cacheKey(for media: SearchMediaResult) -> String? {
+        if let mediaURL = media.mediaURL?.trimmingCharacters(in: .whitespacesAndNewlines), !mediaURL.isEmpty {
+            return "url:\(mediaURL)"
+        }
+        guard hasEmbeddedData(media.base64Data) else {
+            return nil
+        }
+        return "base64:\(media.kind.rawValue):\(media.id):\(media.mimeType ?? ""):\(media.width ?? 0)x\(media.height ?? 0)"
+    }
+
+    private static func dataCacheKey(for normalizedBase64: String) -> String {
+        let prefix = normalizedBase64.prefix(32)
+        let suffix = normalizedBase64.suffix(32)
+        return "data:\(normalizedBase64.count):\(prefix):\(suffix)"
     }
 }
