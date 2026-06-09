@@ -89,18 +89,25 @@ public struct MarkdownText: View {
     }
 
     private func inline(_ text: String) -> Text {
+        Text(MarkdownInlineParser.attributedString(text))
+    }
+}
+
+enum MarkdownInlineParser {
+    static func attributedString(_ text: String) -> AttributedString {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
-        guard var attributed = try? AttributedString(markdown: text, options: options) else {
-            return Text(text)
+        var attributed = (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        if String(attributed.characters).contains("**") || String(attributed.characters).contains("__") {
+            attributed = parseStrongEmphasis(text)
         }
         styleCitationMarkers(&attributed)
-        return Text(attributed)
+        return attributed
     }
 
     /// Tints `[1]`, `[2]`… citation markers so they read as references rather
     /// than literal brackets, matching the numbered cards in the 来源 panel.
-    private func styleCitationMarkers(_ attributed: inout AttributedString) {
+    private static func styleCitationMarkers(_ attributed: inout AttributedString) {
         let plain = String(attributed.characters)
         guard let regex = try? NSRegularExpression(pattern: "\\[\\d{1,3}\\]") else { return }
         let nsRange = NSRange(plain.startIndex..<plain.endIndex, in: plain)
@@ -113,6 +120,71 @@ public struct MarkdownText: View {
             attributed[lower..<upper].foregroundColor = Theme.primary
             attributed[lower..<upper].font = .system(size: 11, weight: .semibold)
         }
+    }
+
+    private static func parseStrongEmphasis(_ text: String) -> AttributedString {
+        var result = AttributedString()
+        var cursor = text.startIndex
+
+        while cursor < text.endIndex {
+            guard let opening = nextStrongDelimiter(in: text, from: cursor),
+                  let closing = nextStrongDelimiter(in: text, from: opening.upperBound, matching: opening.marker),
+                  opening.upperBound < closing.lowerBound else {
+                result += AttributedString(String(text[cursor...]))
+                break
+            }
+
+            if cursor < opening.lowerBound {
+                result += AttributedString(String(text[cursor..<opening.lowerBound]))
+            }
+
+            var strong = AttributedString(String(text[opening.upperBound..<closing.lowerBound]))
+            strong.inlinePresentationIntent = .stronglyEmphasized
+            result += strong
+            cursor = closing.upperBound
+        }
+
+        return result
+    }
+
+    private struct StrongDelimiter {
+        let marker: String
+        let lowerBound: String.Index
+        let upperBound: String.Index
+    }
+
+    private static func nextStrongDelimiter(
+        in text: String,
+        from start: String.Index,
+        matching marker: String? = nil
+    ) -> StrongDelimiter? {
+        var index = start
+        while index < text.endIndex {
+            if let delimiter = delimiter(at: index, in: text),
+               marker == nil || delimiter.marker == marker {
+                return delimiter
+            }
+            index = text.index(after: index)
+        }
+        return nil
+    }
+
+    private static func delimiter(at index: String.Index, in text: String) -> StrongDelimiter? {
+        let next = text.index(after: index)
+        guard next < text.endIndex else {
+            return nil
+        }
+        let pair = String(text[index...next])
+        guard pair == "**" || pair == "__" else {
+            return nil
+        }
+        if index > text.startIndex {
+            let previous = text.index(before: index)
+            if text[previous] == "\\" {
+                return nil
+            }
+        }
+        return StrongDelimiter(marker: pair, lowerBound: index, upperBound: text.index(after: next))
     }
 }
 
@@ -200,9 +272,7 @@ private struct MarkdownTable: View {
     }
 
     private func markdownInline(_ text: String) -> AttributedString {
-        var options = AttributedString.MarkdownParsingOptions()
-        options.interpretedSyntax = .inlineOnlyPreservingWhitespace
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        MarkdownInlineParser.attributedString(text)
     }
 }
 
