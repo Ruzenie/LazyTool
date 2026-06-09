@@ -58,8 +58,12 @@ public struct WorkflowCanvasView: View {
                     .gesture(canvasPanGesture)
 
                 if let workflow = viewModel.selectedWorkflow {
-                    Canvas { context, _ in
-                        drawEdges(context: context, workflow: workflow)
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                        Canvas { context, _ in
+                            let phase = timeline.date.timeIntervalSinceReferenceDate
+                                .truncatingRemainder(dividingBy: 1.6) * 24
+                            drawEdges(context: context, workflow: workflow, animationPhase: phase)
+                        }
                     }
                     .allowsHitTesting(false)
 
@@ -70,7 +74,11 @@ public struct WorkflowCanvasView: View {
 
                     ForEach(workflow.nodes) { node in
                         let point = canvasState.screenPoint(for: node.position)
-                        WorkflowNodeView(node: node, isSelected: node.id == viewModel.selectedNodeID)
+                        WorkflowNodeView(
+                            node: node,
+                            isSelected: node.id == viewModel.selectedNodeID,
+                            previewState: viewModel.previewState(for: node.id)
+                        )
                             .scaleEffect(canvasState.zoomScale)
                             .position(x: point.x, y: point.y)
                             .gesture(dragGesture(for: node, canvasSize: proxy.size))
@@ -224,6 +232,13 @@ public struct WorkflowCanvasView: View {
             onUpdateNodeSummary: { summary in
                 guard let nodeID = viewModel.selectedNodeID else { return }
                 viewModel.updateNodeSummary(nodeID: nodeID, summary: summary)
+            },
+            canDeleteNode: viewModel.canDeleteSelectedNode,
+            onDeleteNode: {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    viewModel.deleteSelectedNode()
+                    isInspectorVisible = viewModel.selectedNodeID != nil
+                }
             }
         ) { key, value in
             guard let nodeID = viewModel.selectedNodeID else { return }
@@ -284,17 +299,23 @@ public struct WorkflowCanvasView: View {
             }
     }
 
-    private func drawEdges(context: GraphicsContext, workflow: Workflow) {
+    private func drawEdges(context: GraphicsContext, workflow: Workflow, animationPhase: Double) {
         for edge in workflow.edges {
             guard let source = workflow.nodes.first(where: { $0.id == edge.sourceNodeID }),
                   let target = workflow.nodes.first(where: { $0.id == edge.targetNodeID }) else { continue }
 
             let sourceCenter = canvasState.screenPoint(for: source.position)
             let targetCenter = canvasState.screenPoint(for: target.position)
-            let halfNodeWidth = 95 * canvasState.zoomScale
+            let halfNodeWidth = (WorkflowCanvasState.nodeSize.width / 2) * canvasState.zoomScale
             let sourcePoint = CGPoint(x: sourceCenter.x + halfNodeWidth, y: sourceCenter.y)
             let targetPoint = CGPoint(x: targetCenter.x - halfNodeWidth, y: targetCenter.y)
             let controlOffset = max(56, abs(targetPoint.x - sourcePoint.x) * 0.42)
+            let isActive = viewModel.isPreviewActive(edge: edge)
+            let isBlocked = viewModel.previewState(for: source.id)?.isBlocked == true
+                || viewModel.previewState(for: target.id)?.isBlocked == true
+            let lineColor = edgeColor(isActive: isActive, isBlocked: isBlocked)
+            let baseLineWidth = isActive || isBlocked ? 2.0 : 1.15
+            let flowLineWidth = isActive || isBlocked ? 1.8 : 1.05
 
             var path = Path()
             path.move(to: sourcePoint)
@@ -304,17 +325,51 @@ public struct WorkflowCanvasView: View {
                 control2: CGPoint(x: targetPoint.x - controlOffset, y: targetPoint.y)
             )
 
-            context.stroke(path, with: .color(Theme.textTertiary.opacity(0.42)), lineWidth: 1.2)
-            drawArrowhead(context: context, at: targetPoint)
+            context.stroke(
+                path,
+                with: .color(lineColor.opacity(isActive || isBlocked ? 0.38 : 0.22)),
+                style: StrokeStyle(lineWidth: baseLineWidth, lineCap: .round, lineJoin: .round)
+            )
+            context.stroke(
+                path,
+                with: .color(lineColor.opacity(isActive || isBlocked ? 0.88 : 0.38)),
+                style: StrokeStyle(
+                    lineWidth: flowLineWidth,
+                    lineCap: .round,
+                    lineJoin: .round,
+                    dash: [7, 11],
+                    dashPhase: -animationPhase
+                )
+            )
+            drawArrowhead(context: context, at: targetPoint, color: lineColor.opacity(isActive || isBlocked ? 0.86 : 0.5))
         }
     }
 
-    private func drawArrowhead(context: GraphicsContext, at point: CGPoint) {
+    private func drawArrowhead(context: GraphicsContext, at point: CGPoint, color: Color) {
         var arrow = Path()
         arrow.move(to: point)
         arrow.addLine(to: CGPoint(x: point.x - 7, y: point.y - 4))
         arrow.addLine(to: CGPoint(x: point.x - 7, y: point.y + 4))
         arrow.closeSubpath()
-        context.fill(arrow, with: .color(Theme.textTertiary.opacity(0.5)))
+        context.fill(arrow, with: .color(color))
+    }
+
+    private func edgeColor(isActive: Bool, isBlocked: Bool) -> Color {
+        if isBlocked {
+            return Theme.warning
+        }
+        if isActive {
+            return Theme.primary
+        }
+        return Theme.textTertiary
+    }
+}
+
+private extension WorkflowNodePreviewState {
+    var isBlocked: Bool {
+        if case .blocked = self {
+            return true
+        }
+        return false
     }
 }

@@ -1,5 +1,10 @@
 import Foundation
 
+public enum WorkflowNodePreviewState: Equatable {
+    case queued
+    case blocked(String)
+}
+
 @Observable
 public final class WorkflowViewModel {
     public var workflows: [Workflow] = []
@@ -133,6 +138,72 @@ public final class WorkflowViewModel {
 
     public func selectNode(_ id: String?) {
         selectedNodeID = id
+    }
+
+    public var canDeleteSelectedNode: Bool {
+        guard let node = selectedNode, let selectedWorkflow else { return false }
+        return node.type != .triggerManual && selectedWorkflow.nodes.count > 1
+    }
+
+    public func deleteSelectedNode() {
+        guard let selectedNodeID else { return }
+        deleteNode(id: selectedNodeID)
+    }
+
+    public func deleteNode(id nodeID: String) {
+        guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }),
+              let nodeIndex = workflows[workflowIndex].nodes.firstIndex(where: { $0.id == nodeID }) else { return }
+
+        let node = workflows[workflowIndex].nodes[nodeIndex]
+        guard node.type != .triggerManual, workflows[workflowIndex].nodes.count > 1 else { return }
+
+        let incomingEdges = workflows[workflowIndex].edges.filter { $0.targetNodeID == nodeID }
+        let outgoingEdges = workflows[workflowIndex].edges.filter { $0.sourceNodeID == nodeID }
+        let replacementSelection = outgoingEdges.first?.targetNodeID
+            ?? incomingEdges.last?.sourceNodeID
+            ?? workflows[workflowIndex].nodes.first { $0.id != nodeID }?.id
+
+        workflows[workflowIndex].nodes.remove(at: nodeIndex)
+        let remainingNodeIDs = Set(workflows[workflowIndex].nodes.map(\.id))
+        workflows[workflowIndex].edges.removeAll { edge in
+            edge.sourceNodeID == nodeID || edge.targetNodeID == nodeID
+        }
+
+        for incoming in incomingEdges where remainingNodeIDs.contains(incoming.sourceNodeID) {
+            for outgoing in outgoingEdges where remainingNodeIDs.contains(outgoing.targetNodeID) && incoming.sourceNodeID != outgoing.targetNodeID {
+                let edgeExists = workflows[workflowIndex].edges.contains {
+                    $0.sourceNodeID == incoming.sourceNodeID && $0.targetNodeID == outgoing.targetNodeID
+                }
+                if !edgeExists {
+                    workflows[workflowIndex].edges.append(WorkflowEdge(
+                        id: "edge-\(incoming.sourceNodeID)-\(outgoing.targetNodeID)",
+                        sourceNodeID: incoming.sourceNodeID,
+                        targetNodeID: outgoing.targetNodeID
+                    ))
+                }
+            }
+        }
+
+        selectedNodeID = replacementSelection.flatMap { remainingNodeIDs.contains($0) ? $0 : nil }
+        workflows[workflowIndex].updatedAt = Date()
+        previewPlan = nil
+    }
+
+    public func previewState(for nodeID: String) -> WorkflowNodePreviewState? {
+        guard let previewPlan else { return nil }
+        if let blocked = previewPlan.blocked.first(where: { $0.nodeID == nodeID }) {
+            return .blocked(blocked.reason)
+        }
+        if previewPlan.nodes.contains(where: { $0.nodeID == nodeID }) {
+            return .queued
+        }
+        return nil
+    }
+
+    public func isPreviewActive(edge: WorkflowEdge) -> Bool {
+        guard let previewPlan else { return false }
+        let queuedNodeIDs = Set(previewPlan.nodes.map(\.nodeID))
+        return queuedNodeIDs.contains(edge.sourceNodeID) && queuedNodeIDs.contains(edge.targetNodeID)
     }
 
     public func updateNodePosition(nodeID: String, position: WorkflowPosition) {

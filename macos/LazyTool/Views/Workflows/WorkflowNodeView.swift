@@ -3,10 +3,12 @@ import SwiftUI
 public struct WorkflowNodeView: View {
     public let node: WorkflowNode
     public let isSelected: Bool
+    public let previewState: WorkflowNodePreviewState?
 
-    public init(node: WorkflowNode, isSelected: Bool) {
+    public init(node: WorkflowNode, isSelected: Bool, previewState: WorkflowNodePreviewState? = nil) {
         self.node = node
         self.isSelected = isSelected
+        self.previewState = previewState
     }
 
     public var body: some View {
@@ -42,7 +44,13 @@ public struct WorkflowNodeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            StatusPill(statusLabel, color: statusColor, icon: statusIcon)
+            HStack(spacing: 6) {
+                StatusPill(statusLabel, color: statusColor, icon: statusIcon)
+                if let previewState {
+                    StatusPill(previewLabel(previewState), color: previewColor(previewState), icon: previewIcon(previewState))
+                        .help(previewHelp(previewState))
+                }
+            }
         }
         .padding(10)
         .frame(width: 190)
@@ -51,9 +59,9 @@ public struct WorkflowNodeView: View {
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(isSelected ? Theme.primary.opacity(0.6) : statusColor.opacity(0.18), lineWidth: isSelected ? 1.2 : Theme.hairline)
+                .stroke(borderColor, lineWidth: isSelected || previewState != nil ? 1.2 : Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(isSelected ? 0.06 : 0.025), radius: isSelected ? 10 : 5, x: 0, y: 4)
+        .shadow(color: shadowColor, radius: isSelected || previewState != nil ? 10 : 5, x: 0, y: 4)
     }
 
     private var icon: String {
@@ -99,6 +107,53 @@ public struct WorkflowNodeView: View {
         case .ready: return Theme.success
         case .needsConfig: return Theme.warning
         case .unsupported: return Theme.textTertiary
+        }
+    }
+
+    private var borderColor: Color {
+        if isSelected {
+            return Theme.primary.opacity(0.68)
+        }
+        if let previewState {
+            return previewColor(previewState).opacity(0.58)
+        }
+        return statusColor.opacity(0.18)
+    }
+
+    private var shadowColor: Color {
+        if previewState == .queued {
+            return Theme.primary.opacity(0.12)
+        }
+        return Color.black.opacity(isSelected ? 0.06 : 0.025)
+    }
+
+    private func previewLabel(_ state: WorkflowNodePreviewState) -> String {
+        switch state {
+        case .queued: return "预览"
+        case .blocked: return "阻塞"
+        }
+    }
+
+    private func previewIcon(_ state: WorkflowNodePreviewState) -> String {
+        switch state {
+        case .queued: return "play.fill"
+        case .blocked: return "exclamationmark"
+        }
+    }
+
+    private func previewColor(_ state: WorkflowNodePreviewState) -> Color {
+        switch state {
+        case .queued: return Theme.primary
+        case .blocked: return Theme.warning
+        }
+    }
+
+    private func previewHelp(_ state: WorkflowNodePreviewState) -> String {
+        switch state {
+        case .queued:
+            return "运行预览会执行这个节点"
+        case let .blocked(reason):
+            return reason.isEmpty ? "运行预览在这个节点阻塞" : reason
         }
     }
 }

@@ -99,6 +99,103 @@ struct WorkflowCanvasStateTests {
 @Suite("WorkflowViewModel Deletion Tests")
 struct WorkflowViewModelDeletionTests {
     @MainActor
+    @Test("delete selected node bridges incoming and outgoing edges")
+    func deleteSelectedNodeBridgesEdges() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        vm.workflows = [
+            Workflow(
+                id: "wf-1",
+                name: "Flow",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-start",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready
+                    ),
+                    WorkflowNode(
+                        id: "node-agent",
+                        type: .agentStep,
+                        title: "Agent",
+                        position: WorkflowPosition(x: 360, y: 180),
+                        status: .ready
+                    ),
+                    WorkflowNode(
+                        id: "node-output",
+                        type: .outputNotify,
+                        title: "Output",
+                        position: WorkflowPosition(x: 600, y: 180),
+                        status: .ready
+                    )
+                ],
+                edges: [
+                    WorkflowEdge(id: "edge-start-agent", sourceNodeID: "node-start", targetNodeID: "node-agent"),
+                    WorkflowEdge(id: "edge-agent-output", sourceNodeID: "node-agent", targetNodeID: "node-output")
+                ],
+                createdAt: now,
+                updatedAt: now
+            )
+        ]
+        vm.selectedWorkflowID = "wf-1"
+        vm.selectedNodeID = "node-agent"
+        vm.previewPlan = WorkflowPreviewPlan(nodes: [], blocked: [])
+
+        vm.deleteSelectedNode()
+
+        #expect(vm.selectedWorkflow?.nodes.map(\.id) == ["node-start", "node-output"])
+        #expect(vm.selectedWorkflow?.edges == [
+            WorkflowEdge(id: "edge-node-start-node-output", sourceNodeID: "node-start", targetNodeID: "node-output")
+        ])
+        #expect(vm.selectedNodeID == "node-output")
+        #expect(vm.previewPlan == nil)
+    }
+
+    @MainActor
+    @Test("delete selected node keeps trigger node")
+    func deleteSelectedNodeKeepsTriggerNode() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [workflowFixture(id: "wf-1", name: "Only")]
+        vm.selectedWorkflowID = "wf-1"
+        vm.selectedNodeID = "node-wf-1"
+
+        vm.deleteSelectedNode()
+
+        #expect(vm.selectedWorkflow?.nodes.map(\.id) == ["node-wf-1"])
+        #expect(vm.selectedNodeID == "node-wf-1")
+    }
+
+    @MainActor
+    @Test("preview state exposes queued and blocked nodes")
+    func previewStateExposesQueuedAndBlockedNodes() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.previewPlan = WorkflowPreviewPlan(
+            nodes: [
+                WorkflowPreviewNode(
+                    nodeID: "node-ready",
+                    title: "Ready",
+                    action: AppAgentAction(type: "run_executor")
+                )
+            ],
+            blocked: [
+                WorkflowBlockedNode(
+                    nodeID: "node-blocked",
+                    title: "Blocked",
+                    reason: "缺少配置"
+                )
+            ]
+        )
+
+        #expect(vm.previewState(for: "node-ready") == .queued)
+        #expect(vm.previewState(for: "node-blocked") == .blocked("缺少配置"))
+        #expect(vm.previewState(for: "node-idle") == nil)
+    }
+
+    @MainActor
     @Test("delete selected workflow removes it and selects next workflow")
     func deleteSelectedWorkflowSelectsNext() async {
         let recorder = WorkflowMockURLProtocol.Recorder()

@@ -7,6 +7,8 @@ public struct WorkflowInspectorView: View {
     public let onUpdateWorkflowDescription: (String) -> Void
     public let onUpdateNodeTitle: (String) -> Void
     public let onUpdateNodeSummary: (String) -> Void
+    public let canDeleteNode: Bool
+    public let onDeleteNode: () -> Void
     public let onUpdateConfig: (String, JSONValue) -> Void
 
     public init(
@@ -16,6 +18,8 @@ public struct WorkflowInspectorView: View {
         onUpdateWorkflowDescription: @escaping (String) -> Void = { _ in },
         onUpdateNodeTitle: @escaping (String) -> Void = { _ in },
         onUpdateNodeSummary: @escaping (String) -> Void = { _ in },
+        canDeleteNode: Bool = false,
+        onDeleteNode: @escaping () -> Void = {},
         onUpdateConfig: @escaping (String, JSONValue) -> Void
     ) {
         self.workflow = workflow
@@ -24,6 +28,8 @@ public struct WorkflowInspectorView: View {
         self.onUpdateWorkflowDescription = onUpdateWorkflowDescription
         self.onUpdateNodeTitle = onUpdateNodeTitle
         self.onUpdateNodeSummary = onUpdateNodeSummary
+        self.canDeleteNode = canDeleteNode
+        self.onDeleteNode = onDeleteNode
         self.onUpdateConfig = onUpdateConfig
     }
 
@@ -88,6 +94,19 @@ public struct WorkflowInspectorView: View {
                         .foregroundStyle(Theme.textSecondary)
                     fields(for: node)
                 }
+
+                Divider()
+
+                Button(role: .destructive) {
+                    onDeleteNode()
+                } label: {
+                    Label("删除节点", systemImage: "trash")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(!canDeleteNode)
+                .help(canDeleteNode ? "删除当前节点并重连上下游" : "开始节点不可删除")
             } else {
                 Text("选择一个节点后编辑配置。")
                     .font(.system(size: 12))
