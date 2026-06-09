@@ -66,6 +66,34 @@ struct WorkflowCanvasStateTests {
         #expect(state.zoomScale(start: 1.2, magnification: 0.5) == 0.6)
         #expect(state.zoomScale(start: 1.2, magnification: 0.1) == WorkflowCanvasState.minZoom)
     }
+
+    @Test("node position is clamped inside visible canvas bounds")
+    func nodePositionClampsInsideCanvas() {
+        var state = WorkflowCanvasState()
+        state.zoomScale = 1
+        state.panOffset = .zero
+
+        let clamped = state.clampedNodePosition(
+            WorkflowPosition(x: -80, y: 500),
+            in: CGSize(width: 500, height: 400)
+        )
+
+        #expect(clamped == WorkflowPosition(x: 95, y: 340))
+    }
+
+    @Test("node clamp accounts for zoom and pan")
+    func nodeClampAccountsForZoomAndPan() {
+        var state = WorkflowCanvasState()
+        state.zoomScale = 2
+        state.panOffset = CGSize(width: 30, height: -10)
+
+        let clamped = state.clampedNodePosition(
+            WorkflowPosition(x: 400, y: 20),
+            in: CGSize(width: 600, height: 500)
+        )
+
+        #expect(clamped == WorkflowPosition(x: 190, y: 65))
+    }
 }
 
 @Suite("WorkflowViewModel Deletion Tests")

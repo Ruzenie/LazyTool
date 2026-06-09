@@ -3,6 +3,7 @@ import SwiftUI
 public struct WorkflowCanvasView: View {
     @Bindable public var viewModel: WorkflowViewModel
     @State private var canvasState = WorkflowCanvasState()
+    @State private var isInspectorVisible = false
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
 
@@ -17,51 +18,62 @@ public struct WorkflowCanvasView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                toolbar
-                canvas
-            }
-            WorkflowInspectorView(
-                workflow: viewModel.selectedWorkflow,
-                node: viewModel.selectedNode,
-                onUpdateWorkflowName: { name in
-                    viewModel.updateSelectedWorkflowName(name)
-                },
-                onUpdateWorkflowDescription: { description in
-                    viewModel.updateSelectedWorkflowDescription(description)
-                },
-                onUpdateNodeTitle: { title in
-                    guard let nodeID = viewModel.selectedNodeID else { return }
-                    viewModel.updateNodeTitle(nodeID: nodeID, title: title)
-                },
-                onUpdateNodeSummary: { summary in
-                    guard let nodeID = viewModel.selectedNodeID else { return }
-                    viewModel.updateNodeSummary(nodeID: nodeID, summary: summary)
-                }
-            ) { key, value in
-                guard let nodeID = viewModel.selectedNodeID else { return }
-                viewModel.updateNodeConfig(nodeID: nodeID, key: key, value: value)
+        ZStack(alignment: .trailing) {
+            canvas
+
+            if isInspectorVisible {
+                inspector
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                    .shadow(color: Color.black.opacity(0.08), radius: 18, x: -6, y: 0)
             }
         }
         .background(Theme.workspace)
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.selectedWorkflow?.name ?? "工作流")
-                    .font(Theme.pageTitleFont())
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text(toolbarSubtitle)
-                    .font(Theme.metadataFont())
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
+    private var canvas: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                Theme.workspace
+                    .contentShape(Rectangle())
+                    .gesture(canvasPanGesture)
+
+                if let workflow = viewModel.selectedWorkflow {
+                    Canvas { context, _ in
+                        drawEdges(context: context, workflow: workflow)
+                    }
+                    .allowsHitTesting(false)
+
+                    ForEach(workflow.nodes) { node in
+                        let point = canvasState.screenPoint(for: node.position)
+                        WorkflowNodeView(node: node, isSelected: node.id == viewModel.selectedNodeID)
+                            .scaleEffect(canvasState.zoomScale)
+                            .position(x: point.x, y: point.y)
+                            .gesture(dragGesture(for: node, canvasSize: proxy.size))
+                            .onTapGesture {
+                                viewModel.selectNode(node.id)
+                            }
+                    }
+
+                    VStack {
+                        Spacer()
+                        floatingToolbar
+                            .padding(.bottom, 18)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    EmptyStateView(
+                        icon: "point.3.connected.trianglepath.dotted",
+                        title: "还没有工作流",
+                        message: "从首页生成工作流草案，或在这里新建一个手动工作流。"
+                    )
+                }
             }
+            .simultaneousGesture(canvasMagnificationGesture)
+        }
+    }
 
-            Spacer()
-
+    private var floatingToolbar: some View {
+        HStack(spacing: 8) {
             HStack(spacing: 4) {
                 Button {
                     canvasState.zoomOut()
@@ -95,9 +107,19 @@ public struct WorkflowCanvasView: View {
                     }
                 }
             } label: {
-                Label("添加节点", systemImage: "plus")
+                Label("添加", systemImage: "plus")
             }
             .disabled(viewModel.selectedWorkflow == nil)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isInspectorVisible.toggle()
+                }
+            } label: {
+                Label("检查器", systemImage: "sidebar.trailing")
+            }
+            .disabled(viewModel.selectedWorkflow == nil)
+            .help(isInspectorVisible ? "隐藏检查器" : "显示检查器")
 
             Button(role: .destructive) {
                 if let workflow = viewModel.selectedWorkflow {
@@ -109,82 +131,48 @@ public struct WorkflowCanvasView: View {
             .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
 
             Button {
-                Task { await viewModel.previewSelectedWorkflow() }
-            } label: {
-                Label("预览", systemImage: "doc.text.magnifyingglass")
-            }
-            .disabled(viewModel.selectedWorkflow == nil)
-
-            Button {
                 Task { await viewModel.saveSelectedWorkflow() }
             } label: {
                 Label("保存", systemImage: "square.and.arrow.down")
             }
             .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderless)
         .controlSize(.small)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Theme.panelBackground)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Theme.separator)
-                .frame(height: Theme.hairline)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.separator.opacity(0.55), lineWidth: Theme.hairline)
         }
     }
 
-    private var canvas: some View {
-        ZStack(alignment: .topLeading) {
-            Theme.workspace
-                .contentShape(Rectangle())
-                .gesture(canvasPanGesture)
-
-            if let workflow = viewModel.selectedWorkflow {
-                Canvas { context, _ in
-                    drawEdges(context: context, workflow: workflow)
-                }
-                .allowsHitTesting(false)
-
-                ForEach(workflow.nodes) { node in
-                    let point = canvasState.screenPoint(for: node.position)
-                    WorkflowNodeView(node: node, isSelected: node.id == viewModel.selectedNodeID)
-                        .scaleEffect(canvasState.zoomScale)
-                        .position(x: point.x, y: point.y)
-                        .gesture(dragGesture(for: node))
-                        .onTapGesture {
-                            viewModel.selectNode(node.id)
-                        }
-                }
-
-                VStack {
-                    Spacer()
-                    HStack {
-                        WorkflowPreviewPanel(plan: viewModel.previewPlan)
-                            .frame(width: 320)
-                        Spacer()
-                    }
-                    .padding(16)
-                }
-            } else {
-                EmptyStateView(
-                    icon: "point.3.connected.trianglepath.dotted",
-                    title: "还没有工作流",
-                    message: "从首页生成工作流草案，或在这里新建一个手动工作流。"
-                )
+    private var inspector: some View {
+        WorkflowInspectorView(
+            workflow: viewModel.selectedWorkflow,
+            node: viewModel.selectedNode,
+            onUpdateWorkflowName: { name in
+                viewModel.updateSelectedWorkflowName(name)
+            },
+            onUpdateWorkflowDescription: { description in
+                viewModel.updateSelectedWorkflowDescription(description)
+            },
+            onUpdateNodeTitle: { title in
+                guard let nodeID = viewModel.selectedNodeID else { return }
+                viewModel.updateNodeTitle(nodeID: nodeID, title: title)
+            },
+            onUpdateNodeSummary: { summary in
+                guard let nodeID = viewModel.selectedNodeID else { return }
+                viewModel.updateNodeSummary(nodeID: nodeID, summary: summary)
             }
+        ) { key, value in
+            guard let nodeID = viewModel.selectedNodeID else { return }
+            viewModel.updateNodeConfig(nodeID: nodeID, key: key, value: value)
         }
-        .simultaneousGesture(canvasMagnificationGesture)
     }
 
-    private var toolbarSubtitle: String {
-        guard let workflow = viewModel.selectedWorkflow else {
-            return "保存草案，手动预览可执行动作"
-        }
-        return "\(workflow.nodes.count) 个节点 · \(workflow.previewableActionCount) 个可预览动作"
-    }
-
-    private func dragGesture(for node: WorkflowNode) -> some Gesture {
+    private func dragGesture(for node: WorkflowNode, canvasSize: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
                 viewModel.selectNode(node.id)
@@ -196,8 +184,9 @@ public struct WorkflowCanvasView: View {
                     start: activeDrag.startPosition,
                     translation: value.translation
                 )
-                viewModel.updateNodePosition(nodeID: node.id, position: nextPosition)
-                onNodeDrag(node.id, nextPosition)
+                let clampedPosition = canvasState.clampedNodePosition(nextPosition, in: canvasSize)
+                viewModel.updateNodePosition(nodeID: node.id, position: clampedPosition)
+                onNodeDrag(node.id, clampedPosition)
             }
             .onEnded { _ in
                 canvasState.activeNodeDrag = nil

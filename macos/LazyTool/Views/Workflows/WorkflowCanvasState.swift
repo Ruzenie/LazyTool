@@ -5,6 +5,7 @@ public struct WorkflowCanvasState: Equatable {
     public static let minZoom = 0.5
     public static let maxZoom = 1.8
     public static let zoomStep = 0.12
+    public static let nodeSize = CGSize(width: 190, height: 120)
 
     public var panOffset: CGSize
     public var zoomScale: Double
@@ -47,6 +48,21 @@ public struct WorkflowCanvasState: Equatable {
         )
     }
 
+    public func clampedNodePosition(
+        _ position: WorkflowPosition,
+        in canvasSize: CGSize,
+        nodeSize: CGSize = Self.nodeSize
+    ) -> WorkflowPosition {
+        let point = screenPoint(for: position)
+        let halfWidth = nodeSize.width * zoomScale / 2
+        let halfHeight = nodeSize.height * zoomScale / 2
+        let clampedPoint = CGPoint(
+            x: Self.clamp(point.x, lower: halfWidth, upper: canvasSize.width - halfWidth),
+            y: Self.clamp(point.y, lower: halfHeight, upper: canvasSize.height - halfHeight)
+        )
+        return workflowPosition(for: clampedPoint)
+    }
+
     public func panOffset(start: CGSize, translation: CGSize) -> CGSize {
         CGSize(width: start.width + translation.width, height: start.height + translation.height)
     }
@@ -77,6 +93,13 @@ public struct WorkflowCanvasState: Equatable {
 
     public static func clampZoom(_ value: Double) -> Double {
         min(max(value, minZoom), maxZoom)
+    }
+
+    private static func clamp(_ value: Double, lower: Double, upper: Double) -> Double {
+        guard lower <= upper else {
+            return (lower + upper) / 2
+        }
+        return min(max(value, lower), upper)
     }
 }
 
