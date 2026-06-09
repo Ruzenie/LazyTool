@@ -2,6 +2,8 @@ package modelproviders
 
 import (
 	"errors"
+	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -183,6 +185,83 @@ func CleanModels(models []string) []string {
 		cleaned = append(cleaned, model)
 	}
 	return cleaned
+}
+
+func ApplyModelListHeaders(req *http.Request) {
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "LazyTool/1.0")
+}
+
+func OpenAICompatibleModelsURL(baseURL string) string {
+	urls := OpenAICompatibleModelURLs(baseURL)
+	if len(urls) == 0 {
+		return strings.TrimRight(baseURL, "/") + "/models"
+	}
+	return urls[0]
+}
+
+func OpenAICompatibleModelURLs(baseURL string) []string {
+	parsed, err := url.Parse(strings.TrimRight(baseURL, "/"))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return []string{strings.TrimRight(baseURL, "/") + "/models"}
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) >= 2 && parts[len(parts)-2] == "chat" && parts[len(parts)-1] == "completions" {
+		parts = append(parts[:len(parts)-2], "models")
+	} else if len(parts) >= 1 && (parts[len(parts)-1] == "responses" || parts[len(parts)-1] == "completions") {
+		parts[len(parts)-1] = "models"
+	} else if len(parts) >= 2 && parts[len(parts)-2] == "images" && parts[len(parts)-1] == "generations" {
+		parts = append(parts[:len(parts)-2], "models")
+	} else if len(parts) == 1 && parts[0] == "" {
+		parts = []string{"models"}
+	} else {
+		parts = append(parts, "models")
+	}
+	parsed.Path = "/" + strings.Join(parts, "/")
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	urls := []string{parsed.String()}
+	if fallback := openAICompatibleVersionedModelsURL(baseURL); fallback != "" && fallback != urls[0] {
+		urls = append(urls, fallback)
+	}
+	return urls
+}
+
+func openAICompatibleVersionedModelsURL(baseURL string) string {
+	parsed, err := url.Parse(strings.TrimRight(baseURL, "/"))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) == 1 && parts[0] == "" {
+		return ""
+	}
+	if pathContainsVersion(parts) {
+		return ""
+	}
+	parsed.Path = "/" + strings.Join(append(parts, "v1", "models"), "/")
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func pathContainsVersion(parts []string) bool {
+	for _, part := range parts {
+		if len(part) >= 2 && part[0] == 'v' {
+			allDigits := true
+			for _, r := range part[1:] {
+				if r < '0' || r > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func SupportedProtocol(protocol string) bool {

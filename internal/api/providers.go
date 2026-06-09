@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -70,15 +71,12 @@ func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.Pro
 		return modelproviders.CleanModels(models), nil
 	}
 
-	client := discussion.NewMultiLLMClient(map[string]config.Provider{
-		"probe": {
-			Kind:     kind,
-			APIKey:   apiKey,
-			BaseURL:  baseURL,
-			Protocol: protocol,
-		},
+	models, err := probeTextModels(ctx, config.Provider{
+		Kind:     kind,
+		APIKey:   apiKey,
+		BaseURL:  baseURL,
+		Protocol: protocol,
 	})
-	models, err := client.ListModels(ctx, "probe")
 	if err != nil {
 		return nil, modelproviders.InvalidInput(err.Error())
 	}
@@ -165,7 +163,7 @@ func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string,
 	if err != nil {
 		return nil, modelproviders.InvalidInput(err.Error())
 	}
-	return models, nil
+	return modelproviders.CleanModels(models), nil
 }
 
 func probeMediaModels(ctx context.Context, provider config.Provider) ([]string, error) {
@@ -193,9 +191,68 @@ func probeMediaModels(ctx context.Context, provider config.Provider) ([]string, 
 	}
 }
 
+func probeTextModels(ctx context.Context, provider config.Provider) ([]string, error) {
+	if strings.TrimSpace(provider.APIKey) == "" {
+		return nil, fmt.Errorf("api_key is required")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("base_url is required")
+	}
+	protocol := config.NormalizeProtocol(provider.Protocol)
+	switch protocol {
+	case "openai_chat_completions", "openai_responses_api":
+		return listOpenAICompatibleModels(ctx, baseURL, provider.APIKey)
+	case "gemini_generate_content":
+		return listGeminiModels(ctx, baseURL, provider.APIKey)
+	case "anthropic_messages":
+		return listAnthropicModels(ctx, baseURL, provider.APIKey)
+	default:
+		return nil, fmt.Errorf("unsupported protocol")
+	}
+}
+
 func listOpenAICompatibleModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, openAICompatibleModelsURL(baseURL), nil)
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var lastErr error
+	for _, reqURL := range modelproviders.OpenAICompatibleModelURLs(baseURL) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		modelproviders.ApplyModelListHeaders(req)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		var result struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := decodeModelList(req, &result); err != nil {
+			lastErr = err
+			if isModelListEndpointMismatch(err) {
+				continue
+			}
+			return nil, err
+		}
+		models := make([]string, 0, len(result.Data))
+		for _, item := range result.Data {
+			models = append(models, item.ID)
+		}
+		return models, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return []string{}, nil
+}
+
+func isModelListEndpointMismatch(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "parse model list response") ||
+		strings.Contains(msg, "model list API returned HTTP 404:")
+}
+
+func listAnthropicModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	modelproviders.ApplyModelListHeaders(req)
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
 	var result struct {
 		Data []struct {
 			ID string `json:"id"`
@@ -211,32 +268,10 @@ func listOpenAICompatibleModels(ctx context.Context, baseURL, apiKey string) ([]
 	return models, nil
 }
 
-func openAICompatibleModelsURL(baseURL string) string {
-	parsed, err := url.Parse(strings.TrimRight(baseURL, "/"))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return strings.TrimRight(baseURL, "/") + "/models"
-	}
-	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-	if len(parts) >= 2 && parts[len(parts)-2] == "chat" && parts[len(parts)-1] == "completions" {
-		parts = append(parts[:len(parts)-2], "models")
-	} else if len(parts) >= 1 && (parts[len(parts)-1] == "responses" || parts[len(parts)-1] == "completions") {
-		parts[len(parts)-1] = "models"
-	} else if len(parts) >= 2 && parts[len(parts)-2] == "images" && parts[len(parts)-1] == "generations" {
-		parts = append(parts[:len(parts)-2], "models")
-	} else if len(parts) == 1 && parts[0] == "" {
-		parts = []string{"models"}
-	} else {
-		parts = append(parts, "models")
-	}
-	parsed.Path = "/" + strings.Join(parts, "/")
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	return parsed.String()
-}
-
 func listGeminiModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
 	reqURL := baseURL + "/models?key=" + url.QueryEscape(apiKey)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	modelproviders.ApplyModelListHeaders(req)
 	var result struct {
 		Models []struct {
 			Name string `json:"name"`
@@ -254,6 +289,7 @@ func listGeminiModels(ctx context.Context, baseURL, apiKey string) ([]string, er
 
 func listStabilityModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/engines/list", nil)
+	modelproviders.ApplyModelListHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	var result []struct {
 		ID string `json:"id"`
@@ -270,6 +306,7 @@ func listStabilityModels(ctx context.Context, baseURL, apiKey string) ([]string,
 
 func listReplicateModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	modelproviders.ApplyModelListHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	var result struct {
 		Results []struct {
@@ -295,13 +332,35 @@ func decodeModelList(req *http.Request, target any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("model list API returned HTTP %d", resp.StatusCode)
+		detail := responseSnippet(respBody)
+		if detail == "" {
+			return fmt.Errorf("model list API returned HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("model list API returned HTTP %d: %s", resp.StatusCode, detail)
 	}
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
-		return fmt.Errorf("parse model list response: %w", err)
+	if err := json.Unmarshal(respBody, target); err != nil {
+		return fmt.Errorf(
+			"parse model list response from %s (HTTP %d, Content-Type %s): %w; body: %s",
+			req.URL.String(),
+			resp.StatusCode,
+			resp.Header.Get("Content-Type"),
+			err,
+			responseSnippet(respBody),
+		)
 	}
 	return nil
+}
+
+func responseSnippet(body []byte) string {
+	const max = 200
+	detail := strings.TrimSpace(string(body))
+	detail = strings.Join(strings.Fields(detail), " ")
+	if len(detail) > max {
+		return detail[:max] + "..."
+	}
+	return detail
 }
 
 func (s *Server) saveProviderLocked(name string, provider config.Provider) error {
