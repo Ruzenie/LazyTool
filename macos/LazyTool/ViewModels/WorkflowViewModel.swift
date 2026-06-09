@@ -99,6 +99,32 @@ public final class WorkflowViewModel {
         ))
     }
 
+    @MainActor
+    public func deleteWorkflow(id: String) async {
+        guard !isSaving else { return }
+        guard let deletingIndex = workflows.firstIndex(where: { $0.id == id }) else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            try await apiClient.deleteWorkflow(id: id)
+            workflows.remove(at: deletingIndex)
+            if selectedWorkflowID == id {
+                if workflows.isEmpty {
+                    selectedWorkflowID = nil
+                    selectedNodeID = nil
+                } else {
+                    let nextIndex = min(deletingIndex, workflows.count - 1)
+                    selectedWorkflowID = workflows[nextIndex].id
+                    selectedNodeID = workflows[nextIndex].nodes.first?.id
+                }
+            }
+            previewPlan = nil
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     public func selectWorkflow(_ id: String) {
         selectedWorkflowID = id
         selectedNodeID = selectedWorkflow?.nodes.first?.id

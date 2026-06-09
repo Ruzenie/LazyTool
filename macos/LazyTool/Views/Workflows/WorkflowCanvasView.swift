@@ -2,14 +2,18 @@ import SwiftUI
 
 public struct WorkflowCanvasView: View {
     @Bindable public var viewModel: WorkflowViewModel
+    @State private var canvasState = WorkflowCanvasState()
     public let onNodeDrag: (String, WorkflowPosition) -> Void
+    public let onDeleteWorkflow: (Workflow) -> Void
 
     public init(
         viewModel: WorkflowViewModel,
-        onNodeDrag: @escaping (String, WorkflowPosition) -> Void = { _, _ in }
+        onNodeDrag: @escaping (String, WorkflowPosition) -> Void = { _, _ in },
+        onDeleteWorkflow: @escaping (Workflow) -> Void = { _ in }
     ) {
         self.viewModel = viewModel
         self.onNodeDrag = onNodeDrag
+        self.onDeleteWorkflow = onDeleteWorkflow
     }
 
     public var body: some View {
@@ -58,6 +62,32 @@ public struct WorkflowCanvasView: View {
 
             Spacer()
 
+            HStack(spacing: 4) {
+                Button {
+                    canvasState.zoomOut()
+                } label: {
+                    Image(systemName: "minus.magnifyingglass")
+                }
+                .help("缩小")
+
+                Button {
+                    canvasState.resetViewport()
+                } label: {
+                    Text("\(Int(canvasState.zoomScale * 100))%")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(minWidth: 42)
+                }
+                .help("重置画布")
+
+                Button {
+                    canvasState.zoomIn()
+                } label: {
+                    Image(systemName: "plus.magnifyingglass")
+                }
+                .help("放大")
+            }
+            .disabled(viewModel.selectedWorkflow == nil)
+
             Menu {
                 ForEach(WorkflowNodeType.canvasAddableTypes, id: \.self) { type in
                     Button(type.canvasLabel) {
@@ -68,6 +98,15 @@ public struct WorkflowCanvasView: View {
                 Label("添加节点", systemImage: "plus")
             }
             .disabled(viewModel.selectedWorkflow == nil)
+
+            Button(role: .destructive) {
+                if let workflow = viewModel.selectedWorkflow {
+                    onDeleteWorkflow(workflow)
+                }
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
 
             Button {
                 Task { await viewModel.previewSelectedWorkflow() }
@@ -98,6 +137,8 @@ public struct WorkflowCanvasView: View {
     private var canvas: some View {
         ZStack(alignment: .topLeading) {
             Theme.workspace
+                .contentShape(Rectangle())
+                .gesture(canvasPanGesture)
 
             if let workflow = viewModel.selectedWorkflow {
                 Canvas { context, _ in
@@ -106,8 +147,10 @@ public struct WorkflowCanvasView: View {
                 .allowsHitTesting(false)
 
                 ForEach(workflow.nodes) { node in
+                    let point = canvasState.screenPoint(for: node.position)
                     WorkflowNodeView(node: node, isSelected: node.id == viewModel.selectedNodeID)
-                        .position(x: node.position.x, y: node.position.y)
+                        .scaleEffect(canvasState.zoomScale)
+                        .position(x: point.x, y: point.y)
                         .gesture(dragGesture(for: node))
                         .onTapGesture {
                             viewModel.selectNode(node.id)
@@ -131,6 +174,7 @@ public struct WorkflowCanvasView: View {
                 )
             }
         }
+        .simultaneousGesture(canvasMagnificationGesture)
     }
 
     private var toolbarSubtitle: String {
@@ -144,12 +188,50 @@ public struct WorkflowCanvasView: View {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
                 viewModel.selectNode(node.id)
-                let nextPosition = WorkflowPosition(
-                    x: node.position.x + value.translation.width,
-                    y: node.position.y + value.translation.height
+                if canvasState.activeNodeDrag?.nodeID != node.id {
+                    canvasState.activeNodeDrag = ActiveNodeDrag(nodeID: node.id, startPosition: node.position)
+                }
+                guard let activeDrag = canvasState.activeNodeDrag else { return }
+                let nextPosition = canvasState.nodePosition(
+                    start: activeDrag.startPosition,
+                    translation: value.translation
                 )
                 viewModel.updateNodePosition(nodeID: node.id, position: nextPosition)
                 onNodeDrag(node.id, nextPosition)
+            }
+            .onEnded { _ in
+                canvasState.activeNodeDrag = nil
+            }
+    }
+
+    private var canvasPanGesture: some Gesture {
+        DragGesture(minimumDistance: 3)
+            .onChanged { value in
+                if canvasState.activePanDrag == nil {
+                    canvasState.activePanDrag = ActivePanDrag(startOffset: canvasState.panOffset)
+                }
+                guard let activePanDrag = canvasState.activePanDrag else { return }
+                canvasState.panOffset = canvasState.panOffset(
+                    start: activePanDrag.startOffset,
+                    translation: value.translation
+                )
+            }
+            .onEnded { _ in
+                canvasState.activePanDrag = nil
+            }
+    }
+
+    private var canvasMagnificationGesture: some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                if canvasState.activeZoomStart == nil {
+                    canvasState.activeZoomStart = canvasState.zoomScale
+                }
+                guard let startZoom = canvasState.activeZoomStart else { return }
+                canvasState.setZoom(canvasState.zoomScale(start: startZoom, magnification: value))
+            }
+            .onEnded { _ in
+                canvasState.activeZoomStart = nil
             }
     }
 
@@ -158,8 +240,11 @@ public struct WorkflowCanvasView: View {
             guard let source = workflow.nodes.first(where: { $0.id == edge.sourceNodeID }),
                   let target = workflow.nodes.first(where: { $0.id == edge.targetNodeID }) else { continue }
 
-            let sourcePoint = CGPoint(x: source.position.x + 95, y: source.position.y)
-            let targetPoint = CGPoint(x: target.position.x - 95, y: target.position.y)
+            let sourceCenter = canvasState.screenPoint(for: source.position)
+            let targetCenter = canvasState.screenPoint(for: target.position)
+            let halfNodeWidth = 95 * canvasState.zoomScale
+            let sourcePoint = CGPoint(x: sourceCenter.x + halfNodeWidth, y: sourceCenter.y)
+            let targetPoint = CGPoint(x: targetCenter.x - halfNodeWidth, y: targetCenter.y)
             let controlOffset = max(56, abs(targetPoint.x - sourcePoint.x) * 0.42)
 
             var path = Path()

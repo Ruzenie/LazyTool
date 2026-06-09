@@ -7,6 +7,7 @@ public struct MainWindowView: View {
     @State private var listSearchText = ""
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
+    @State private var pendingWorkflowDeletion: Workflow?
     @State private var selectedExternalAgentPID: Int?
 
     public init(appState: AppState) {
@@ -66,6 +67,23 @@ public struct MainWindowView: View {
         } message: { discussion in
             Text("将删除“\(discussion.topic)”及其中的全部讨论记录和方案总结。")
         }
+        .confirmationDialog(
+            "删除工作流？",
+            isPresented: workflowDeletionConfirmation,
+            presenting: pendingWorkflowDeletion
+        ) { workflow in
+            Button("删除", role: .destructive) {
+                Task {
+                    await appState.workflowVM.deleteWorkflow(id: workflow.id)
+                    pendingWorkflowDeletion = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingWorkflowDeletion = nil
+            }
+        } message: { workflow in
+            Text("将删除“\(workflow.name)”及其中的全部节点配置。")
+        }
     }
 
     private var agentSessionDeletionConfirmation: Binding<Bool> {
@@ -85,6 +103,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingDiscussionDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var workflowDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingWorkflowDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingWorkflowDeletion = nil
                 }
             }
         )
@@ -304,6 +333,13 @@ public struct MainWindowView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     appState.workflowVM.selectWorkflow(workflow.id)
+                                }
+                                .contextMenu {
+                                    Button(role: .destructive) {
+                                        pendingWorkflowDeletion = workflow
+                                    } label: {
+                                        Label("删除工作流", systemImage: "trash")
+                                    }
                                 }
                             }
                         }
@@ -678,7 +714,12 @@ public struct MainWindowView: View {
                 )
             }
         case .rules:
-            WorkflowCanvasView(viewModel: appState.workflowVM)
+            WorkflowCanvasView(
+                viewModel: appState.workflowVM,
+                onDeleteWorkflow: { workflow in
+                    pendingWorkflowDeletion = workflow
+                }
+            )
                 .task {
                     await appState.workflowVM.loadWorkflows()
                 }
