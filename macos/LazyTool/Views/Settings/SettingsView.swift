@@ -4,11 +4,18 @@ public struct SettingsView: View {
     public let section: SettingsCategory
     public let apiClient: APIClient
     public let serverManager: GoServerManager?
+    private let showToast: (String, AppNotificationLevel) -> Void
 
-    public init(section: SettingsCategory, apiClient: APIClient, serverManager: GoServerManager? = nil) {
+    public init(
+        section: SettingsCategory,
+        apiClient: APIClient,
+        serverManager: GoServerManager? = nil,
+        showToast: @escaping (String, AppNotificationLevel) -> Void = { _, _ in }
+    ) {
         self.section = section
         self.apiClient = apiClient
         self.serverManager = serverManager
+        self.showToast = showToast
     }
 
     public var body: some View {
@@ -52,7 +59,7 @@ public struct SettingsView: View {
         case .general:
             GeneralSettingsView(apiClient: apiClient)
         case .api:
-            APISettingsView(apiClient: apiClient)
+            APISettingsView(apiClient: apiClient, showToast: showToast)
         case .agentLibrary:
             AgentLibrarySettingsView(apiClient: apiClient)
         case .backend:

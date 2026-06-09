@@ -64,6 +64,22 @@ struct TaskViewModelTests {
     }
 }
 
+@Suite("App Toast Tests")
+struct AppToastTests {
+    @MainActor
+    @Test("toast does not enter bell notifications")
+    func toastDoesNotEnterBellNotifications() {
+        let state = AppState()
+
+        state.showToast("model list API returned HTTP 403", level: .error)
+
+        #expect(state.toastMessages.count == 1)
+        #expect(state.toastMessages[0].message == "model list API returned HTTP 403")
+        #expect(state.toastMessages[0].level == .error)
+        #expect(state.notifications.isEmpty)
+    }
+}
+
 @Suite("AppAgent Search UI Tests")
 struct AppAgentSearchUITests {
     @Test("search progress uses query, source search, evidence filtering, and thinking stages")

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct APISettingsView: View {
     let apiClient: APIClient
+    private let showToast: (String, AppNotificationLevel) -> Void
 
     @State private var providers: [LLMProviderInfo] = []
     @State private var providerProtocols: [ProviderProtocolInfo] = Self.defaultProtocols
@@ -39,16 +40,16 @@ struct APISettingsView: View {
     @State private var apiError: String?
     @State private var apiNotice: String?
 
+    init(
+        apiClient: APIClient,
+        showToast: @escaping (String, AppNotificationLevel) -> Void = { _, _ in }
+    ) {
+        self.apiClient = apiClient
+        self.showToast = showToast
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            if let apiError {
-                settingsStatusMessage(apiError, color: Theme.danger, icon: "exclamationmark.triangle.fill")
-            }
-
-            if let apiNotice {
-                settingsStatusMessage(apiNotice, color: Theme.success, icon: "checkmark.circle.fill")
-            }
-
             settingsPanel("配置概览") {
                 apiOverviewBlock
             }
@@ -1168,6 +1169,23 @@ struct APISettingsView: View {
         return models
     }
 
+    private func clearAPIMessages() {
+        apiError = nil
+        apiNotice = nil
+    }
+
+    private func showAPIError(_ message: String) {
+        apiError = message
+        apiNotice = nil
+        showToast(message, .error)
+    }
+
+    private func showAPINotice(_ message: String) {
+        apiNotice = message
+        apiError = nil
+        showToast(message, .success)
+    }
+
     // MARK: - Async Operations
 
     @MainActor
@@ -1180,8 +1198,7 @@ struct APISettingsView: View {
     @MainActor
     private func loadProviders() async {
         isLoadingProviders = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isLoadingProviders = false }
 
         do {
@@ -1204,7 +1221,7 @@ struct APISettingsView: View {
                 selectedProviderName = nil
             }
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
@@ -1212,8 +1229,7 @@ struct APISettingsView: View {
     private func loadAgentConfig(clearMessages: Bool = true) async {
         isLoadingAgentConfig = true
         if clearMessages {
-            apiError = nil
-            apiNotice = nil
+            clearAPIMessages()
         }
         defer { isLoadingAgentConfig = false }
 
@@ -1221,7 +1237,7 @@ struct APISettingsView: View {
             let config = try await apiClient.fetchAgentConfig()
             applyAgentConfig(config)
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
@@ -1229,8 +1245,7 @@ struct APISettingsView: View {
     private func loadMediaConfig(clearMessages: Bool = true) async {
         isLoadingMediaConfig = true
         if clearMessages {
-            apiError = nil
-            apiNotice = nil
+            clearAPIMessages()
         }
         defer { isLoadingMediaConfig = false }
 
@@ -1238,15 +1253,14 @@ struct APISettingsView: View {
             let config = try await apiClient.fetchMediaConfig()
             applyMediaConfig(config)
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
     @MainActor
     private func loadModels(for provider: LLMProviderInfo) async {
         loadingModelProviders.insert(provider.name)
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { loadingModelProviders.remove(provider.name) }
 
         do {
@@ -1257,15 +1271,14 @@ struct APISettingsView: View {
                 showModelList = true
             }
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
     @MainActor
     private func probeModels() async {
         isProbingModels = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isProbingModels = false }
 
         let payload = ProviderModelProbePayload(
@@ -1279,17 +1292,16 @@ struct APISettingsView: View {
             let models = try await apiClient.probeModels(payload)
             providerModelsText = models.joined(separator: "\n")
             showModelList = true
-            apiNotice = models.isEmpty ? "未探测到模型，请手动输入模型 ID。" : "已探测到 \(models.count) 个模型，请选择默认模型。"
+            showAPINotice(models.isEmpty ? "未探测到模型，请手动输入模型 ID。" : "已探测到 \(models.count) 个模型，请选择默认模型。")
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
     @MainActor
     private func saveProvider() async {
         isSavingProvider = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isSavingProvider = false }
 
         let trimmedName = providerName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1309,12 +1321,12 @@ struct APISettingsView: View {
             let saved = isCreatingProvider
                 ? try await apiClient.createProvider(payload)
                 : try await apiClient.updateProvider(payload)
-            apiNotice = "已保存 \(saved.name)"
+            showAPINotice("已保存 \(saved.name)")
             isCreatingProvider = false
             selectedProviderName = nil
             await loadProviders()
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
@@ -1322,8 +1334,7 @@ struct APISettingsView: View {
     private func saveAgentConfig() async {
         guard canSaveAgentConfig else { return }
         isSavingAgentConfig = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isSavingAgentConfig = false }
 
         let payload = AppAgentConfigPayload(
@@ -1334,17 +1345,16 @@ struct APISettingsView: View {
         do {
             let saved = try await apiClient.updateAgentConfig(payload)
             applyAgentConfig(saved)
-            apiNotice = "已保存应用驱动 AI 配置"
+            showAPINotice("已保存应用驱动 AI 配置")
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
     @MainActor
     private func clearAgentConfig() async {
         isSavingAgentConfig = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isSavingAgentConfig = false }
 
         do {
@@ -1352,9 +1362,9 @@ struct APISettingsView: View {
                 AppAgentConfigPayload(provider: "", model: "")
             )
             applyAgentConfig(saved)
-            apiNotice = "已停用应用驱动 AI 专用模型"
+            showAPINotice("已停用应用驱动 AI 专用模型")
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
@@ -1362,8 +1372,7 @@ struct APISettingsView: View {
     private func saveMediaConfig() async {
         guard canSaveMediaConfig else { return }
         isSavingMediaConfig = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isSavingMediaConfig = false }
 
         let imageConfig = hasCompleteImageMediaConfig ? selectedMediaImageProvider.map { provider in
@@ -1388,9 +1397,9 @@ struct APISettingsView: View {
         do {
             let saved = try await apiClient.updateMediaConfig(payload)
             applyMediaConfig(saved)
-            apiNotice = "已保存媒体生成配置"
+            showAPINotice("已保存媒体生成配置")
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
@@ -1398,17 +1407,16 @@ struct APISettingsView: View {
     private func deleteSelectedProvider() async {
         guard let name = selectedProviderName else { return }
         isDeletingProvider = true
-        apiError = nil
-        apiNotice = nil
+        clearAPIMessages()
         defer { isDeletingProvider = false }
 
         do {
             try await apiClient.deleteProvider(name: name)
-            apiNotice = "已删除 \(name)"
+            showAPINotice("已删除 \(name)")
             selectedProviderName = nil
             await loadProviders()
         } catch {
-            apiError = error.localizedDescription
+            showAPIError(error.localizedDescription)
         }
     }
 
