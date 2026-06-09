@@ -1,5 +1,16 @@
 import SwiftUI
 
+private struct DefaultModelSummaryRow: Identifiable {
+    let title: String
+    let provider: String
+    let model: String
+    let icon: String
+
+    var id: String {
+        "\(title)-\(provider)-\(model)"
+    }
+}
+
 struct APISettingsView: View {
     let apiClient: APIClient
     private let showToast: (String, AppNotificationLevel) -> Void
@@ -36,6 +47,8 @@ struct APISettingsView: View {
     @State private var isSavingMediaConfig = false
     @State private var isDeletingProvider = false
     @State private var isProbingModels = false
+    @State private var isEditingAgentDefault = false
+    @State private var isEditingMediaDefault = false
     @State private var loadingModelProviders: Set<String> = []
     @State private var apiError: String?
     @State private var apiNotice: String?
@@ -163,31 +176,51 @@ struct APISettingsView: View {
                 settingsCompactLoadingState("加载应用驱动 AI 配置")
             } else if textProviders.isEmpty {
                 compactEmptyState("暂无可用文本 Provider", icon: "network.slash")
+            } else if shouldShowAgentDefaultEditor {
+                agentDefaultEditor
             } else {
-                compactProviderChooser(
-                    title: "Provider",
-                    providers: textProviders,
-                    selectedName: agentProviderName
-                ) { provider in
-                    selectAgentProvider(provider)
+                configuredDefaultSummary(
+                    rows: [
+                        DefaultModelSummaryRow(
+                            title: "当前模型",
+                            provider: providerDisplayName(agentProviderName),
+                            model: agentModel,
+                            icon: "sparkles"
+                        )
+                    ],
+                    editTitle: "更改"
+                ) {
+                    isEditingAgentDefault = true
                 }
-
-                compactModelInput(
-                    title: "模型",
-                    placeholder: "model-id",
-                    text: $agentModel
-                )
-
-                if !agentModelChoices.isEmpty {
-                    compactModelChoices(agentModelChoices, selected: agentModel) { model in
-                        agentModel = model
-                    }
-                }
-
-                agentConfigActions
             }
         }
         .compactSettingsCard()
+    }
+
+    private var agentDefaultEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            compactProviderChooser(
+                title: "Provider",
+                providers: textProviders,
+                selectedName: agentProviderName
+            ) { provider in
+                selectAgentProvider(provider)
+            }
+
+            compactModelInput(
+                title: "模型",
+                placeholder: "model-id",
+                text: $agentModel
+            )
+
+            if !agentModelChoices.isEmpty {
+                compactModelChoices(agentModelChoices, selected: agentModel) { model in
+                    agentModel = model
+                }
+            }
+
+            agentConfigActions
+        }
     }
 
     private var mediaDefaultCard: some View {
@@ -205,26 +238,86 @@ struct APISettingsView: View {
 
             if isLoadingMediaConfig {
                 settingsCompactLoadingState("加载媒体生成配置")
+            } else if shouldShowMediaDefaultEditor {
+                mediaDefaultEditor
             } else {
-                compactMediaLane(
-                    title: "图片",
-                    providers: imageProviders,
-                    selectedProviderName: $mediaImageProviderName,
-                    selectedModel: $mediaImageModel,
-                    modelChoices: mediaImageModelChoices
-                )
-                Divider().background(Theme.separator)
-                compactMediaLane(
-                    title: "视频",
-                    providers: videoProviders,
-                    selectedProviderName: $mediaVideoProviderName,
-                    selectedModel: $mediaVideoModel,
-                    modelChoices: mediaVideoModelChoices
-                )
-                mediaConfigActions
+                configuredDefaultSummary(
+                    rows: mediaDefaultSummaryRows,
+                    editTitle: "更改"
+                ) {
+                    isEditingMediaDefault = true
+                }
             }
         }
         .compactSettingsCard()
+    }
+
+    private var mediaDefaultEditor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            compactMediaLane(
+                title: "图片",
+                providers: imageProviders,
+                selectedProviderName: $mediaImageProviderName,
+                selectedModel: $mediaImageModel,
+                modelChoices: mediaImageModelChoices
+            )
+            Divider().background(Theme.separator)
+            compactMediaLane(
+                title: "视频",
+                providers: videoProviders,
+                selectedProviderName: $mediaVideoProviderName,
+                selectedModel: $mediaVideoModel,
+                modelChoices: mediaVideoModelChoices
+            )
+            mediaConfigActions
+        }
+    }
+
+    private func configuredDefaultSummary(
+        rows: [DefaultModelSummaryRow],
+        editTitle: String,
+        edit: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(rows) { row in
+                HStack(spacing: 10) {
+                    Image(systemName: row.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
+                        .frame(width: 22, height: 22)
+                        .background(Theme.primarySoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.textTertiary)
+                        Text(row.model)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(row.provider)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.textTertiary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.hoverBackground.opacity(0.5))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            HStack {
+                Spacer()
+                GhostButton(title: editTitle, icon: "pencil") {
+                    edit()
+                }
+            }
+        }
     }
 
     private func compactCardHeader(
@@ -268,7 +361,7 @@ struct APISettingsView: View {
                 ForEach(providers) { provider in
                     AgentProviderOptionButton(
                         title: providerDisplayName(provider.name),
-                        subtitle: provider.defaultModel,
+                        subtitle: providerChooserSubtitle(provider),
                         isSelected: selectedName == provider.name
                     ) {
                         select(provider)
@@ -918,6 +1011,19 @@ struct APISettingsView: View {
             !agentModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var hasConfiguredAgentDefault: Bool {
+        agentConfig?.ready == true &&
+            selectedAgentProvider != nil &&
+            !agentModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var shouldShowAgentDefaultEditor: Bool {
+        SettingsPresentation.shouldShowDefaultModelEditor(
+            isEditing: isEditingAgentDefault,
+            isConfigured: hasConfiguredAgentDefault
+        )
+    }
+
     private var hasAgentConfigDraft: Bool {
         !agentProviderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             !agentModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
@@ -941,6 +1047,42 @@ struct APISettingsView: View {
 
     private var hasMediaConfig: Bool {
         hasCompleteImageMediaConfig || hasCompleteVideoMediaConfig
+    }
+
+    private var shouldShowMediaDefaultEditor: Bool {
+        SettingsPresentation.shouldShowDefaultModelEditor(
+            isEditing: isEditingMediaDefault,
+            isConfigured: hasMediaConfig
+        )
+    }
+
+    private var mediaDefaultSummaryRows: [DefaultModelSummaryRow] {
+        var rows: [DefaultModelSummaryRow] = []
+        if let provider = selectedMediaImageProvider,
+           !mediaImageModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            rows.append(
+                DefaultModelSummaryRow(
+                    title: "图片",
+                    provider: providerDisplayName(provider.name),
+                    model: mediaImageModel,
+                    icon: "photo"
+                )
+            )
+        }
+        if let provider = selectedMediaVideoProvider,
+           !mediaVideoModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            rows.append(
+                DefaultModelSummaryRow(
+                    title: "视频",
+                    provider: providerDisplayName(provider.name),
+                    model: mediaVideoModel,
+                    icon: "video"
+                )
+            )
+        }
+        return rows
     }
 
     private var agentOverviewDetail: String {
@@ -1064,6 +1206,14 @@ struct APISettingsView: View {
 
     private func protocolDescription(_ id: String) -> String {
         providerProtocols.first { $0.id == id }?.description ?? ""
+    }
+
+    private func providerChooserSubtitle(_ provider: LLMProviderInfo) -> String {
+        let models = knownModels(for: provider)
+        if models.isEmpty {
+            return protocolLabel(provider.protocol)
+        }
+        return "\(models.count) 个模型 · \(protocolLabel(provider.protocol))"
     }
 
     private func selectPreset(_ preset: ProviderPreset) {
@@ -1345,6 +1495,7 @@ struct APISettingsView: View {
         do {
             let saved = try await apiClient.updateAgentConfig(payload)
             applyAgentConfig(saved)
+            isEditingAgentDefault = false
             showAPINotice("已保存应用驱动 AI 配置")
         } catch {
             showAPIError(error.localizedDescription)
@@ -1362,6 +1513,7 @@ struct APISettingsView: View {
                 AppAgentConfigPayload(provider: "", model: "")
             )
             applyAgentConfig(saved)
+            isEditingAgentDefault = false
             showAPINotice("已停用应用驱动 AI 专用模型")
         } catch {
             showAPIError(error.localizedDescription)
@@ -1397,6 +1549,7 @@ struct APISettingsView: View {
         do {
             let saved = try await apiClient.updateMediaConfig(payload)
             applyMediaConfig(saved)
+            isEditingMediaDefault = false
             showAPINotice("已保存媒体生成配置")
         } catch {
             showAPIError(error.localizedDescription)

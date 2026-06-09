@@ -69,4 +69,8 @@ public enum SettingsPresentation {
             provider.apiKeyConfigured && (filter.kind == nil || provider.kind == filter.kind)
         }
     }
+
+    public static func shouldShowDefaultModelEditor(isEditing: Bool, isConfigured: Bool) -> Bool {
+        isEditing || !isConfigured
+    }
 }

@@ -97,6 +97,13 @@ struct SettingsPresentationTests {
         #expect(SettingsPresentation.filteredProviders(providers, filter: .video).isEmpty)
     }
 
+    @Test("default model editor stays collapsed after save")
+    func defaultModelEditorStaysCollapsedAfterSave() {
+        #expect(!SettingsPresentation.shouldShowDefaultModelEditor(isEditing: false, isConfigured: true))
+        #expect(SettingsPresentation.shouldShowDefaultModelEditor(isEditing: true, isConfigured: true))
+        #expect(SettingsPresentation.shouldShowDefaultModelEditor(isEditing: false, isConfigured: false))
+    }
+
     private func decodeProviders(_ json: String) throws -> [LLMProviderInfo] {
         try JSONDecoder().decode([LLMProviderInfo].self, from: Data(json.utf8))
     }
