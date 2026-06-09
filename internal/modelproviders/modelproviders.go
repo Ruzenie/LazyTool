@@ -40,6 +40,7 @@ type UpsertRequest struct {
 type ProbeModelsRequest struct {
 	APIKey   string `json:"api_key"`
 	BaseURL  string `json:"base_url"`
+	Kind     string `json:"kind"`
 	Protocol string `json:"protocol"`
 }
 
@@ -77,13 +78,13 @@ func Protocols() []ProtocolInfo {
 		},
 		{
 			ID:          "openai_chat_completions",
-			Label:       "OpenAI Chat Completions (需开启路由)",
-			Description: "OpenAI 兼容 /chat/completions 协议。",
+			Label:       "OpenAI API 兼容",
+			Description: "OpenAI 兼容 /chat/completions 协议，可用于文本或兼容服务的图片/视频模型。",
 		},
 		{
 			ID:          "openai_responses_api",
-			Label:       "OpenAI Responses API (需开启路由)",
-			Description: "OpenAI /responses 协议。",
+			Label:       "OpenAI Responses API 兼容",
+			Description: "OpenAI /responses 协议，可用于支持 Responses 的兼容服务。",
 		},
 		{
 			ID:          "gemini_generate_content",
@@ -199,8 +200,10 @@ func SupportedKind(kind string) bool {
 
 func SupportedProtocolForKind(kind, protocol string) bool {
 	switch protocol {
-	case "anthropic_messages", "openai_chat_completions", "openai_responses_api", "gemini_generate_content":
+	case "anthropic_messages", "gemini_generate_content":
 		return kind == "text"
+	case "openai_chat_completions", "openai_responses_api":
+		return kind == "text" || kind == "image" || kind == "video"
 	case "openai_images", "gemini_image", "stability_image":
 		return kind == "image"
 	case "gemini_video", "runway_video":

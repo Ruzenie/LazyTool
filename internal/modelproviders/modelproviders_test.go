@@ -54,12 +54,30 @@ func TestProviderFromRequestAcceptsImageKind(t *testing.T) {
 	}
 }
 
-func TestProviderFromRequestRejectsTextProtocolForImageKind(t *testing.T) {
+func TestProviderFromRequestAcceptsOpenAICompatibleProtocolForImageKind(t *testing.T) {
+	apiKey := "sk-test"
+	provider, err := ProviderFromRequest(UpsertRequest{
+		Kind:         "image",
+		APIKey:       &apiKey,
+		BaseURL:      "https://right.codes/draw/v1/chat/completions",
+		DefaultModel: "gpt-image-2",
+		Protocol:     "openai_chat_completions",
+		Models:       []string{"gpt-image-2", "nano-banana"},
+	}, config.Provider{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.Kind != "image" || provider.Protocol != "openai_chat_completions" {
+		t.Fatalf("provider=%#v", provider)
+	}
+}
+
+func TestProviderFromRequestRejectsTextOnlyProtocolForImageKind(t *testing.T) {
 	_, err := ProviderFromRequest(UpsertRequest{
 		Kind:         "image",
-		BaseURL:      "https://api.deepseek.com",
-		DefaultModel: "deepseek-chat",
-		Protocol:     "openai_chat_completions",
+		BaseURL:      "https://api.anthropic.com/v1",
+		DefaultModel: "claude-sonnet-4-6",
+		Protocol:     "anthropic_messages",
 	}, config.Provider{})
 	if !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected invalid input error, got %v", err)

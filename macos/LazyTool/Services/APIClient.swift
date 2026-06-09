@@ -122,11 +122,13 @@ public struct ProviderConfigPayload {
 public struct ProviderModelProbePayload {
     public let apiKey: String
     public let baseURL: String
+    public let kind: ProviderKind
     public let `protocol`: String
 
-    public init(apiKey: String, baseURL: String, protocol: String) {
+    public init(apiKey: String, baseURL: String, kind: ProviderKind = .text, protocol: String) {
         self.apiKey = apiKey
         self.baseURL = baseURL
+        self.kind = kind
         self.protocol = `protocol`
     }
 
@@ -134,6 +136,7 @@ public struct ProviderModelProbePayload {
         [
             "api_key": apiKey,
             "base_url": baseURL,
+            "kind": kind.rawValue,
             "protocol": `protocol`
         ]
     }
@@ -1589,6 +1592,18 @@ public struct ResearchConfig: Codable, Equatable {
     }
 }
 
+public struct ServerLogEntry: Decodable, Equatable, Identifiable {
+    public let time: Date
+    public let level: String
+    public let message: String
+
+    public var id: String { "\(time.timeIntervalSince1970)-\(message)" }
+}
+
+struct ServerLogsResponse: Decodable {
+    let entries: [ServerLogEntry]
+}
+
 public extension JSONDecoder {
     static var lazyTool: JSONDecoder {
         let decoder = JSONDecoder()
@@ -2555,6 +2570,11 @@ public final class APIClient {
 
     public func fetchResearchConfig() async throws -> ResearchConfig {
         try await get("/api/research/config")
+    }
+
+    public func fetchServerLogs(level: String = "info", limit: Int = 200) async throws -> [ServerLogEntry] {
+        let response: ServerLogsResponse = try await get("/api/logs?level=\(level)&limit=\(limit)")
+        return response.entries
     }
 
     public func updateResearchConfig(_ config: ResearchConfig) async throws -> ResearchConfig {

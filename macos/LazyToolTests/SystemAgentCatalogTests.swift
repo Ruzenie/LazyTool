@@ -87,6 +87,7 @@ struct SystemAgentCatalogTests {
         let body = try #require(recorder.requests["/api/providers/probe-models"])
         #expect(body["api_key"] as? String == "sk-test")
         #expect(body["base_url"] as? String == "https://api.example.com/v1")
+        #expect(body["kind"] as? String == "text")
         #expect(body["protocol"] as? String == "openai_chat_completions")
         #expect(models == ["gpt-5.5", "claude-sonnet-4-6"])
     }

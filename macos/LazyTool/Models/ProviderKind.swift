@@ -29,6 +29,8 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable {
             ]
         case .image:
             return [
+                "openai_chat_completions",
+                "openai_responses_api",
                 "openai_images",
                 "gemini_image",
                 "stability_image",
@@ -38,6 +40,8 @@ public enum ProviderKind: String, Codable, CaseIterable, Identifiable {
             ]
         case .video:
             return [
+                "openai_chat_completions",
+                "openai_responses_api",
                 "gemini_video",
                 "replicate_predictions",
                 "fal_queue",

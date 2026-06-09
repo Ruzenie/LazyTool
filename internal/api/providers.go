@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -34,6 +38,17 @@ func (s *Server) ListProviderConfigs() []modelproviders.ConfigResponse {
 }
 
 func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.ProbeModelsRequest) ([]string, error) {
+	kind := config.NormalizeProviderKind(req.Kind)
+	if !modelproviders.SupportedKind(kind) {
+		return nil, modelproviders.InvalidInput("unsupported provider kind")
+	}
+	protocol := config.NormalizeProtocol(req.Protocol)
+	if !modelproviders.SupportedProtocolForKind(kind, protocol) {
+		if kind == "text" {
+			return nil, modelproviders.InvalidInput("unsupported protocol")
+		}
+		return nil, modelproviders.InvalidInput("unsupported protocol for provider kind")
+	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		return nil, modelproviders.InvalidInput("api_key is required")
@@ -42,13 +57,22 @@ func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.Pro
 	if baseURL == "" {
 		return nil, modelproviders.InvalidInput("base_url is required")
 	}
-	protocol := config.NormalizeProtocol(req.Protocol)
-	if !modelproviders.SupportedProtocol(protocol) {
-		return nil, modelproviders.InvalidInput("unsupported protocol")
+	if kind != "text" {
+		models, err := probeMediaModels(ctx, config.Provider{
+			Kind:     kind,
+			APIKey:   apiKey,
+			BaseURL:  baseURL,
+			Protocol: protocol,
+		})
+		if err != nil {
+			return nil, modelproviders.InvalidInput(err.Error())
+		}
+		return modelproviders.CleanModels(models), nil
 	}
 
 	client := discussion.NewMultiLLMClient(map[string]config.Provider{
 		"probe": {
+			Kind:     kind,
 			APIKey:   apiKey,
 			BaseURL:  baseURL,
 			Protocol: protocol,
@@ -126,8 +150,13 @@ func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string,
 	if !ok {
 		return nil, modelproviders.ErrProviderNotFound
 	}
-	if config.NormalizeProviderKind(provider.Kind) != "text" {
-		return nil, modelproviders.InvalidInput("provider kind does not support model listing")
+	kind := config.NormalizeProviderKind(provider.Kind)
+	if kind != "text" {
+		models, err := probeMediaModels(ctx, provider)
+		if err != nil {
+			return nil, modelproviders.InvalidInput(err.Error())
+		}
+		return modelproviders.CleanModels(models), nil
 	}
 	if llmClient == nil {
 		return nil, modelproviders.ErrNoLLMProviders
@@ -137,6 +166,142 @@ func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string,
 		return nil, modelproviders.InvalidInput(err.Error())
 	}
 	return models, nil
+}
+
+func probeMediaModels(ctx context.Context, provider config.Provider) ([]string, error) {
+	if strings.TrimSpace(provider.APIKey) == "" {
+		return nil, fmt.Errorf("api_key is required")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("base_url is required")
+	}
+	protocol := config.NormalizeProtocol(provider.Protocol)
+	switch protocol {
+	case "openai_chat_completions", "openai_responses_api", "openai_images":
+		return listOpenAICompatibleModels(ctx, baseURL, provider.APIKey)
+	case "gemini_image", "gemini_video":
+		return listGeminiModels(ctx, baseURL, provider.APIKey)
+	case "stability_image":
+		return listStabilityModels(ctx, baseURL, provider.APIKey)
+	case "replicate_predictions":
+		return listReplicateModels(ctx, baseURL, provider.APIKey)
+	case "fal_queue", "runway_video", "custom_http_json":
+		return nil, fmt.Errorf("provider protocol does not support model probing; enter the model id manually")
+	default:
+		return nil, fmt.Errorf("unsupported protocol for provider kind")
+	}
+}
+
+func listOpenAICompatibleModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, openAICompatibleModelsURL(baseURL), nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Data))
+	for _, item := range result.Data {
+		models = append(models, item.ID)
+	}
+	return models, nil
+}
+
+func openAICompatibleModelsURL(baseURL string) string {
+	parsed, err := url.Parse(strings.TrimRight(baseURL, "/"))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return strings.TrimRight(baseURL, "/") + "/models"
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) >= 2 && parts[len(parts)-2] == "chat" && parts[len(parts)-1] == "completions" {
+		parts = append(parts[:len(parts)-2], "models")
+	} else if len(parts) >= 1 && (parts[len(parts)-1] == "responses" || parts[len(parts)-1] == "completions") {
+		parts[len(parts)-1] = "models"
+	} else if len(parts) >= 2 && parts[len(parts)-2] == "images" && parts[len(parts)-1] == "generations" {
+		parts = append(parts[:len(parts)-2], "models")
+	} else if len(parts) == 1 && parts[0] == "" {
+		parts = []string{"models"}
+	} else {
+		parts = append(parts, "models")
+	}
+	parsed.Path = "/" + strings.Join(parts, "/")
+	parsed.RawQuery = ""
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func listGeminiModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	reqURL := baseURL + "/models?key=" + url.QueryEscape(apiKey)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	var result struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
+		models = append(models, strings.TrimPrefix(item.Name, "models/"))
+	}
+	return models, nil
+}
+
+func listStabilityModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/engines/list", nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var result []struct {
+		ID string `json:"id"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result))
+	for _, item := range result {
+		models = append(models, item.ID)
+	}
+	return models, nil
+}
+
+func listReplicateModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var result struct {
+		Results []struct {
+			Owner string `json:"owner"`
+			Name  string `json:"name"`
+		} `json:"results"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Results))
+	for _, item := range result.Results {
+		if item.Owner != "" && item.Name != "" {
+			models = append(models, item.Owner+"/"+item.Name)
+		}
+	}
+	return models, nil
+}
+
+func decodeModelList(req *http.Request, target any) error {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("model list API returned HTTP %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+		return fmt.Errorf("parse model list response: %w", err)
+	}
+	return nil
 }
 
 func (s *Server) saveProviderLocked(name string, provider config.Provider) error {
