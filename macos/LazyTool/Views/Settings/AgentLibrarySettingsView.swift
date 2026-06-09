@@ -57,179 +57,217 @@ struct AgentLibrarySettingsView: View {
     }
 
     private var listPage: some View {
-        settingsPanel {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Agent 市场")
-                            .font(Theme.sectionTitleFont())
-                            .foregroundStyle(Theme.textPrimary)
-                        Text("启用的 Agent 才会出现在讨论室；内置只读，自定义可编辑。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    Spacer()
-                    AgentLibraryButton(title: "新增自定义", icon: "plus", style: .primary) {
-                        startCreate()
-                    }
-                    AgentLibraryIconButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoading) {
-                        Task { await loadAgents() }
-                    }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Agent 市场")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("启用的 Agent 才会出现在讨论室；内置只读，自定义可编辑。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
                 }
-
-                statusMessages
-
-                HStack(spacing: 10) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.textTertiary)
-                        TextField("搜索名称、职责、能力", text: $searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(Theme.raisedBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(Theme.separator, lineWidth: Theme.hairline)
-                    }
-
-                    AgentLibraryFilterMenu(selection: $selectedFilter)
+                Spacer()
+                AgentLibraryButton(title: "新增自定义", icon: "plus", style: .primary) {
+                    startCreate()
                 }
-
-                if isLoading && agents.isEmpty {
-                    compactLoadingState
-                } else if filteredAgents.isEmpty {
-                    AgentLibraryEmptyState(
-                        title: agents.isEmpty ? "还没有 Agent" : "没有匹配的 Agent",
-                        message: agents.isEmpty ? "刷新后会显示内置 Agent，也可以创建自定义 Agent。" : "调整搜索或筛选条件后再试。"
-                    )
-                } else {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 260), spacing: 10, alignment: .top)],
-                        alignment: .leading,
-                        spacing: 10
-                    ) {
-                        ForEach(filteredAgents) { agent in
-                            AgentLibraryCard(
-                                agent: agent,
-                                isSelected: selectedAgentID == agent.id,
-                                onOpen: { openDetail(agent) },
-                                onToggle: { enabled in
-                                    Task { await setEnabled(agent, enabled: enabled) }
-                                }
-                            )
-                        }
-                    }
+                AgentLibraryIconButton(icon: "arrow.clockwise", help: "刷新", isLoading: isLoading) {
+                    Task { await loadAgents() }
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 14) }
+
+            statusMessages
+
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                    TextField("搜索名称、职责、能力", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Theme.raisedBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Theme.separator, lineWidth: Theme.hairline)
+                }
+
+                AgentLibraryFilterMenu(selection: $selectedFilter)
+            }
+            .padding(.horizontal, 14)
+
+            if isLoading && agents.isEmpty {
+                compactLoadingState
+                    .padding(.horizontal, 14)
+            } else if filteredAgents.isEmpty {
+                AgentLibraryEmptyState(
+                    title: agents.isEmpty ? "还没有 Agent" : "没有匹配的 Agent",
+                    message: agents.isEmpty ? "刷新后会显示内置 Agent，也可以创建自定义 Agent。" : "调整搜索或筛选条件后再试。"
+                )
+                .padding(.horizontal, 14)
+            } else {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 260), spacing: 10, alignment: .top)],
+                    alignment: .leading,
+                    spacing: 10
+                ) {
+                    ForEach(filteredAgents) { agent in
+                        AgentLibraryCard(
+                            agent: agent,
+                            isSelected: selectedAgentID == agent.id,
+                            onOpen: { openDetail(agent) },
+                            onToggle: { enabled in
+                                Task { await setEnabled(agent, enabled: enabled) }
+                            }
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
 
     private func detailPage(_ agent: AgentCatalogItem) -> some View {
-        settingsPanel {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .center, spacing: 12) {
-                    AgentLibraryIconButton(icon: "chevron.left", help: "返回") {
-                        mode = .list
-                    }
-                    AgentAvatarView(
-                        id: agent.id,
-                        name: agent.name,
-                        size: 46,
-                        symbol: agent.avatarSymbol,
-                        accentHex: agent.avatarAccent,
-                        backgroundHex: agent.avatarBackground,
-                        imageDataURL: agent.avatarImage
-                    )
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(agent.name)
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(Theme.textPrimary)
-                            AgentSourceBadge(agent: agent)
-                        }
-                        Text(agent.role)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { agent.enabled },
-                        set: { enabled in Task { await setEnabled(agent, enabled: enabled) } }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    if agent.editable {
-                        AgentLibraryButton(title: "编辑", icon: "pencil", style: .secondary) {
-                            draft = AgentDraft(agent: agent)
-                            selectedAgentID = agent.id
-                            mode = .edit
-                        }
-                        AgentLibraryButton(title: "删除", icon: "trash", style: .danger) {
-                            pendingDelete = agent
-                        }
-                    } else {
-                        AgentLibraryButton(title: "复制自定义", icon: "doc.on.doc", style: .secondary) {
-                            draft = AgentDraft(copying: agent)
-                            mode = .create
-                        }
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                AgentLibraryIconButton(icon: "chevron.left", help: "返回") {
+                    mode = .list
                 }
-
-                statusMessages
-
-                AgentLibraryDetailGrid(agent: agent)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    AgentLibrarySectionTitle("System Prompt")
-                    ReadOnlyTextBlock(agent.systemPrompt)
-                    AgentLibrarySectionTitle("发言规则")
-                    ReadOnlyTextBlock(agent.styleRules.isEmpty ? "未配置" : agent.styleRules.map { "- \($0)" }.joined(separator: "\n"))
-                    AgentLibrarySectionTitle("输出契约")
-                    ReadOnlyTextBlock(agent.outputContract)
+                AgentAvatarView(
+                    id: agent.id,
+                    name: agent.name,
+                    size: 36,
+                    symbol: agent.avatarSymbol,
+                    accentHex: agent.avatarAccent,
+                    backgroundHex: agent.avatarBackground,
+                    imageDataURL: agent.avatarImage
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(agent.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                        AgentSourceBadge(agent: agent)
+                    }
+                    Text(agent.role)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { agent.enabled },
+                    set: { enabled in Task { await setEnabled(agent, enabled: enabled) } }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                if agent.editable {
+                    AgentLibraryButton(title: "编辑", icon: "pencil", style: .secondary) {
+                        draft = AgentDraft(agent: agent)
+                        selectedAgentID = agent.id
+                        mode = .edit
+                    }
+                    AgentLibraryButton(title: "删除", icon: "trash", style: .danger) {
+                        pendingDelete = agent
+                    }
+                } else {
+                    AgentLibraryButton(title: "复制自定义", icon: "doc.on.doc", style: .secondary) {
+                        draft = AgentDraft(copying: agent)
+                        mode = .create
+                    }
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 14) }
+
+            statusMessages
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    AgentLibraryDetailGrid(agent: agent)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("System Prompt")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.leading, 2)
+                        ReadOnlyTextBlock(agent.systemPrompt)
+                        Text("发言规则")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.leading, 2)
+                        ReadOnlyTextBlock(agent.styleRules.isEmpty ? "未配置" : agent.styleRules.map { "- \($0)" }.joined(separator: "\n"))
+                        Text("输出契约")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textTertiary)
+                            .padding(.leading, 2)
+                        ReadOnlyTextBlock(agent.outputContract)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
 
     private func editPage(title: String, isCreate: Bool) -> some View {
-        settingsPanel {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    AgentLibraryIconButton(icon: "chevron.left", help: "返回") {
-                        cancelEditing()
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(title)
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                        Text("完整编辑自定义 Agent 的头像、职责、能力、prompt 和输出契约。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    Spacer()
-                    AgentLibraryButton(title: "取消", icon: nil, style: .secondary) {
-                        cancelEditing()
-                    }
-                    AgentLibraryButton(title: isSaving ? "保存中" : "保存", icon: "checkmark", style: .primary) {
-                        Task { await saveDraft(isCreate: isCreate) }
-                    }
-                    .disabled(!draft.canSave || isSaving)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                AgentLibraryIconButton(icon: "chevron.left", help: "返回") {
+                    cancelEditing()
                 }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("编辑自定义 Agent 的头像、职责、能力和 prompt。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Spacer()
+                AgentLibraryButton(title: "取消", icon: nil, style: .secondary) {
+                    cancelEditing()
+                }
+                AgentLibraryButton(title: isSaving ? "保存中" : "保存", icon: "checkmark", style: .primary) {
+                    Task { await saveDraft(isCreate: isCreate) }
+                }
+                .disabled(!draft.canSave || isSaving)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .overlay(alignment: .bottom) { Divider().padding(.leading, 14) }
 
-                statusMessages
+            statusMessages
 
+            ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 12) {
                         AgentAvatarView(
                             id: selectedAgentID ?? draft.name,
                             name: draft.name,
-                            size: 54,
+                            size: 46,
                             symbol: draft.avatarSymbol,
                             accentHex: draft.avatarAccent,
                             backgroundHex: draft.avatarBackground,
@@ -246,9 +284,9 @@ struct AgentLibrarySettingsView: View {
                                 .disabled(draft.avatarImage.isEmpty)
                             }
                             HStack(spacing: 10) {
-                                AgentLibraryTextField(title: "头像图标", placeholder: "paperplane.fill", text: $draft.avatarSymbol, width: 180)
-                                AgentLibraryTextField(title: "主色", placeholder: "#3370FF", text: $draft.avatarAccent, width: 140)
-                                AgentLibraryTextField(title: "背景", placeholder: "#E8F0FF", text: $draft.avatarBackground, width: 140)
+                                AgentLibraryTextField(title: "图标", placeholder: "paperplane.fill", text: $draft.avatarSymbol, width: 130)
+                                AgentLibraryTextField(title: "主色", placeholder: "#3370FF", text: $draft.avatarAccent, width: 110)
+                                AgentLibraryTextField(title: "背景", placeholder: "#E8F0FF", text: $draft.avatarBackground, width: 110)
                             }
                         }
                     }
@@ -265,7 +303,15 @@ struct AgentLibrarySettingsView: View {
                     AgentLibraryTextArea(title: "发言规则", placeholder: "每行一条规则", text: $draft.styleRulesText, minHeight: 86)
                     AgentLibraryTextArea(title: "输出契约", placeholder: "描述期望输出结构", text: $draft.outputContract, minHeight: 96)
                 }
+                .padding(14)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
 
@@ -287,9 +333,7 @@ struct AgentLibrarySettingsView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textTertiary)
         }
-        .frame(maxWidth: .infinity, minHeight: 88)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 60)
     }
 
     private var filteredAgents: [AgentCatalogItem] {
@@ -302,14 +346,6 @@ struct AgentLibrarySettingsView: View {
     private var selectedAgent: AgentCatalogItem? {
         guard let selectedAgentID else { return nil }
         return agents.first { $0.id == selectedAgentID }
-    }
-
-    private func settingsPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content()
-        }
-        .padding(18)
-        .feishuPanel()
     }
 
     private func matches(_ agent: AgentCatalogItem, query: String) -> Bool {
@@ -670,7 +706,10 @@ private struct AgentLibraryDetailGrid: View {
         }
         if !agent.capabilities.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                AgentLibrarySectionTitle("能力标签")
+                Text("能力标签")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.leading, 2)
                 FlowTags(values: agent.capabilities)
             }
         }
@@ -714,20 +753,6 @@ private struct AgentLibraryMetric: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.raisedBackground)
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-    }
-}
-
-private struct AgentLibrarySectionTitle: View {
-    let title: String
-
-    init(_ title: String) {
-        self.title = title
-    }
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.textPrimary)
     }
 }
 
@@ -861,9 +886,8 @@ private struct AgentLibraryStatusMessage: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(color)
-        .padding(10)
-        .background(color.opacity(0.09))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 }
 
@@ -884,8 +908,6 @@ private struct AgentLibraryEmptyState: View {
                 .foregroundStyle(Theme.textTertiary)
         }
         .frame(maxWidth: .infinity, minHeight: 140)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 }
 

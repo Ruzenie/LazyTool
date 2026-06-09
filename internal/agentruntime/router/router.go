@@ -63,9 +63,11 @@ func routeForForcedKind(req contract.AgentTurnRequest) contract.AgentRoute {
 	case contract.IntentKindSearch:
 		return contract.AgentRoute{Kind: contract.IntentKindSearch, Name: contract.IntentNameLocalMachineSearch, Query: query, Scope: contract.ScopeLocal, Confidence: 1, Reason: "forced by user"}
 	case contract.IntentKindAction:
-		return contract.AgentRoute{Kind: contract.IntentKindAction, Name: contract.IntentNameRunWorkflow, Query: query, Confidence: 1, Reason: "forced by user"}
+		return contract.AgentRoute{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenApp, Query: query, Confidence: 1, Reason: "forced by user"}
 	case contract.IntentKindDiscussion:
 		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "forced by user"}
+	case contract.IntentKindMedia:
+		return contract.AgentRoute{Kind: contract.IntentKindMedia, Name: contract.IntentNameGenerateImage, Query: query, Confidence: 1, Reason: "forced by user"}
 	case contract.IntentKindSkill:
 		return routeForForcedSkill(req, query)
 	case contract.IntentKindWorkflow:
@@ -297,9 +299,11 @@ func defaultName(kind contract.IntentKind) string {
 	case contract.IntentKindResearch:
 		return contract.IntentNameWebResearch
 	case contract.IntentKindAction:
-		return contract.IntentNameRunWorkflow
+		return contract.IntentNameOpenApp
 	case contract.IntentKindDiscussion:
 		return contract.IntentNameStartDiscussionProposal
+	case contract.IntentKindMedia:
+		return contract.IntentNameGenerateImage
 	case contract.IntentKindSkill:
 		return contract.IntentNameRunSkill
 	case contract.IntentKindWorkflow:
@@ -321,6 +325,8 @@ func nameCompatibleWithKind(kind contract.IntentKind, name string) bool {
 		return kind == contract.IntentKindAction
 	case contract.IntentNameStartDiscussionProposal:
 		return kind == contract.IntentKindDiscussion
+	case contract.IntentNameGenerateImage:
+		return kind == contract.IntentKindMedia
 	case contract.IntentNameRunSkill:
 		return kind == contract.IntentKindSkill
 	case contract.IntentNameCreateWorkflowDraft:

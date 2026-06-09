@@ -28,6 +28,7 @@ public enum APIClientError: Error, LocalizedError {
 
 public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
     public let name: String
+    public let kind: ProviderKind
     public let apiKeyConfigured: Bool
     public let baseURL: String
     public let defaultModel: String
@@ -39,12 +40,25 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case name
+        case kind
         case apiKeyConfigured = "api_key_configured"
         case baseURL = "base_url"
         case defaultModel = "default_model"
         case `protocol`
         case models
         case available
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        kind = try container.decodeIfPresent(ProviderKind.self, forKey: .kind) ?? .text
+        apiKeyConfigured = try container.decode(Bool.self, forKey: .apiKeyConfigured)
+        baseURL = try container.decode(String.self, forKey: .baseURL)
+        defaultModel = try container.decode(String.self, forKey: .defaultModel)
+        `protocol` = try container.decode(String.self, forKey: .protocol)
+        models = try container.decode([String].self, forKey: .models)
+        available = try container.decode(Bool.self, forKey: .available)
     }
 }
 
@@ -56,6 +70,7 @@ public struct ProviderProtocolInfo: Identifiable, Decodable, Equatable {
 
 public struct ProviderConfigPayload {
     public let name: String
+    public let kind: ProviderKind
     public let apiKey: String?
     public let clearAPIKey: Bool
     public let baseURL: String
@@ -66,6 +81,7 @@ public struct ProviderConfigPayload {
 
     public init(
         name: String,
+        kind: ProviderKind = .text,
         apiKey: String?,
         clearAPIKey: Bool = false,
         baseURL: String,
@@ -75,6 +91,7 @@ public struct ProviderConfigPayload {
         setAsAgentDefault: Bool = false
     ) {
         self.name = name
+        self.kind = kind
         self.apiKey = apiKey
         self.clearAPIKey = clearAPIKey
         self.baseURL = baseURL
@@ -87,6 +104,7 @@ public struct ProviderConfigPayload {
     var body: [String: Any] {
         var body: [String: Any] = [
             "name": name,
+            "kind": kind.rawValue,
             "clear_api_key": clearAPIKey,
             "base_url": baseURL,
             "default_model": defaultModel,
@@ -104,11 +122,13 @@ public struct ProviderConfigPayload {
 public struct ProviderModelProbePayload {
     public let apiKey: String
     public let baseURL: String
+    public let kind: ProviderKind
     public let `protocol`: String
 
-    public init(apiKey: String, baseURL: String, protocol: String) {
+    public init(apiKey: String, baseURL: String, kind: ProviderKind = .text, protocol: String) {
         self.apiKey = apiKey
         self.baseURL = baseURL
+        self.kind = kind
         self.protocol = `protocol`
     }
 
@@ -116,8 +136,65 @@ public struct ProviderModelProbePayload {
         [
             "api_key": apiKey,
             "base_url": baseURL,
+            "kind": kind.rawValue,
             "protocol": `protocol`
         ]
+    }
+}
+
+public struct MediaModelConfig: Codable, Equatable {
+    public let provider: String
+    public let model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct MediaConfigPayload: Codable, Equatable {
+    public let outputDir: String
+    public let taskTTLHours: Int
+    public let image: MediaModelConfig?
+    public let video: MediaModelConfig?
+
+    public init(
+        outputDir: String = "",
+        taskTTLHours: Int = 168,
+        image: MediaModelConfig? = nil,
+        video: MediaModelConfig? = nil
+    ) {
+        self.outputDir = outputDir
+        self.taskTTLHours = taskTTLHours
+        self.image = image
+        self.video = video
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case outputDir = "output_dir"
+        case taskTTLHours = "task_ttl_hours"
+        case image
+        case video
+    }
+
+    public var body: [String: Any] {
+        var body: [String: Any] = [
+            "output_dir": outputDir,
+            "task_ttl_hours": taskTTLHours
+        ]
+        if let image {
+            body["image"] = [
+                "provider": image.provider,
+                "model": image.model
+            ]
+        }
+        if let video {
+            body["video"] = [
+                "provider": video.provider,
+                "model": video.model
+            ]
+        }
+        return body
     }
 }
 
@@ -888,6 +965,7 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let researchRunID: String?
     public let needsSelection: Bool
     public let searchChoices: [SearchChoice]
+    public let media: [SearchMediaResult]
     public let pipeline: String?
     public let searchSteps: [AppAgentBackendSearchStep]
     public let memory: AppAgentMemory
@@ -901,6 +979,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         case researchRunID = "research_run_id"
         case needsSelection = "needs_selection"
         case searchChoices = "search_choices"
+        case media
         case pipeline
         case searchSteps = "search_steps"
         case memory
@@ -915,6 +994,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         researchRunID: String? = nil,
         needsSelection: Bool = false,
         searchChoices: [SearchChoice] = [],
+        media: [SearchMediaResult] = [],
         pipeline: String? = nil,
         searchSteps: [AppAgentBackendSearchStep] = [],
         memory: AppAgentMemory = AppAgentMemory()
@@ -927,6 +1007,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.researchRunID = researchRunID
         self.needsSelection = needsSelection
         self.searchChoices = searchChoices
+        self.media = media
         self.pipeline = pipeline
         self.searchSteps = searchSteps
         self.memory = memory
@@ -942,6 +1023,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         researchRunID = try container.decodeIfPresent(String.self, forKey: .researchRunID)
         needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
+        media = try container.decodeIfPresent([SearchMediaResult].self, forKey: .media) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
         searchSteps = try container.decodeIfPresent([AppAgentBackendSearchStep].self, forKey: .searchSteps) ?? []
         memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
@@ -974,6 +1056,54 @@ public struct AppAgentBackendSearchStep: Decodable, Equatable {
         input = try container.decodeIfPresent(String.self, forKey: .input)
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
         ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+    }
+}
+
+public extension AppAgentResponse {
+    func withSearchSteps(_ steps: [AppAgentBackendSearchStep]) -> AppAgentResponse {
+        AppAgentResponse(
+            message: message,
+            actions: actions,
+            knowledge: knowledge,
+            provider: provider,
+            searchPerformed: searchPerformed,
+            researchRunID: researchRunID,
+            needsSelection: needsSelection,
+            searchChoices: searchChoices,
+            media: media,
+            pipeline: pipeline,
+            searchSteps: steps,
+            memory: memory
+        )
+    }
+}
+
+public extension AppAgentBackendSearchStep {
+    init?(turnSearchPayload raw: [String: JSONValue]) {
+        if let decoded = raw["step"]?.decoded(AppAgentBackendSearchStep.self) {
+            self = decoded
+            return
+        }
+
+        let phase = raw.stringValue(for: "phase") ?? ""
+        guard !phase.isEmpty else { return nil }
+        let query = raw.stringValue(for: "query")
+        let provider = raw.stringValue(for: "provider")
+        let resultCount = raw.intValue(for: "result_count")
+        let scoped = raw.boolValue(for: "scoped") ?? false
+
+        switch phase {
+        case "selected":
+            self.init(kind: "result", tool: "local_search", input: query, summary: "已使用选中的本机结果", ok: true)
+        case "started":
+            let scopeText = scoped ? "限定范围" : "本机"
+            self.init(kind: "tool", tool: provider ?? "local_search", input: query, summary: "正在搜索\(scopeText)内容", ok: true)
+        case "completed":
+            let count = resultCount ?? 0
+            self.init(kind: "result", tool: provider ?? "local_search", input: query, summary: "找到 \(count) 条本机候选", ok: true)
+        default:
+            self.init(kind: "thought", tool: provider, input: query, summary: phase, ok: true)
+        }
     }
 }
 
@@ -1533,6 +1663,18 @@ public struct ResearchConfig: Codable, Equatable {
     }
 }
 
+public struct ServerLogEntry: Decodable, Equatable, Identifiable {
+    public let time: Date
+    public let level: String
+    public let message: String
+
+    public var id: String { "\(time.timeIntervalSince1970)-\(message)" }
+}
+
+struct ServerLogsResponse: Decodable {
+    let entries: [ServerLogEntry]
+}
+
 public extension JSONDecoder {
     static var lazyTool: JSONDecoder {
         let decoder = JSONDecoder()
@@ -1782,6 +1924,43 @@ public extension AgentTurnResult {
             .stringValue(for: "research_run_id")
     }
 
+    var generatedMedia: [SearchMediaResult] {
+        artifacts.flatMap { artifact -> [SearchMediaResult] in
+            guard artifact.type == "media.generated",
+                  let media = artifact.payload["media"]?.decoded([SearchMediaResult].self) else {
+                return []
+            }
+            return media
+        }
+    }
+
+    var searchSelectChoices: [SearchChoice] {
+        proposals.flatMap { proposal -> [SearchChoice] in
+            guard proposal.type == "search.select_target",
+                  let targets = proposal.payload["targets"]?.objectArrayPayloadValue else {
+                return []
+            }
+            return targets.enumerated().compactMap { index, target in
+                let title = target.stringValue(for: "title") ?? target.stringValue(for: "id") ?? "本机结果 \(index + 1)"
+                let source = target.stringValue(for: "source") ?? "local"
+                return SearchChoice(
+                    id: target.stringValue(for: "id") ?? "turn-search-choice-\(index)",
+                    kind: "target",
+                    sourceID: source,
+                    sourceTitle: source,
+                    documentID: target.stringValue(for: "id"),
+                    pathPrefix: nil,
+                    title: title,
+                    relativePath: title,
+                    parentPath: nil,
+                    snippet: target.stringValue(for: "snippet") ?? "",
+                    updatedAt: Date(timeIntervalSince1970: 0),
+                    score: 0
+                )
+            }
+        }
+    }
+
     var knowledgeItems: [AppAgentKnowledgeItem] {
         evidence.map {
             AppAgentKnowledgeItem(
@@ -1799,6 +1978,7 @@ public extension AgentTurnResult {
     var appAgentResponse: AppAgentResponse {
         let pipeline = route.kind.isEmpty ? nil : route.kind
         let searchPerformed = route.kind == "search" || !evidence.isEmpty
+        let searchChoices = searchSelectChoices
         return AppAgentResponse(
             message: message,
             actions: automationActions + discussionStartActions + discussionSessionActions + workflowDraftActions,
@@ -1806,6 +1986,9 @@ public extension AgentTurnResult {
             provider: nil,
             searchPerformed: searchPerformed,
             researchRunID: researchRunID,
+            needsSelection: !searchChoices.isEmpty,
+            searchChoices: searchChoices,
+            media: generatedMedia,
             pipeline: pipeline,
             memory: AppAgentMemory(
                 lastIntent: pipeline,
@@ -1821,6 +2004,14 @@ private extension Dictionary where Key == String, Value == JSONValue {
         guard let value = self[key]?.stringPayloadValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return nil }
         return value
+    }
+
+    func intValue(for key: String) -> Int? {
+        self[key]?.intPayloadValue
+    }
+
+    func boolValue(for key: String) -> Bool? {
+        self[key]?.boolPayloadValue
     }
 
     func agentActionStringPayload() -> [String: String] {
@@ -1860,6 +2051,31 @@ private extension AgentTurnRoute {
 }
 
 private extension JSONValue {
+    func decoded<T: Decodable>(_ type: T.Type) -> T? {
+        guard JSONSerialization.isValidJSONObject(jsonObject),
+              let data = try? JSONSerialization.data(withJSONObject: jsonObject) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    var jsonObject: Any {
+        switch self {
+        case let .string(value):
+            return value
+        case let .number(value):
+            return value
+        case let .bool(value):
+            return value
+        case let .object(values):
+            return values.mapValues(\.jsonObject)
+        case let .array(values):
+            return values.map(\.jsonObject)
+        case .null:
+            return NSNull()
+        }
+    }
+
     var stringPayloadValue: String? {
         switch self {
         case let .string(value):
@@ -1877,6 +2093,44 @@ private extension JSONValue {
         default:
             return nil
         }
+    }
+
+    var intPayloadValue: Int? {
+        switch self {
+        case let .number(value):
+            return Int(value)
+        case let .string(value):
+            return Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
+    }
+
+    var boolPayloadValue: Bool? {
+        switch self {
+        case let .bool(value):
+            return value
+        case let .string(value):
+            switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes", "y":
+                return true
+            case "false", "0", "no", "n":
+                return false
+            default:
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    var objectArrayPayloadValue: [[String: JSONValue]]? {
+        guard case let .array(values) = self else { return nil }
+        let objects = values.compactMap { value -> [String: JSONValue]? in
+            guard case let .object(object) = value else { return nil }
+            return object
+        }
+        return objects.count == values.count ? objects : nil
     }
 }
 
@@ -2378,6 +2632,7 @@ public final class APIClient {
         _ message: String,
         sessionID: String? = nil,
         history: [AppAgentHistoryItem] = [],
+        memory: AppAgentMemory = AppAgentMemory(),
         forceKind: String? = nil,
         forceScope: String? = nil,
         allowNetwork: Bool? = nil,
@@ -2394,7 +2649,8 @@ public final class APIClient {
         var body: [String: Any] = [
             "protocol_version": "v2",
             "message": message,
-            "history": history.map(\.body)
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
         ]
         if let sessionID, !sessionID.isEmpty {
             body["session_id"] = sessionID
@@ -2541,8 +2797,21 @@ public final class APIClient {
         try await get("/api/research/config")
     }
 
+    public func fetchServerLogs(level: String = "info", limit: Int = 200) async throws -> [ServerLogEntry] {
+        let response: ServerLogsResponse = try await get("/api/logs?level=\(level)&limit=\(limit)")
+        return response.entries
+    }
+
     public func updateResearchConfig(_ config: ResearchConfig) async throws -> ResearchConfig {
         try await put("/api/research/config", body: config.body)
+    }
+
+    public func fetchMediaConfig() async throws -> MediaConfigPayload {
+        try await get("/api/media/config")
+    }
+
+    public func updateMediaConfig(_ payload: MediaConfigPayload) async throws -> MediaConfigPayload {
+        try await put("/api/media/config", body: payload.body)
     }
 
     public func createSearchSource(type: SearchSourceType, title: String, path: String, enabled: Bool = true) async throws -> SearchSource {

@@ -17,11 +17,12 @@ const (
 	AgentIntentAction     AgentPipelineIntent = "action"
 	AgentIntentDiscussion AgentPipelineIntent = "discussion"
 	AgentIntentWorkflow   AgentPipelineIntent = "workflow"
+	AgentIntentMedia      AgentPipelineIntent = "media"
 )
 
 // AgentRoute is the routed intent for an incoming agent message. Routing is
-// performed by the LLM (see classifyAgentIntent), optionally pre-classified by
-// heuristicPreClassify, and dispatched through the pipeline registry below.
+// performed by the shared router and dispatched through the pipeline registry
+// below. Only structural control signals bypass the LLM classifier.
 //
 // The decision is intentionally thicker than just intent+query: Scope and
 // AllowNetwork let the downstream search/research pipelines stop re-guessing the
@@ -32,7 +33,7 @@ type AgentRoute struct {
 	Scope        string              `json:"scope,omitempty"`         // local | project | global (search/research)
 	AllowNetwork bool                `json:"allow_network,omitempty"` // explicit network permission for research
 	Confidence   float64             `json:"confidence,omitempty"`    // 0..1, router self-reported
-	Source       string              `json:"source,omitempty"`        // preclassify | llm | fallback
+	Source       string              `json:"source,omitempty"`        // router | llm | fallback
 }
 
 func (r AgentRoute) SearchQuery() string {

@@ -443,8 +443,19 @@ func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 	}
 }
 
-func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
-	server := &Server{}
+func TestAgentChatActionIntentUsesLLMRouter(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{`{"intent":"action","query":"打开飞书","confidence":0.9}`},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
 	body, err := json.Marshal(agentapi.ChatRequest{Message: "打开飞书"})
 	if err != nil {
 		t.Fatal(err)
@@ -743,7 +754,6 @@ providers:
 agent:
   provider: ""
   model: ""
-  runtime_version: v2
   smart_research_escalation: false
 notify: {}
 `), 0600); err != nil {
@@ -803,6 +813,56 @@ func TestSaveProviderSetsAgentDefaultWhenAgentConfigIsNotReady(t *testing.T) {
 		t.Fatalf("expected agent config to be ready, got %#v", response)
 	}
 	assertAgentRuntimeSettingsPreserved(t, server.cfg.Agent)
+}
+
+func TestSaveImageProviderDoesNotSetAgentDefault(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{},
+			Agent:     agentRuntimeSettingsFixture("", ""),
+		},
+		cfgPath: cfgPath,
+	}
+
+	err := server.saveProviderLocked("openai-image", config.Provider{
+		Kind:         "image",
+		APIKey:       "sk-test",
+		BaseURL:      "https://api.openai.com/v1",
+		DefaultModel: "gpt-image-1",
+		Protocol:     "openai_images",
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if server.cfg.Agent.Provider != "" || server.cfg.Agent.Model != "" {
+		t.Fatalf("image provider should not become agent default: %#v", server.cfg.Agent)
+	}
+}
+
+func TestUpdateAgentConfigRejectsImageProvider(t *testing.T) {
+	cfgPath := t.TempDir() + "/config.yaml"
+	server := &Server{
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"openai-image": {
+					Kind:         "image",
+					APIKey:       "sk-test",
+					BaseURL:      "https://api.openai.com/v1",
+					DefaultModel: "gpt-image-1",
+					Protocol:     "openai_images",
+				},
+			},
+			Agent: agentRuntimeSettingsFixture("", ""),
+		},
+		cfgPath: cfgPath,
+	}
+
+	_, _, _, err := server.UpdateAgentConfigSelection("openai-image", "gpt-image-1")
+	if err == nil || err.Error() != "agent provider must be text" {
+		t.Fatalf("err=%v", err)
+	}
 }
 
 func TestSaveProviderDoesNotOverwriteReadyAgentConfig(t *testing.T) {
@@ -916,8 +976,6 @@ func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
 	agent := config.AgentConfig{
 		Provider:                 provider,
 		Model:                    model,
-		RuntimeVersion:           "v2",
-		RuntimeV2Enabled:         true,
 		TurnTimeoutSeconds:       101,
 		QATimeoutSeconds:         102,
 		SearchTimeoutSeconds:     103,
@@ -931,9 +989,7 @@ func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
 
 func assertAgentRuntimeSettingsPreserved(t *testing.T, agent config.AgentConfig) {
 	t.Helper()
-	if agent.RuntimeVersion != "v2" ||
-		!agent.RuntimeV2Enabled ||
-		!agent.SmartResearchEscalationEnabled() ||
+	if !agent.SmartResearchEscalationEnabled() ||
 		agent.TurnTimeoutSeconds != 101 ||
 		agent.QATimeoutSeconds != 102 ||
 		agent.SearchTimeoutSeconds != 103 ||

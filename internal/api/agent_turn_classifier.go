@@ -9,12 +9,12 @@ import (
 	agrouter "github.com/ruzenie/lazy-tool/internal/agentruntime/router"
 )
 
-// agentTurnClassifier is the concrete router.Classifier for the v2 runtime. It
-// reuses the Server's existing agent LLM, routing prompt, and JSON decision
-// schema, then maps the decision onto a contract.AgentRoute. The v2 router is
-// responsible for normalizing/sanitizing the returned route (name defaulting,
-// scope, confidence gating), so this only needs to produce kind + query +
-// scope + network + confidence.
+// agentTurnClassifier is the concrete router.Classifier for the unified agent
+// runtime. It reuses the Server's existing agent LLM, routing prompt, and JSON
+// decision schema, then maps the decision onto a contract.AgentRoute. The shared
+// router is responsible for normalizing/sanitizing the returned route (name
+// defaulting, scope, confidence gating), so this only needs to produce kind +
+// query + scope + network + confidence.
 type agentTurnClassifier struct {
 	s *Server
 }
@@ -43,7 +43,7 @@ func (c agentTurnClassifier) Classify(ctx context.Context, req contract.AgentTur
 		return contract.AgentRoute{}, false
 	}
 
-	text, err := llmClient.Chat(ctx, providerName, model, buildAgentRouteSystemPrompt(), buildRoutePrompt(message, nil, hintToPromptText(hint)), 220)
+	text, err := llmClient.Chat(ctx, providerName, model, buildAgentRouteSystemPrompt(), buildRoutePrompt(message, req.History, hintToPromptText(hint)), 220)
 	if err != nil {
 		return contract.AgentRoute{}, false
 	}
@@ -62,8 +62,7 @@ func (c agentTurnClassifier) Classify(ctx context.Context, req contract.AgentTur
 	confidence := decision.Confidence
 	if confidence <= 0 {
 		// A model that names an intent but omits confidence should be trusted
-		// rather than silently downgraded to qa by the router's low-confidence
-		// gate. Mirrors the v1 path, which never gated on confidence.
+		// rather than silently downgraded to qa by the router's low-confidence gate.
 		confidence = 0.8
 	}
 	route := contract.AgentRoute{
@@ -77,8 +76,8 @@ func (c agentTurnClassifier) Classify(ctx context.Context, req contract.AgentTur
 	return route, true
 }
 
-// hintToPromptText renders the v2 heuristic hint into the short hint string the
-// existing routing prompt expects.
+// hintToPromptText renders the structural routing hint into the short hint
+// string the existing routing prompt expects.
 func hintToPromptText(hint agrouter.HeuristicHint) string {
 	if hint.Kind == "" {
 		return ""
@@ -97,8 +96,8 @@ func hintToPromptText(hint agrouter.HeuristicHint) string {
 	return b.String()
 }
 
-// contractKindForRoutedIntent maps a v1 routed intent string (validated against
-// the registered pipelines) to a v2 contract intent kind.
+// contractKindForRoutedIntent maps a routed intent string (validated against
+// the registered pipelines) to a runtime contract intent kind.
 func contractKindForRoutedIntent(value string) contract.IntentKind {
 	intent := normalizeRoutedIntent(value)
 	switch intent {
@@ -114,6 +113,8 @@ func contractKindForRoutedIntent(value string) contract.IntentKind {
 		return contract.IntentKindDiscussion
 	case AgentIntentWorkflow:
 		return contract.IntentKindWorkflow
+	case AgentIntentMedia:
+		return contract.IntentKindMedia
 	default:
 		return ""
 	}

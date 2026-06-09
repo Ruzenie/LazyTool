@@ -89,36 +89,26 @@ func buildAgentRouteSystemPrompt() string {
 	return b.String()
 }
 
-// classifyAgentIntent asks the configured agent LLM to route the message into
-// one of the registered pipelines. A pre-classifier (heuristicPreClassify) runs
-// first: unambiguous structural signals short-circuit and skip the LLM; weaker
-// signals become a hint that is fed into the prompt but can still be overridden
-// by the model. Recent history is provided so the model can resolve short
-// follow-ups into a self-contained query. Returns ok=false when no LLM is
-// available or the call fails, so the caller can fall back to a structural route.
-// classifyAgentIntent routes the message into one of the registered v1
-// pipelines by delegating to the shared v2 router (internal/agentruntime/router)
-// — the single source of truth for both the v1 sync endpoints and the v2 turn
-// stream. The v2 router runs the shared heuristic pre-classifier, then the LLM
-// classifier, then conservative normalization/QA-fallback; the resulting
-// contract.AgentRoute is mapped back onto the v1 AgentRoute shape. Returns
-// ok=false only when there is no usable message, so callers still have a
-// minimal offline fallback.
+// classifyAgentIntent routes the message into one of the registered pipelines
+// by delegating to the shared agent router. The router only short-circuits
+// structural control signals (URL open / PID kill); ordinary business intent is
+// decided by the configured LLM classifier, with a conservative QA fallback
+// when no classifier is available.
 func (s *Server) classifyAgentIntent(ctx context.Context, message string, history []agentapi.ChatMessage) (AgentRoute, bool) {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return AgentRoute{}, false
 	}
 	router := agrouter.New(newAgentTurnClassifier(s))
-	decided := router.Route(ctx, contract.AgentTurnRequest{Message: message})
+	decided := router.Route(ctx, contract.AgentTurnRequest{Message: message, History: history})
 	route := agentRouteFromContract(decided, message)
 	return route, route.Intent != ""
 }
 
-// agentRouteFromContract maps a v2 contract.AgentRoute back onto the v1
-// AgentRoute used by the legacy pipeline registry.
+// agentRouteFromContract maps the runtime contract route onto the API pipeline
+// route used by the registered pipeline registry.
 func agentRouteFromContract(decided contract.AgentRoute, fallbackQuery string) AgentRoute {
-	intent := v1IntentForContractKind(decided.Kind)
+	intent := pipelineIntentForContractKind(decided.Kind)
 	if intent == "" {
 		intent = AgentIntentQA
 	}
@@ -140,7 +130,7 @@ func agentRouteFromContract(decided contract.AgentRoute, fallbackQuery string) A
 	return route
 }
 
-func v1IntentForContractKind(kind contract.IntentKind) AgentPipelineIntent {
+func pipelineIntentForContractKind(kind contract.IntentKind) AgentPipelineIntent {
 	switch kind {
 	case contract.IntentKindQA:
 		return AgentIntentQA
@@ -154,6 +144,8 @@ func v1IntentForContractKind(kind contract.IntentKind) AgentPipelineIntent {
 		return AgentIntentDiscussion
 	case contract.IntentKindWorkflow:
 		return AgentIntentWorkflow
+	case contract.IntentKindMedia:
+		return AgentIntentMedia
 	default:
 		return ""
 	}

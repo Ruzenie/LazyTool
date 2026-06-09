@@ -65,7 +65,7 @@ type Server struct {
 	deviceCacheTime time.Time
 	deviceCacheVal  string
 
-	// agentRuntimeOnce guards lazy construction of the v2 agent runtime so the
+	// agentRuntimeOnce guards lazy construction of the unified agent runtime so the
 	// router, pipeline registry, and handlers are built once and reused across
 	// turns instead of being rebuilt on every RunAgentTurn call.
 	agentRuntimeOnce sync.Once

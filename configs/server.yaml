@@ -35,8 +35,6 @@ providers:
 agent:
   provider: ""
   model: ""
-  runtime_version: "v1"
-  runtime_v2_enabled: false
   smart_research_escalation: true
   turn_timeout_seconds: 60
   qa_timeout_seconds: 20
@@ -103,6 +101,16 @@ research:
     serpapi_key: "${SERPAPI_API_KEY}"
     google_api_key: "${GOOGLE_SEARCH_API_KEY}"
     google_cx: "${GOOGLE_SEARCH_CX}"
+
+media:
+  image:
+    provider: ""
+    model: ""
+  video:
+    provider: ""
+    model: ""
+  output_dir: "./data/generated-media"
+  task_ttl_hours: 168
 
 notify:
   telegram:

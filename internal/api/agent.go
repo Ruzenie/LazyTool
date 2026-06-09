@@ -31,6 +31,9 @@ func (s *Server) UpdateAgentConfigSelection(provider, model string) (string, str
 		if !ok {
 			return "", "", false, errString("agent provider not found")
 		}
+		if config.NormalizeProviderKind(selected.Kind) != "text" {
+			return "", "", false, errString("agent provider must be text")
+		}
 		if strings.TrimSpace(selected.APIKey) == "" {
 			return "", "", false, errString("agent provider has no API key")
 		}

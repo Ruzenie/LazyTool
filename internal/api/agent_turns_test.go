@@ -14,7 +14,7 @@ import (
 )
 
 func TestAgentTurnStreamEmitsV2Events(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"agent 如何落地"}`)
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
@@ -48,7 +48,7 @@ func TestAgentTurnStreamEmitsV2Events(t *testing.T) {
 }
 
 func TestAgentTurnStreamRejectsInvalidJSON(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{`)))
 	if rec.Code != http.StatusBadRequest {
@@ -57,7 +57,7 @@ func TestAgentTurnStreamRejectsInvalidJSON(t *testing.T) {
 }
 
 func TestAgentTurnStreamRejectsOversizedBody(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	body := `{"message":"` + strings.Repeat("x", 1<<20) + `"}`
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(body)))
@@ -76,7 +76,7 @@ func TestAgentTurnStreamRejectsTrailingJSONTokens(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+			server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 			rec := httptest.NewRecorder()
 			server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(tt.body)))
 			if rec.Code != http.StatusBadRequest {
@@ -87,7 +87,7 @@ func TestAgentTurnStreamRejectsTrailingJSONTokens(t *testing.T) {
 }
 
 func TestAgentTurnStreamRejectsBlankMessage(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{"protocol_version":"v2","message":"   "}`)))
 	if rec.Code != http.StatusBadRequest {
@@ -96,7 +96,7 @@ func TestAgentTurnStreamRejectsBlankMessage(t *testing.T) {
 }
 
 func TestAgentTurnStreamRejectsBlankMessageWithUnknownControlAction(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{"protocol_version":"v2","message":"","control_action":"unknown"}`)))
 	if rec.Code != http.StatusBadRequest {
@@ -105,7 +105,7 @@ func TestAgentTurnStreamRejectsBlankMessageWithUnknownControlAction(t *testing.T
 }
 
 func TestAgentTurnStreamRejectsUnsupportedProtocolVersion(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{"protocol_version":"v1","message":"agent 如何落地"}`)))
 	if rec.Code != http.StatusBadRequest {
@@ -114,7 +114,7 @@ func TestAgentTurnStreamRejectsUnsupportedProtocolVersion(t *testing.T) {
 }
 
 func TestAgentTurnStreamContentTypeIsNDJSON(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", bytes.NewBufferString(`{"message":"agent 如何落地"}`)))
 	if rec.Code != http.StatusOK {
@@ -126,7 +126,7 @@ func TestAgentTurnStreamContentTypeIsNDJSON(t *testing.T) {
 }
 
 func TestAgentTurnStreamDiscussionEmitsProposal(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{}}}
 	rec := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"讨论 agent 如何落地","force_kind":"discussion"}`)
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
@@ -160,7 +160,7 @@ func TestAgentTurnStreamDiscussionEmitsProposal(t *testing.T) {
 }
 
 func TestAgentTurnStreamWorkflowEmitsDraft(t *testing.T) {
-	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	server := &Server{}
 	rec := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"帮我生成一个打开飞书再总结待办的工作流","force_kind":"workflow"}`)
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))

@@ -10,7 +10,7 @@ import (
 	agrouter "github.com/ruzenie/lazy-tool/internal/agentruntime/router"
 )
 
-// RunAgentTurn drives the v2 agent runtime. The runtime (router + classifier +
+// RunAgentTurn drives the unified agent runtime. The runtime (router + classifier +
 // pipeline registry + handlers) is constructed once per Server and reused
 // across turns.
 func (s *Server) RunAgentTurn(ctx context.Context, req contract.AgentTurnRequest, emit func(contract.AgentTurnEvent)) (contract.AgentTurnResult, error) {
@@ -26,6 +26,7 @@ func (s *Server) agentTurnRuntime() *agentruntime.Runtime {
 		reg.Register(contract.IntentKindResearch, handlers.NewResearchHandler(s))
 		reg.Register(contract.IntentKindAction, handlers.NewActionHandler(s))
 		reg.Register(contract.IntentKindDiscussion, handlers.NewDiscussionHandler(s))
+		reg.Register(contract.IntentKindMedia, agentTurnMediaHandler{s: s})
 		reg.Register(contract.IntentKindSkill, handlers.NewSkillHandler(s))
 		reg.Register(contract.IntentKindWorkflow, handlers.NewWorkflowHandler(s))
 		rt := agentruntime.New(agentruntime.RuntimeOptions{

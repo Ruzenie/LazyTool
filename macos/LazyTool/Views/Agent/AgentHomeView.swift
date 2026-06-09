@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 enum AgentInputBarLayout {
@@ -22,6 +23,7 @@ public struct AgentHomeView: View {
     @State private var railPanelHoveredID: UUID?
     @State private var railPanelHovering = false
     @State private var railHideTask: Task<Void, Never>?
+    @State private var previewedMedia: SearchMediaResult?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -77,7 +79,18 @@ public struct AgentHomeView: View {
                     .transition(.opacity)
                 }
             }
+
+            if let previewedMedia {
+                AgentMediaLightbox(media: previewedMedia) {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        self.previewedMedia = nil
+                    }
+                }
+                .transition(.opacity)
+                .zIndex(10)
+            }
         }
+        .animation(.easeOut(duration: 0.14), value: previewedMedia?.id)
         .onAppear {
             isInputFocused = true
             Task {
@@ -169,6 +182,12 @@ public struct AgentHomeView: View {
         }
     }
 
+    private func openMediaPreview(_ media: SearchMediaResult) {
+        withAnimation(.easeOut(duration: 0.14)) {
+            previewedMedia = media
+        }
+    }
+
     private var messageList: some View {
         let turnIDs = messageTurnIDs
         return ScrollViewReader { proxy in
@@ -250,7 +269,8 @@ public struct AgentHomeView: View {
                             onShowSources: { messageID in
                                 focusedAssistantID = messageID
                                 selectedTab = .sources
-                            }
+                            },
+                            onOpenMediaPreview: openMediaPreview
                         )
                             .id(message.id)
                             .background(
@@ -360,7 +380,7 @@ public struct AgentHomeView: View {
                         spacing: 12
                     ) {
                         ForEach(media) { item in
-                            AgentMediaCard(media: item)
+                            AgentMediaCard(media: item, onOpenPreview: openMediaPreview)
                         }
                     }
                 }
@@ -517,16 +537,18 @@ public struct AgentHomeView: View {
     }
 
     private var isAwaitingAssistantResponse: Bool {
-        appState.agentVM.activeSearchProgress != nil ||
-            (appState.agentVM.isSending && appState.agentVM.messages.last?.role == .user) ||
-            (appState.agentVM.messages.last?.role == .assistant &&
-             (appState.agentVM.messages.last?.content.count ?? 0) < 30)
+        AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: appState.agentVM.activeSearchProgress,
+            isSending: appState.agentVM.isSending,
+            lastMessageRole: appState.agentVM.messages.last?.role
+        )
     }
 
     private var shouldShowSearchResults: Bool {
         AppAgentSearchResult.shouldShowNavigation(
             searchPerformed: activeSearchMessage?.searchPerformed ?? appState.agentVM.lastSearchPerformed,
-            sources: activeCitationSources
+            sources: activeCitationSources,
+            media: activeSearchMedia
         )
     }
 
@@ -599,11 +621,11 @@ public struct AgentHomeView: View {
     private var activeSearchMessage: AppAgentMessage? {
         if let focusedAssistantID,
            let focused = appState.agentVM.messages.first(where: {
-               $0.id == focusedAssistantID && $0.role == .assistant && $0.searchPerformed
+               $0.id == focusedAssistantID && $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty)
            }) {
             return focused
         }
-        return appState.agentVM.messages.last { $0.role == .assistant && $0.searchPerformed }
+        return appState.agentVM.messages.last { $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty) }
     }
 
     private var activeCitationSources: [AppAgentCitationSource] {
@@ -690,7 +712,7 @@ public struct AgentHomeView: View {
         }
         let turnEnd = messages[nextIndex...].firstIndex(where: { $0.role == .user }) ?? messages.endIndex
         return messages[nextIndex..<turnEnd].first(where: {
-            $0.role == .assistant && $0.searchPerformed
+            $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty)
         })?.id
     }
 
@@ -1346,8 +1368,281 @@ private struct AgentSearchChoiceList: View {
     }
 }
 
+private struct AgentMediaPreview: View {
+    let media: SearchMediaResult
+    let contentMode: ContentMode
+    let onOpenPreview: (SearchMediaResult) -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            preview
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    onOpenPreview(media)
+                }
+
+            Button {
+                onOpenPreview(media)
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 28, height: 28)
+                    .background(Theme.panelBackground.opacity(0.94))
+                    .clipShape(Circle())
+                    .overlay {
+                        Circle()
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                    .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+            .help("放大预览")
+
+            AgentMediaDownloadButton(media: media)
+                .padding(.top, 8)
+                .padding(.trailing, 44)
+        }
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        switch media.kind {
+        case .image:
+            if AppAgentMediaRenderer.hasEmbeddedData(media.base64Data) {
+                AgentEmbeddedImage(media: media, contentMode: contentMode)
+            } else if let url = AppAgentMediaRenderer.url(from: media) {
+                AgentRemoteImage(url: url, contentMode: contentMode)
+            } else {
+                AgentMediaFallback(icon: "photo")
+            }
+        case .video:
+            if let url = AppAgentMediaRenderer.url(from: media) {
+                AgentVideoPlayer(url: url)
+                    .background(Color.black)
+            } else {
+                AgentMediaFallback(icon: "video")
+            }
+        }
+    }
+}
+
+private struct AgentEmbeddedImage: View {
+    let media: SearchMediaResult
+    let contentMode: ContentMode
+
+    @State private var image: NSImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            } else if failed, let url = AppAgentMediaRenderer.url(from: media) {
+                AgentRemoteImage(url: url, contentMode: contentMode)
+            } else if failed {
+                AgentMediaFallback(icon: "photo")
+            } else {
+                AgentMediaLoadingView(icon: "photo")
+            }
+        }
+        .task(id: AppAgentMediaRenderer.renderIdentifier(for: media)) {
+            if let cached = AppAgentMediaRenderer.cachedImage(from: media) {
+                image = cached
+                failed = false
+                return
+            }
+            failed = false
+            image = await AppAgentMediaRenderer.loadImage(from: media)
+            failed = image == nil
+        }
+    }
+}
+
+private struct AgentRemoteImage: View {
+    let url: URL
+    let contentMode: ContentMode
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case let .success(image):
+                image.resizable().aspectRatio(contentMode: contentMode)
+            case .failure:
+                AgentMediaFallback(icon: "photo")
+            case .empty:
+                AgentMediaLoadingView(icon: "photo")
+            @unknown default:
+                AgentMediaFallback(icon: "photo")
+            }
+        }
+    }
+}
+
+private struct AgentVideoPlayer: View {
+    let url: URL
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        self.url = url
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onDisappear {
+                player.pause()
+            }
+    }
+}
+
+private struct AgentMediaDownloadButton: View {
+    let media: SearchMediaResult
+
+    @State private var isSaving = false
+    @State private var didSave = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Button(action: startSave) {
+            Group {
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: didSave ? "checkmark" : "arrow.down.to.line")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+            }
+            .foregroundStyle(didSave ? Theme.success : Theme.textPrimary)
+            .frame(width: 28, height: 28)
+            .background(Theme.panelBackground.opacity(0.94))
+            .clipShape(Circle())
+            .overlay {
+                Circle()
+                    .stroke(didSave ? Theme.success.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
+            }
+            .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+        }
+        .buttonStyle(.plain)
+        .disabled(isSaving || !AppAgentMediaDownload.canDownload(media))
+        .help(errorMessage ?? "下载到本地")
+    }
+
+    private func startSave() {
+        guard !isSaving,
+              let destination = chooseDestination() else {
+            return
+        }
+        isSaving = true
+        didSave = false
+        errorMessage = nil
+        Task {
+            do {
+                try await AppAgentMediaDownload.save(media, to: destination)
+                await MainActor.run {
+                    isSaving = false
+                    didSave = true
+                }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                await MainActor.run {
+                    didSave = false
+                }
+            } catch {
+                await MainActor.run {
+                    isSaving = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func chooseDestination() -> URL? {
+        let panel = NSSavePanel()
+        panel.title = "保存媒体"
+        panel.prompt = "保存"
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = AppAgentMediaDownload.suggestedFilename(for: media)
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+private struct AgentMediaLoadingView: View {
+    let icon: String
+
+    var body: some View {
+        ZStack {
+            Image(systemName: icon)
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary.opacity(0.55))
+
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 30, height: 30)
+                .background(Theme.panelBackground.opacity(0.86))
+                .clipShape(Circle())
+                .offset(x: 28, y: 22)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct AgentMediaFallback: View {
+    let icon: String
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 24, weight: .semibold))
+            .foregroundStyle(Theme.textTertiary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct AgentInlineMediaGallery: View {
+    let media: [SearchMediaResult]
+    let onOpenPreview: (SearchMediaResult) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(media) { item in
+                AgentInlineMediaTile(media: item, onOpenPreview: onOpenPreview)
+            }
+        }
+        .frame(maxWidth: 430, alignment: .leading)
+        .padding(.top, 2)
+    }
+}
+
+private struct AgentInlineMediaTile: View {
+    let media: SearchMediaResult
+    let onOpenPreview: (SearchMediaResult) -> Void
+
+    var body: some View {
+        AgentMediaPreview(media: media, contentMode: .fit, onOpenPreview: onOpenPreview)
+            .frame(maxWidth: 430)
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .background(Theme.hoverBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+    }
+
+    private var aspectRatio: CGFloat {
+        if let width = media.width, let height = media.height, width > 0, height > 0 {
+            return CGFloat(width) / CGFloat(height)
+        }
+        return media.kind == .image ? 1 : 16 / 9
+    }
+}
+
 private struct AgentMediaCard: View {
     let media: SearchMediaResult
+    let onOpenPreview: (SearchMediaResult) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1384,61 +1679,102 @@ private struct AgentMediaCard: View {
 
     @ViewBuilder
     private var preview: some View {
-        switch media.kind {
-        case .image:
-            if let image = AppAgentMediaRenderer.image(from: media) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else if let url = AppAgentMediaRenderer.url(from: media) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case let .success(image):
-                        image.resizable().scaledToFill()
-                    case .failure:
-                        mediaFallback(icon: "photo")
-                    case .empty:
-                        ProgressView().controlSize(.small)
-                    @unknown default:
-                        mediaFallback(icon: "photo")
-                    }
-                }
-            } else {
-                mediaFallback(icon: "photo")
-            }
-        case .video:
+        AgentMediaPreview(media: media, contentMode: .fill, onOpenPreview: onOpenPreview)
+    }
+}
+
+private struct AgentMediaLightbox: View {
+    let media: SearchMediaResult
+    let onClose: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let maxContentWidth = max(320, geo.size.width - 96)
+            let maxContentHeight = max(240, geo.size.height - 128)
+
             ZStack {
-                if let image = media.thumbnailURL.flatMap({ URL(string: $0) }) {
-                    AsyncImage(url: image) { phase in
-                        switch phase {
-                        case let .success(image):
-                            image.resizable().scaledToFill()
-                        default:
-                            Theme.hoverBackground
-                        }
+                Color.black.opacity(0.72)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        onClose()
                     }
-                } else {
-                    Theme.hoverBackground
+
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: media.kind == .image ? "photo" : "play.rectangle")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.78))
+
+                        Text(media.title.isEmpty ? (media.kind == .image ? "图片预览" : "视频预览") : media.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+
+                        Spacer()
+
+                        AgentMediaDownloadButton(media: media)
+
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Color.white.opacity(0.14))
+                                .clipShape(Circle())
+                                .overlay {
+                                    Circle()
+                                        .stroke(Color.white.opacity(0.16), lineWidth: Theme.hairline)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .help("关闭")
+                    }
+                    .frame(maxWidth: maxContentWidth)
+
+                    lightboxContent
+                        .frame(maxWidth: maxContentWidth, maxHeight: maxContentHeight)
+                        .background(Color.black.opacity(0.38))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color.white.opacity(0.12), lineWidth: Theme.hairline)
+                        }
+                        .shadow(color: Color.black.opacity(0.32), radius: 24, x: 0, y: 18)
                 }
-                Image(systemName: "play.circle.fill")
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(Theme.primary)
-                    .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if let url = AppAgentMediaRenderer.url(from: media) {
-                    NSWorkspace.shared.open(url)
-                }
+                .padding(24)
             }
         }
     }
 
-    private func mediaFallback(icon: String) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 24, weight: .semibold))
-            .foregroundStyle(Theme.textTertiary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    @ViewBuilder
+    private var lightboxContent: some View {
+        switch media.kind {
+        case .image:
+            if AppAgentMediaRenderer.hasEmbeddedData(media.base64Data) {
+                AgentEmbeddedImage(media: media, contentMode: .fit)
+            } else if let url = AppAgentMediaRenderer.url(from: media) {
+                AgentRemoteImage(url: url, contentMode: .fit)
+            } else {
+                AgentMediaFallback(icon: "photo")
+                    .frame(minWidth: 320, minHeight: 240)
+            }
+        case .video:
+            if let url = AppAgentMediaRenderer.url(from: media) {
+                AgentVideoPlayer(url: url)
+                    .aspectRatio(aspectRatio, contentMode: .fit)
+                    .background(Color.black)
+            } else {
+                AgentMediaFallback(icon: "video")
+                    .frame(minWidth: 320, minHeight: 240)
+            }
+        }
+    }
+
+    private var aspectRatio: CGFloat {
+        if let width = media.width, let height = media.height, width > 0, height > 0 {
+            return CGFloat(width) / CGFloat(height)
+        }
+        return media.kind == .image ? 1 : 16 / 9
     }
 }
 
@@ -1633,6 +1969,7 @@ private struct AgentMessageBubble: View {
     let onCancelResearch: (String) -> Void
     let onRetryResearch: (String) -> Void
     let onShowSources: (UUID) -> Void
+    let onOpenMediaPreview: (SearchMediaResult) -> Void
 
     @State private var isHovering = false
     @State private var actionFeedback: AppAgentMessageActionFeedback?
@@ -1710,7 +2047,8 @@ private struct AgentMessageBubble: View {
                             ResearchRunPlaceholderCard(runID: message.researchRunID)
                         }
                     } else {
-                        if message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        let visibleMedia = AppAgentInlineMedia.visibleMedia(from: message.searchMedia)
+                        if message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && visibleMedia.isEmpty {
                             HStack(spacing: 8) {
                                 ThinkingDots()
                                 WaveHighlightText(
@@ -1721,6 +2059,9 @@ private struct AgentMessageBubble: View {
                             }
                         } else {
                             MarkdownText(message.content)
+                        }
+                        if !visibleMedia.isEmpty {
+                            AgentInlineMediaGallery(media: visibleMedia, onOpenPreview: onOpenMediaPreview)
                         }
                         if message.searchPerformed && !citationSources.isEmpty {
                             AgentInlineSourceList(

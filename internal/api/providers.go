@@ -2,6 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -34,6 +39,17 @@ func (s *Server) ListProviderConfigs() []modelproviders.ConfigResponse {
 }
 
 func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.ProbeModelsRequest) ([]string, error) {
+	kind := config.NormalizeProviderKind(req.Kind)
+	if !modelproviders.SupportedKind(kind) {
+		return nil, modelproviders.InvalidInput("unsupported provider kind")
+	}
+	protocol := config.NormalizeProtocol(req.Protocol)
+	if !modelproviders.SupportedProtocolForKind(kind, protocol) {
+		if kind == "text" {
+			return nil, modelproviders.InvalidInput("unsupported protocol")
+		}
+		return nil, modelproviders.InvalidInput("unsupported protocol for provider kind")
+	}
 	apiKey := strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		return nil, modelproviders.InvalidInput("api_key is required")
@@ -42,19 +58,25 @@ func (s *Server) ProbeProviderModels(ctx context.Context, req modelproviders.Pro
 	if baseURL == "" {
 		return nil, modelproviders.InvalidInput("base_url is required")
 	}
-	protocol := config.NormalizeProtocol(req.Protocol)
-	if !modelproviders.SupportedProtocol(protocol) {
-		return nil, modelproviders.InvalidInput("unsupported protocol")
-	}
-
-	client := discussion.NewMultiLLMClient(map[string]config.Provider{
-		"probe": {
+	if kind != "text" {
+		models, err := probeMediaModels(ctx, config.Provider{
+			Kind:     kind,
 			APIKey:   apiKey,
 			BaseURL:  baseURL,
 			Protocol: protocol,
-		},
+		})
+		if err != nil {
+			return nil, modelproviders.InvalidInput(err.Error())
+		}
+		return modelproviders.CleanModels(models), nil
+	}
+
+	models, err := probeTextModels(ctx, config.Provider{
+		Kind:     kind,
+		APIKey:   apiKey,
+		BaseURL:  baseURL,
+		Protocol: protocol,
 	})
-	models, err := client.ListModels(ctx, "probe")
 	if err != nil {
 		return nil, modelproviders.InvalidInput(err.Error())
 	}
@@ -120,8 +142,20 @@ func (s *Server) DeleteProviderConfig(name string) (bool, error) {
 func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string, error) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
+	provider, ok := s.cfg.Providers[strings.TrimSpace(name)]
 	s.cfgMu.RUnlock()
 
+	if !ok {
+		return nil, modelproviders.ErrProviderNotFound
+	}
+	kind := config.NormalizeProviderKind(provider.Kind)
+	if kind != "text" {
+		models, err := probeMediaModels(ctx, provider)
+		if err != nil {
+			return nil, modelproviders.InvalidInput(err.Error())
+		}
+		return modelproviders.CleanModels(models), nil
+	}
 	if llmClient == nil {
 		return nil, modelproviders.ErrNoLLMProviders
 	}
@@ -129,7 +163,204 @@ func (s *Server) ListProviderModels(ctx context.Context, name string) ([]string,
 	if err != nil {
 		return nil, modelproviders.InvalidInput(err.Error())
 	}
+	return modelproviders.CleanModels(models), nil
+}
+
+func probeMediaModels(ctx context.Context, provider config.Provider) ([]string, error) {
+	if strings.TrimSpace(provider.APIKey) == "" {
+		return nil, fmt.Errorf("api_key is required")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("base_url is required")
+	}
+	protocol := config.NormalizeProtocol(provider.Protocol)
+	switch protocol {
+	case "openai_chat_completions", "openai_responses_api", "openai_images":
+		return listOpenAICompatibleModels(ctx, baseURL, provider.APIKey)
+	case "gemini_image", "gemini_video":
+		return listGeminiModels(ctx, baseURL, provider.APIKey)
+	case "stability_image":
+		return listStabilityModels(ctx, baseURL, provider.APIKey)
+	case "replicate_predictions":
+		return listReplicateModels(ctx, baseURL, provider.APIKey)
+	case "fal_queue", "runway_video", "custom_http_json":
+		return nil, fmt.Errorf("provider protocol does not support model probing; enter the model id manually")
+	default:
+		return nil, fmt.Errorf("unsupported protocol for provider kind")
+	}
+}
+
+func probeTextModels(ctx context.Context, provider config.Provider) ([]string, error) {
+	if strings.TrimSpace(provider.APIKey) == "" {
+		return nil, fmt.Errorf("api_key is required")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("base_url is required")
+	}
+	protocol := config.NormalizeProtocol(provider.Protocol)
+	switch protocol {
+	case "openai_chat_completions", "openai_responses_api":
+		return listOpenAICompatibleModels(ctx, baseURL, provider.APIKey)
+	case "gemini_generate_content":
+		return listGeminiModels(ctx, baseURL, provider.APIKey)
+	case "anthropic_messages":
+		return listAnthropicModels(ctx, baseURL, provider.APIKey)
+	default:
+		return nil, fmt.Errorf("unsupported protocol")
+	}
+}
+
+func listOpenAICompatibleModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	var lastErr error
+	for _, reqURL := range modelproviders.OpenAICompatibleModelURLs(baseURL) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		modelproviders.ApplyModelListHeaders(req)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		var result struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := decodeModelList(req, &result); err != nil {
+			lastErr = err
+			if isModelListEndpointMismatch(err) {
+				continue
+			}
+			return nil, err
+		}
+		models := make([]string, 0, len(result.Data))
+		for _, item := range result.Data {
+			models = append(models, item.ID)
+		}
+		return models, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return []string{}, nil
+}
+
+func isModelListEndpointMismatch(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "parse model list response") ||
+		strings.Contains(msg, "model list API returned HTTP 404:")
+}
+
+func listAnthropicModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	modelproviders.ApplyModelListHeaders(req)
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Data))
+	for _, item := range result.Data {
+		models = append(models, item.ID)
+	}
 	return models, nil
+}
+
+func listGeminiModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	reqURL := baseURL + "/models?key=" + url.QueryEscape(apiKey)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	modelproviders.ApplyModelListHeaders(req)
+	var result struct {
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Models))
+	for _, item := range result.Models {
+		models = append(models, strings.TrimPrefix(item.Name, "models/"))
+	}
+	return models, nil
+}
+
+func listStabilityModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/v1/engines/list", nil)
+	modelproviders.ApplyModelListHeaders(req)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var result []struct {
+		ID string `json:"id"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result))
+	for _, item := range result {
+		models = append(models, item.ID)
+	}
+	return models, nil
+}
+
+func listReplicateModels(ctx context.Context, baseURL, apiKey string) ([]string, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	modelproviders.ApplyModelListHeaders(req)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	var result struct {
+		Results []struct {
+			Owner string `json:"owner"`
+			Name  string `json:"name"`
+		} `json:"results"`
+	}
+	if err := decodeModelList(req, &result); err != nil {
+		return nil, err
+	}
+	models := make([]string, 0, len(result.Results))
+	for _, item := range result.Results {
+		if item.Owner != "" && item.Name != "" {
+			models = append(models, item.Owner+"/"+item.Name)
+		}
+	}
+	return models, nil
+}
+
+func decodeModelList(req *http.Request, target any) error {
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		detail := responseSnippet(respBody)
+		if detail == "" {
+			return fmt.Errorf("model list API returned HTTP %d", resp.StatusCode)
+		}
+		return fmt.Errorf("model list API returned HTTP %d: %s", resp.StatusCode, detail)
+	}
+	if err := json.Unmarshal(respBody, target); err != nil {
+		return fmt.Errorf(
+			"parse model list response from %s (HTTP %d, Content-Type %s): %w; body: %s",
+			req.URL.String(),
+			resp.StatusCode,
+			resp.Header.Get("Content-Type"),
+			err,
+			responseSnippet(respBody),
+		)
+	}
+	return nil
+}
+
+func responseSnippet(body []byte) string {
+	const max = 200
+	detail := strings.TrimSpace(string(body))
+	detail = strings.Join(strings.Fields(detail), " ")
+	if len(detail) > max {
+		return detail[:max] + "..."
+	}
+	return detail
 }
 
 func (s *Server) saveProviderLocked(name string, provider config.Provider) error {
@@ -159,6 +390,9 @@ func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Prov
 }
 
 func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Provider) error {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return errString("agent provider must be text")
+	}
 	if strings.TrimSpace(provider.APIKey) == "" {
 		return errString("agent provider has no API key")
 	}
@@ -172,6 +406,9 @@ func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Prov
 }
 
 func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.Provider) {
+	if config.NormalizeProviderKind(provider.Kind) != "text" {
+		return
+	}
 	if strings.TrimSpace(provider.APIKey) == "" || strings.TrimSpace(provider.DefaultModel) == "" {
 		return
 	}
@@ -191,7 +428,7 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 	}
 	names := make([]string, 0, len(s.cfg.Providers))
 	for name, provider := range s.cfg.Providers {
-		if strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
+		if config.NormalizeProviderKind(provider.Kind) == "text" && strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
 			names = append(names, name)
 		}
 	}
@@ -212,9 +449,15 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 }
 
 func (s *Server) rebuildLLMClientLocked() {
-	if len(s.cfg.Providers) == 0 {
+	textProviders := map[string]config.Provider{}
+	for name, provider := range s.cfg.Providers {
+		if config.NormalizeProviderKind(provider.Kind) == "text" {
+			textProviders[name] = provider
+		}
+	}
+	if len(textProviders) == 0 {
 		s.llmClient = nil
 		return
 	}
-	s.llmClient = discussion.NewMultiLLMClient(s.cfg.Providers)
+	s.llmClient = discussion.NewMultiLLMClient(textProviders)
 }
