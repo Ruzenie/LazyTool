@@ -31,8 +31,6 @@ public struct WorkflowInspectorView: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    workflowSection
-                    Divider()
                     nodeSection
                 }
                 .padding(14)
@@ -40,10 +38,10 @@ public struct WorkflowInspectorView: View {
         }
         .frame(width: 280)
         .background(Theme.panelBackground)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Theme.separator)
-                .frame(width: Theme.hairline)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Theme.separator.opacity(0.9), lineWidth: Theme.hairline)
         }
     }
 

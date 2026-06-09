@@ -4,6 +4,7 @@ public struct WorkflowCanvasView: View {
     @Bindable public var viewModel: WorkflowViewModel
     @State private var canvasState = WorkflowCanvasState()
     @State private var isInspectorVisible = false
+    private let inspectorToolbarAvoidance: CGFloat = 312
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
     public let onRunWorkflowActions: ([AppAgentAction]) -> Void
@@ -26,11 +27,21 @@ public struct WorkflowCanvasView: View {
 
             if isInspectorVisible {
                 inspector
+                    .padding(.vertical, 14)
+                    .padding(.trailing, 14)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                     .shadow(color: Color.black.opacity(0.08), radius: 18, x: -6, y: 0)
             }
         }
         .background(Theme.workspace)
+        .onChange(of: viewModel.selectedWorkflowID) { _, _ in
+            isInspectorVisible = false
+        }
+        .onChange(of: viewModel.selectedNodeID) { _, nodeID in
+            if nodeID == nil {
+                isInspectorVisible = false
+            }
+        }
     }
 
     private var canvas: some View {
@@ -38,6 +49,12 @@ public struct WorkflowCanvasView: View {
             ZStack(alignment: .topLeading) {
                 Theme.workspace
                     .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewModel.selectNode(nil)
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isInspectorVisible = false
+                        }
+                    }
                     .gesture(canvasPanGesture)
 
                 if let workflow = viewModel.selectedWorkflow {
@@ -45,6 +62,11 @@ public struct WorkflowCanvasView: View {
                         drawEdges(context: context, workflow: workflow)
                     }
                     .allowsHitTesting(false)
+
+                    workflowHeader(workflow)
+                        .padding(.top, 16)
+                        .padding(.leading, 18)
+                        .allowsHitTesting(false)
 
                     ForEach(workflow.nodes) { node in
                         let point = canvasState.screenPoint(for: node.position)
@@ -54,12 +76,20 @@ public struct WorkflowCanvasView: View {
                             .gesture(dragGesture(for: node, canvasSize: proxy.size))
                             .onTapGesture {
                                 viewModel.selectNode(node.id)
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    isInspectorVisible = true
+                                }
                             }
                     }
 
                     VStack {
                         Spacer()
-                        floatingToolbar
+                        HStack {
+                            Spacer(minLength: 0)
+                            floatingToolbar
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.trailing, isInspectorVisible ? inspectorToolbarAvoidance : 0)
                             .padding(.bottom, 18)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,16 +150,6 @@ public struct WorkflowCanvasView: View {
             }
             .disabled(viewModel.selectedWorkflow == nil)
 
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    isInspectorVisible.toggle()
-                }
-            } label: {
-                Label("检查器", systemImage: "sidebar.trailing")
-            }
-            .disabled(viewModel.selectedWorkflow == nil)
-            .help(isInspectorVisible ? "隐藏检查器" : "显示检查器")
-
             Button(role: .destructive) {
                 if let workflow = viewModel.selectedWorkflow {
                     onDeleteWorkflow(workflow)
@@ -169,6 +189,24 @@ public struct WorkflowCanvasView: View {
         }
     }
 
+    private func workflowHeader(_ workflow: Workflow) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(workflow.name)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+
+            if !workflow.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(workflow.description)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: 460, alignment: .leading)
+    }
+
     private var inspector: some View {
         WorkflowInspectorView(
             workflow: viewModel.selectedWorkflow,
@@ -197,6 +235,7 @@ public struct WorkflowCanvasView: View {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
                 viewModel.selectNode(node.id)
+                isInspectorVisible = true
                 if canvasState.activeNodeDrag?.nodeID != node.id {
                     canvasState.activeNodeDrag = ActiveNodeDrag(nodeID: node.id, startPosition: node.position)
                 }

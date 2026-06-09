@@ -8,6 +8,7 @@ public struct MainWindowView: View {
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
     @State private var pendingWorkflowDeletion: Workflow?
+    @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
 
     public init(appState: AppState) {
@@ -86,6 +87,23 @@ public struct MainWindowView: View {
             }
         } message: { workflow in
             Text("将删除“\(workflow.name)”及其中的全部节点配置。")
+        }
+        .sheet(item: $workflowBeingEdited) { workflow in
+            WorkflowEditSheet(
+                workflow: workflow,
+                onSave: { name, description in
+                    appState.workflowVM.selectWorkflow(workflow.id)
+                    appState.workflowVM.updateSelectedWorkflowName(name)
+                    appState.workflowVM.updateSelectedWorkflowDescription(description)
+                    workflowBeingEdited = nil
+                    Task {
+                        await appState.workflowVM.saveSelectedWorkflow()
+                    }
+                },
+                onCancel: {
+                    workflowBeingEdited = nil
+                }
+            )
         }
     }
 
@@ -332,6 +350,10 @@ public struct MainWindowView: View {
                                     workflow: workflow,
                                     isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
                                     isCollapsed: appState.isListCollapsed,
+                                    onEdit: {
+                                        appState.workflowVM.selectWorkflow(workflow.id)
+                                        workflowBeingEdited = workflow
+                                    },
                                     onDelete: {
                                         pendingWorkflowDeletion = workflow
                                     }
