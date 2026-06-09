@@ -49,7 +49,7 @@ func TestAgentTurnSearchUsesInjectedLocalProviderAndReturnsSelection(t *testing.
 		},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestAgentTurnSearchUsesInjectedLocalProviderAndReturnsSelection(t *testing.
 func TestAgentTurnSearchMissReturnsLocalRefinementOnlyByDefault(t *testing.T) {
 	provider := &fakeAgentTurnLocalSearchProvider{}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -142,7 +142,7 @@ func TestAgentTurnSearchMissReturnsLocalRefinementOnlyByDefault(t *testing.T) {
 func TestAgentTurnSearchMissMayOfferResearchWhenExplicitlyAllowed(t *testing.T) {
 	provider := &fakeAgentTurnLocalSearchProvider{}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -200,7 +200,7 @@ func TestAgentTurnSearchContinueLocalSearchReusesPreviousRouteQuery(t *testing.T
 		{Title: "Original.md", Path: "/Users/me/Original.md", URI: "file:///Users/me/Original.md", Snippet: "original query hit", Source: "fake"},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -243,7 +243,7 @@ func TestAgentTurnSearchEvidenceDoesNotExposeRawLocalContent(t *testing.T) {
 		},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -289,7 +289,7 @@ func TestAgentTurnSearchSanitizesPathLikeTitles(t *testing.T) {
 		},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -322,7 +322,7 @@ func TestAgentTurnSearchScopedStoreQueryDoesNotCallLLM(t *testing.T) {
 	llm := &discussionMockLLM{responses: []string{`{"queries":["expanded query"]}`}}
 	server := &Server{
 		cfg: &config.Config{
-			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o", RuntimeVersion: "v2", RuntimeV2Enabled: true},
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o"},
 			Providers: map[string]config.Provider{
 				"openai": {APIKey: "sk-test", DefaultModel: "gpt-4o"},
 			},
@@ -360,7 +360,7 @@ func TestAgentTurnSearchSelectTargetConsumesSelectedTargetWithoutSearch(t *testi
 		{Title: "Should Not Run.md", Path: "/Users/me/Should Not Run.md", URI: "file:///Users/me/Should%20Not%20Run.md", Snippet: "provider should not run", Source: "fake"},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -398,7 +398,7 @@ func TestAgentTurnSearchSelectTargetConsumesSelectedTargetWithoutSearch(t *testi
 func TestAgentTurnSearchSelectTargetSanitizesPathLikeTitle(t *testing.T) {
 	provider := &fakeAgentTurnLocalSearchProvider{}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 	}
 	rec := httptest.NewRecorder()
@@ -436,7 +436,7 @@ func TestAgentTurnSearchComposesProviderAndIndexedStoreResults(t *testing.T) {
 		{Title: "Provider.md", Path: "/Users/me/Provider.md", URI: "file:///Users/me/Provider.md", Snippet: "provider hit", Source: "fake"},
 	}}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 		searchStore:             searchStore,
 	}
@@ -469,7 +469,7 @@ func TestAgentTurnSearchCompositeKeepsIndexedHitWhenProviderFillsLimit(t *testin
 	defer searchStore.Close()
 	provider := &fakeAgentTurnLocalSearchProvider{results: makeProviderSearchResults(10)}
 	server := &Server{
-		cfg:                     &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                     &config.Config{Agent: config.AgentConfig{}},
 		localFileSearchProvider: provider,
 		searchStore:             searchStore,
 	}
@@ -523,7 +523,7 @@ func TestAgentTurnSearchUnscopedRefreshesDefaultAppSourceWithoutLLM(t *testing.T
 		llmClient:               llm,
 		localFileSearchProvider: &fakeAgentTurnLocalSearchProvider{},
 		cfg: &config.Config{
-			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o", RuntimeVersion: "v2", RuntimeV2Enabled: true},
+			Agent: config.AgentConfig{Provider: "openai", Model: "gpt-4o"},
 			Providers: map[string]config.Provider{
 				"openai": {APIKey: "sk-test", DefaultModel: "gpt-4o"},
 			},

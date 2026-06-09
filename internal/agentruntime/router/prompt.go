@@ -16,7 +16,7 @@ const SystemPrompt = `你是 LazyTool 的意图路由器。只返回 JSON，不�
 你只负责分类和 query 改写，不回答用户问题，不调用工具，不声称动作已经执行。
 
 输出字段：
-{"kind":"qa|search|research|action|discussion","name":"注册意图名","query":"下游处理问题","reason":"简短原因","scope":"local|network|auto","tags":["file"],"allow_network":false,"confidence":0.0,"params":{}}
+{"kind":"qa|search|research|action|discussion|media","name":"注册意图名","query":"下游处理问题","reason":"简短原因","scope":"local|network|auto","tags":["file"],"allow_network":false,"confidence":0.0,"params":{}}
 
 原则：
 - 不确定、知识问答、解释、写作、闲聊 -> qa/general_qa。
@@ -24,7 +24,8 @@ const SystemPrompt = `你是 LazyTool 的意图路由器。只返回 JSON，不�
 - 联网、上网、网页、最新、当前、外部资料、调研 -> research/web_research。
 - 打开、关闭、切换、执行、运行、URL、PID、快捷指令、工具动作 -> action。
 - 明确要求讨论、评估方案、多角色推演 -> discussion/start_discussion_proposal。
-- action/research/discussion 低置信度时降低 confidence，不要硬判。
+- 生成、绘制、创建图片/照片/图像 -> media/generate_image。
+- action/research/discussion/media 低置信度时降低 confidence，不要硬判。
 `
 
 func BuildPrompt(req contract.AgentTurnRequest, hint HeuristicHint) string {

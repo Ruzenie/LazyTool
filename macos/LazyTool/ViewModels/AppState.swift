@@ -23,19 +23,19 @@ public enum NavigationPage: String, CaseIterable {
 }
 
 public enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general = "通用设置"
-    case api = "API 设置"
+    case general = "通用"
+    case api = "AI 模型"
     case agentLibrary = "Agent 库"
-    case backend = "后端服务"
-    case notifications = "通知设置"
+    case backend = "后端"
+    case notifications = "通知"
     case about = "关于"
 
     public var id: String { rawValue }
 
     public var icon: String {
         switch self {
-        case .general: return "slider.horizontal.3"
-        case .api: return "network"
+        case .general: return "gear"
+        case .api: return "cpu"
         case .agentLibrary: return "person.2.badge.gearshape"
         case .backend: return "server.rack"
         case .notifications: return "bell"
@@ -45,8 +45,8 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
 
     public var summary: String {
         switch self {
-        case .general: return "启动与界面偏好"
-        case .api: return "模型提供商与可用模型"
+        case .general: return "启动与自动化"
+        case .api: return "提供商配置与驱动模型"
         case .agentLibrary: return "启用、停用和自定义 Agent"
         case .backend: return "服务端口、日志与研究预算"
         case .notifications: return "系统、Telegram、Webhook"
@@ -106,6 +106,13 @@ public struct AppNotificationItem: Identifiable {
     public var isRead: Bool
 }
 
+public struct AppToastMessage: Identifiable, Equatable {
+    public let id = UUID()
+    public let message: String
+    public let createdAt: Date
+    public let level: AppNotificationLevel
+}
+
 @Observable
 public final class AppState {
     public var currentPage: NavigationPage = .home
@@ -115,6 +122,7 @@ public final class AppState {
     public var initializationState: AppInitializationState = .starting
     public var selectedSettingsCategory: SettingsCategory = .general
     public var notifications: [AppNotificationItem] = []
+    public var toastMessages: [AppToastMessage] = []
     private var hasStartedBootstrap = false
 
     public var unreadNotificationCount: Int {
@@ -307,6 +315,31 @@ public final class AppState {
         for index in notifications.indices {
             notifications[index].isRead = true
         }
+    }
+
+    @MainActor
+    public func showToast(
+        _ message: String,
+        level: AppNotificationLevel = .info,
+        autoDismissAfter seconds: Double = 4.0
+    ) {
+        let toast = AppToastMessage(message: message, createdAt: Date(), level: level)
+        toastMessages.insert(toast, at: 0)
+        if toastMessages.count > 3 {
+            toastMessages.removeLast(toastMessages.count - 3)
+        }
+
+        Task { [weak self, id = toast.id] in
+            try? await Task.sleep(for: .seconds(seconds))
+            await MainActor.run {
+                self?.dismissToast(id)
+            }
+        }
+    }
+
+    @MainActor
+    public func dismissToast(_ id: UUID) {
+        toastMessages.removeAll { $0.id == id }
     }
 
     @MainActor

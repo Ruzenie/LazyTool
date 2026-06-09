@@ -30,6 +30,7 @@ public struct MainWindowView: View {
                 notificationDismissOverlay
             }
             notificationChrome
+            toastOverlay
         }
         .background {
             Theme.workspace
@@ -124,6 +125,22 @@ public struct MainWindowView: View {
                 }
             }
             .zIndex(9)
+    }
+
+    private var toastOverlay: some View {
+        VStack(spacing: 8) {
+            ForEach(appState.toastMessages) { toast in
+                AppToastBanner(message: toast) {
+                    appState.dismissToast(toast.id)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 22)
+        .padding(.horizontal, 96)
+        .zIndex(20)
+        .animation(.spring(response: 0.24, dampingFraction: 0.88), value: appState.toastMessages.map(\.id))
     }
 
     private var chromeButton: some View {
@@ -687,7 +704,15 @@ public struct MainWindowView: View {
                 )
             }
         case .settings:
-            SettingsView(section: appState.selectedSettingsCategory, apiClient: appState.apiClient, serverManager: appState.serverManager)
+            SettingsView(
+                section: appState.selectedSettingsCategory,
+                apiClient: appState.apiClient,
+                serverManager: appState.serverManager
+            ) { message, level in
+                Task { @MainActor in
+                    appState.showToast(message, level: level)
+                }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -783,6 +808,49 @@ private struct NotificationRow: View {
         .padding(10)
         .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+    }
+}
+
+private struct AppToastBanner: View {
+    let message: AppToastMessage
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: message.level.icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(message.level.color)
+                .frame(width: 28, height: 28)
+                .background(message.level.color.opacity(0.11))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text(message.message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                    .frame(width: 24, height: 24)
+                    .background(Theme.hoverBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("关闭")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(width: 460, alignment: .leading)
+        .background(Theme.panelBackground.opacity(0.98))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(message.level.color.opacity(0.18), lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
     }
 }
 

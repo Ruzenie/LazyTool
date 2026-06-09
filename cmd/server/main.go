@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,11 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/ruzenie/lazy-tool/internal/appserver"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/logbuffer"
 	"github.com/ruzenie/lazy-tool/internal/notify"
 	"github.com/ruzenie/lazy-tool/internal/probes"
 	"github.com/ruzenie/lazy-tool/internal/rules"
@@ -27,6 +30,21 @@ func main() {
 	cfgPath := flag.String("config", "configs/server.yaml", "config file path")
 	rulesPath := flag.String("rules", "configs/rules.yaml", "rules file path")
 	flag.Parse()
+
+	// Route slog and the standard logger through the in-memory ring buffer so
+	// recent backend logs are exposed via GET /api/logs while still printing to
+	// stderr (captured by GoServerManager's /tmp log file).
+	slog.SetDefault(slog.New(logbuffer.NewHandler(
+		logbuffer.Default(),
+		slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}),
+	)))
+	log.SetOutput(slog.NewLogLogger(slog.Default().Handler(), slog.LevelInfo).Writer())
+	// Route chi's request logger through the standard logger (now redirected into
+	// slog) so HTTP access logs also land in the /api/logs ring buffer.
+	middleware.DefaultLogger = middleware.RequestLogger(&middleware.DefaultLogFormatter{
+		Logger:  log.Default(),
+		NoColor: true,
+	})
 
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {

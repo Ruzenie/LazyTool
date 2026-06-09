@@ -47,6 +47,7 @@ type ChatResponse struct {
 	ResearchRunID   string                `json:"research_run_id,omitempty"`
 	NeedsSelection  bool                  `json:"needs_selection"`
 	SearchChoices   []search.SearchChoice `json:"search_choices,omitempty"`
+	Media           []search.MediaResult  `json:"media,omitempty"`
 	Pipeline        string                `json:"pipeline,omitempty"`
 	SearchSteps     []SearchStep          `json:"search_steps,omitempty"`
 	Memory          SessionMemory         `json:"memory,omitempty"`

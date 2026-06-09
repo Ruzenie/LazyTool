@@ -70,7 +70,7 @@ discussion:
 	}
 }
 
-func TestLoadConfigAgentRuntimeDefaults(t *testing.T) {
+func TestLoadConfigAgentDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	if err := os.WriteFile(path, []byte(`
@@ -89,9 +89,6 @@ notify: {}
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if cfg.Agent.RuntimeVersion != "v1" {
-		t.Fatalf("runtime version = %q, want v1", cfg.Agent.RuntimeVersion)
 	}
 	if !cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("smart research escalation should default true")
@@ -106,7 +103,7 @@ notify: {}
 	}
 }
 
-func TestLoadConfigNormalizesAgentRuntime(t *testing.T) {
+func TestLoadConfigNormalizesAgentTimeouts(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "server.yaml")
 	if err := os.WriteFile(path, []byte(`
@@ -117,8 +114,6 @@ providers: {}
 agent:
   provider: ""
   model: ""
-  runtime_version: " v2 "
-  runtime_v2_enabled: true
   turn_timeout_seconds: -1
   search_timeout_seconds: 0
   research_timeout_seconds: 0
@@ -130,12 +125,6 @@ notify: {}
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if cfg.Agent.RuntimeVersion != "v2" {
-		t.Fatalf("runtime version = %q, want v2", cfg.Agent.RuntimeVersion)
-	}
-	if !cfg.Agent.RuntimeV2Enabled {
-		t.Fatal("runtime_v2_enabled should remain true")
 	}
 	if !cfg.Agent.SmartResearchEscalationEnabled() {
 		t.Fatal("smart research escalation should default true")
@@ -238,6 +227,40 @@ func TestSaveConfigKeepsQueryUnderstandingForStandardSearch(t *testing.T) {
 	}
 	if loaded.Search.EmbeddingProvider != "openai" || loaded.Search.EmbeddingModel != "text-embedding-3-large" {
 		t.Fatalf("embedding config should be trimmed and preserved: %#v", loaded.Search)
+	}
+}
+
+func TestSaveConfigNormalizesMediaConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "server.yaml")
+	cfg := &Config{
+		Server: ServerConfig{Port: 8080, DataDir: "./data"},
+		Media: MediaConfig{
+			Image:        MediaProviderConfig{Provider: " openai ", Model: " gpt-image-1 "},
+			Video:        MediaProviderConfig{Provider: " gemini ", Model: " veo "},
+			TaskTTLHours: 0,
+		},
+		Providers: map[string]Provider{},
+		Notify:    map[string]NotifyConfig{},
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Media.Image.Provider != "openai" || loaded.Media.Image.Model != "gpt-image-1" {
+		t.Fatalf("image config=%#v", loaded.Media.Image)
+	}
+	if loaded.Media.Video.Provider != "gemini" || loaded.Media.Video.Model != "veo" {
+		t.Fatalf("video config=%#v", loaded.Media.Video)
+	}
+	if loaded.Media.TaskTTLHours != 168 {
+		t.Fatalf("task ttl=%d", loaded.Media.TaskTTLHours)
+	}
+	if !filepath.IsAbs(loaded.Media.OutputDir) {
+		t.Fatalf("output dir should be absolute after load, got %q", loaded.Media.OutputDir)
 	}
 }
 

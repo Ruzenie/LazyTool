@@ -64,6 +64,22 @@ struct TaskViewModelTests {
     }
 }
 
+@Suite("App Toast Tests")
+struct AppToastTests {
+    @MainActor
+    @Test("toast does not enter bell notifications")
+    func toastDoesNotEnterBellNotifications() {
+        let state = AppState()
+
+        state.showToast("model list API returned HTTP 403", level: .error)
+
+        #expect(state.toastMessages.count == 1)
+        #expect(state.toastMessages[0].message == "model list API returned HTTP 403")
+        #expect(state.toastMessages[0].level == .error)
+        #expect(state.notifications.isEmpty)
+    }
+}
+
 @Suite("AppAgent Search UI Tests")
 struct AppAgentSearchUITests {
     @Test("search progress uses query, source search, evidence filtering, and thinking stages")
@@ -99,6 +115,25 @@ struct AppAgentSearchUITests {
         ])
     }
 
+    @Test("thinking indicator stops after short assistant reply")
+    func thinkingIndicatorStopsAfterShortAssistantReply() {
+        #expect(AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: true,
+            lastMessageRole: .user
+        ))
+        #expect(!AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: false,
+            lastMessageRole: .assistant
+        ))
+        #expect(!AppAgentThinkingIndicator.shouldShow(
+            activeSearchProgress: nil,
+            isSending: true,
+            lastMessageRole: .assistant
+        ))
+    }
+
     @Test("knowledge items map to citation sources")
     func knowledgeItemsMapToCitationSources() {
         let sources = AppAgentCitationSource.sources(from: [
@@ -130,6 +165,87 @@ struct AppAgentSearchUITests {
         #expect(AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: sources))
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: false, sources: sources))
         #expect(!AppAgentSearchResult.shouldShowNavigation(searchPerformed: true, sources: []))
+    }
+
+    @Test("result navigation shows generated media")
+    func resultNavigationShowsGeneratedMedia() {
+        let media = SearchMediaResult(
+            id: "generated-1",
+            kind: .image,
+            title: "生成图片",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "aW1hZ2U=",
+            mimeType: "image/png",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+
+        #expect(AppAgentSearchResult.shouldShowNavigation(searchPerformed: false, sources: [], media: [media]))
+    }
+
+    @Test("media download suggests safe filenames")
+    func mediaDownloadSuggestsSafeFilenames() {
+        let image = SearchMediaResult(
+            id: "generated-1",
+            kind: .image,
+            title: "小狗/图片?",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "aW1hZ2U=",
+            mimeType: "image/png",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+        let video = SearchMediaResult(
+            id: "generated-video-1",
+            kind: .video,
+            title: "短片",
+            sourceURL: nil,
+            mediaURL: "https://example.com/render/output.webm",
+            base64Data: nil,
+            mimeType: "video/mp4",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+
+        #expect(AppAgentMediaDownload.suggestedFilename(for: image) == "小狗-图片.png")
+        #expect(AppAgentMediaDownload.suggestedFilename(for: video) == "短片.webm")
+    }
+
+    @Test("media download writes base64 media to disk")
+    func mediaDownloadWritesBase64MediaToDisk() async throws {
+        let media = SearchMediaResult(
+            id: "generated-1",
+            kind: .video,
+            title: "生成视频",
+            sourceURL: nil,
+            mediaURL: nil,
+            base64Data: "dmlkZW8=",
+            mimeType: "video/mp4",
+            thumbnailURL: nil,
+            width: nil,
+            height: nil,
+            duration: nil,
+            citationID: nil
+        )
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LazyTool-MediaDownloadTests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("video.mp4")
+
+        try await AppAgentMediaDownload.save(media, to: destination)
+
+        let saved = try Data(contentsOf: destination)
+        #expect(String(data: saved, encoding: .utf8) == "video")
     }
 
     @Test("question rail highlight follows the prompt under interaction")
@@ -234,6 +350,7 @@ struct AppAgentSearchUITests {
     func providerPayloadCanRequestAppAgentDefault() {
         let payload = ProviderConfigPayload(
             name: "deepseek",
+            kind: .text,
             apiKey: "sk-test",
             baseURL: "https://api.deepseek.com",
             defaultModel: "deepseek-v4-pro",
@@ -243,6 +360,22 @@ struct AppAgentSearchUITests {
         )
 
         #expect(payload.body["set_as_agent_default"] as? Bool == true)
+        #expect(payload.body["kind"] as? String == "text")
+    }
+
+    @Test("provider payload can mark image provider kind")
+    func providerPayloadCanMarkImageProviderKind() {
+        let payload = ProviderConfigPayload(
+            name: "openai-image",
+            kind: .image,
+            apiKey: "sk-test",
+            baseURL: "https://api.openai.com/v1",
+            defaultModel: "gpt-image-1",
+            protocol: "openai_images",
+            models: ["gpt-image-1"]
+        )
+
+        #expect(payload.body["kind"] as? String == "image")
     }
 
     @Test("message copy feedback uses copied title")
@@ -345,6 +478,33 @@ struct AppAgentSearchUITests {
 
         #expect(response.pipeline == "research")
         #expect(response.researchRunID == "research-run-1")
+    }
+
+    @Test("agent response decodes generated media")
+    func agentResponseDecodesGeneratedMedia() throws {
+        let data = """
+        {
+          "message":"已生成图片。",
+          "actions":[],
+          "knowledge":[],
+          "search_performed":false,
+          "pipeline":"media",
+          "media":[{
+            "id":"generated-image-1",
+            "kind":"image",
+            "title":"生成图片",
+            "base64_data":"aW1hZ2U=",
+            "mime_type":"image/png"
+          }]
+        }
+        """.data(using: .utf8)!
+
+        let response = try JSONDecoder.lazyTool.decode(AppAgentResponse.self, from: data)
+
+        #expect(response.pipeline == "media")
+        #expect(response.media.count == 1)
+        #expect(response.media.first?.kind == .image)
+        #expect(response.media.first?.base64Data == "aW1hZ2U=")
     }
 
     @Test("agent turn event decodes v2 route and result")
@@ -1173,9 +1333,7 @@ struct AppAgentViewModelTests {
         let userID = UUID()
         let assistantID = UUID()
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {"message":"重新回答","actions":[],"knowledge":[],"search_performed":false}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(message: "重新回答", query: "原问题")
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1199,7 +1357,7 @@ struct AppAgentViewModelTests {
         #expect(vm.messages.filter { $0.id == userID }.count == 1)
         #expect(!vm.messages.contains { $0.id == assistantID })
         #expect(vm.messages.last?.role == .assistant)
-        let body = try #require(recorder.requests["/api/agent/chat"])
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
         #expect(body["message"] as? String == "原问题")
     }
 
@@ -1279,9 +1437,10 @@ struct AppAgentViewModelTests {
     @Test("send clears stale search memory for explicit new question")
     func sendClearsStaleSearchMemoryForExplicitNewQuestion() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/search-stream"] = """
-        {"type":"done","response":{"message":"ok","actions":[],"knowledge":[],"search_performed":false,"pipeline":"qa","memory":{"last_pipeline":"qa"}}}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(
+            message: "ok",
+            query: "偷懒工具的搜索模块在哪"
+        )
         let staleChoice = SearchChoice(
             id: "choice-exp",
             kind: "folder",
@@ -1317,7 +1476,7 @@ struct AppAgentViewModelTests {
 
         _ = await vm.send("偷懒工具的搜索模块在哪")
 
-        let body = try #require(recorder.requests["/api/agent/search-stream"])
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
         #expect(body["message"] as? String == "偷懒工具的搜索模块在哪")
         let memory = try #require(body["memory"] as? [String: Any])
         #expect(memory["last_search_query"] == nil)
@@ -1330,15 +1489,12 @@ struct AppAgentViewModelTests {
     @Test("send writes response memory and clears selected draft")
     func sendWritesResponseMemoryAndClearsSelectedDraft() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"在 internal/api/tools.go",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":false,
-          "memory":{"last_pipeline":"search","last_search_query":"工具模块"}
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(
+            message: "在 internal/api/tools.go",
+            kind: "search",
+            name: "local_machine_search",
+            query: "工具模块"
+        )
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1352,7 +1508,7 @@ struct AppAgentViewModelTests {
 
         #expect(vm.sessions.first?.draftText == "")
         #expect(vm.sessions.first?.memory.lastSearchQuery == "工具模块")
-        let body = try #require(recorder.requests["/api/agent/chat"])
+        let body = try #require(recorder.requests["/api/agent/turns/stream"])
         #expect(body["session_id"] as? String == "s1")
     }
 
@@ -1360,29 +1516,15 @@ struct AppAgentViewModelTests {
     @Test("send uses response memory search query for follow-up result state")
     func sendUsesResponseMemorySearchQueryForFollowUpResultState() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"在工具模块",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":true,
-          "needs_selection":true,
-          "search_choices":[{
-            "id":"choice-tools",
-            "kind":"app_module",
-            "source_id":"lazytool",
-            "source_title":"LazyTool",
-            "document_id":"doc-tools",
-            "title":"工具模块",
-            "relative_path":"internal/api/tools.go",
-            "parent_path":"internal/api",
-            "snippet":"工具模块",
-            "updated_at":"2026-06-01T06:00:00Z",
-            "score":0.9
-          }],
-          "memory":{"last_search_query":"工具模块"}
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(
+            message: "在工具模块",
+            kind: "search",
+            name: "local_machine_search",
+            query: "工具模块",
+            proposals: """
+            [{"type":"search.select_target","id":"proposal-tools","title":"选择结果","payload":{"targets":[{"id":"choice-tools","title":"工具模块","snippet":"工具模块","source":"lazytool"}]}}]
+            """
+        )
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1400,33 +1542,47 @@ struct AppAgentViewModelTests {
     }
 
     @MainActor
+    @Test("media turn does not leave search progress after completion")
+    func mediaTurnDoesNotLeaveSearchProgressAfterCompletion() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/agent/turns/stream"] = """
+        {"protocol_version":"v2","event_id":"turn-media-000001","turn_id":"turn-media","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"route.started","payload":{"message_length":9}}
+        {"protocol_version":"v2","event_id":"turn-media-000002","turn_id":"turn-media","sequence":2,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-media","message":"已生成图片。","route":{"kind":"media","name":"generate_image","query":"小狗图片"},"artifacts":[{"type":"media.generated","id":"media-1","title":"生成图片","payload":{"media":[{"id":"generated-image-1","kind":"image","title":"生成图片","base64_data":"aW1hZ2U=","mime_type":"image/png"}]}}]}}}
+        """.data(using: .utf8)!
+        recorder.responses["/api/agent/config"] = """
+        {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
+        """.data(using: .utf8)!
+        let vm = makeIsolatedAppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+        )
+        vm.sessions = [AppAgentSession(id: "s1")]
+        vm.selectedSessionID = "s1"
+
+        _ = await vm.send("生成一张小狗图片")
+
+        #expect(vm.activeSearchProgress == nil)
+        #expect(vm.lastSearchPerformed == false)
+        #expect(vm.searchMedia.first?.base64Data == "aW1hZ2U=")
+        let assistant = try #require(vm.sessions.first?.messages.last)
+        #expect(assistant.role == .assistant)
+        #expect(assistant.searchPerformed == false)
+        #expect(assistant.searchMedia.first?.base64Data == "aW1hZ2U=")
+    }
+
+    @MainActor
     @Test("search result state does not leak after session switch")
     func searchResultStateDoesNotLeakAfterSessionSwitch() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
         recorder.responseDelay = 0.15
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"原会话搜索回答",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":true,
-          "needs_selection":true,
-          "search_choices":[{
-            "id":"choice-tools",
-            "kind":"app_module",
-            "source_id":"lazytool",
-            "source_title":"LazyTool",
-            "document_id":"doc-tools",
-            "title":"工具模块",
-            "relative_path":"internal/api/tools.go",
-            "parent_path":"internal/api",
-            "snippet":"工具模块",
-            "updated_at":"2026-06-01T06:00:00Z",
-            "score":0.9
-          }],
-          "memory":{"last_search_query":"工具模块"}
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(
+            message: "原会话搜索回答",
+            kind: "search",
+            name: "local_machine_search",
+            query: "工具模块",
+            proposals: """
+            [{"type":"search.select_target","id":"proposal-tools","title":"选择结果","payload":{"targets":[{"id":"choice-tools","title":"工具模块","snippet":"工具模块","source":"lazytool"}]}}]
+            """
+        )
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1461,9 +1617,7 @@ struct AppAgentViewModelTests {
     func sendAppendsResponseToOriginalSessionAfterSessionListChanges() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
         recorder.responseDelay = 0.15
-        recorder.responses["/api/agent/chat"] = """
-        {"message":"原会话回答","actions":[],"knowledge":[],"search_performed":false}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(message: "原会话回答", query: "在哪里")
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1495,9 +1649,7 @@ struct AppAgentViewModelTests {
     func sendPreservesDraftTypedDuringInFlightRequest() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
         recorder.responseDelay = 0.15
-        recorder.responses["/api/agent/chat"] = """
-        {"message":"回答","actions":[],"knowledge":[],"search_performed":false}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(message: "回答", query: "在哪里")
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1523,9 +1675,7 @@ struct AppAgentViewModelTests {
     func cancelCurrentResponseStopsInFlightSendWithoutAppendingErrorReply() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
         recorder.responseDelay = 0.4
-        recorder.responses["/api/agent/search-stream"] = """
-        {"type":"done","response":{"message":"回答","actions":[],"knowledge":[],"search_performed":false,"pipeline":"qa"}}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(message: "回答", query: "慢一点回答")
         let vm = makeIsolatedAppAgentViewModel(
             apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
         )
@@ -1803,9 +1953,15 @@ struct AppAgentViewModelTests {
     @Test("send stores v2 action preview state without preview request")
     func sendStoresV2ActionPreviewStateWithoutPreviewRequest() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/search-stream"] = """
-        {"type":"done","response":{"message":"请确认是否执行这个操作。","actions":[{"type":"automation_request","payload":{"preview_id":"preview-action-1","capability":"macos.open_app","target":"飞书","device_id":"local-mac","risk":"low","summary":"将打开或切换到 飞书","requires_confirmation":"true"}}],"knowledge":[],"search_performed":false,"pipeline":"action"}}
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = agentTurnCompletedResponse(
+            message: "请确认是否执行这个操作。",
+            kind: "action",
+            name: "open_app",
+            query: "打开飞书",
+            proposals: """
+            [{"type":"action.execute","id":"preview-action-1","title":"打开飞书","payload":{"preview_id":"preview-action-1","capability":"macos.open_app","target":"飞书","device_id":"local-mac","risk":"low","summary":"将打开或切换到 飞书","requires_confirmation":"true"}}]
+            """
+        )
         recorder.responses["/api/agent/config"] = """
         {"provider":"deepseek","model":"deepseek-v4-pro","ready":true}
         """.data(using: .utf8)!
@@ -1890,16 +2046,7 @@ struct AppAgentViewModelTests {
     @Test("research accepted evidence event updates visible process evidence")
     func researchAcceptedEvidenceEventUpdatesVisibleProcessEvidence() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"正在进行联网研究。",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":false,
-          "pipeline":"research",
-          "research_run_id":"research-run-1"
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = researchTurnCompletedResponse(query: "联网调研")
         recorder.responses["/api/research/runs/research-run-1/events"] = """
         {"id":"evt-1","run_id":"research-run-1","type":"research.started","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query":"联网调研"}}
         {"id":"evt-2","run_id":"research-run-1","type":"research.evidence.accepted","created_at":"2026-06-01T06:00:01Z","sequence":2,"payload":{"evidence_item":{"id":"ev-1","url":"https://docs.example.com/research","canonical_url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","status":"accepted","reason":"ok","snippet":"snippet","score":0.82},"url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","score":0.82}}
@@ -1926,16 +2073,7 @@ struct AppAgentViewModelTests {
     @Test("research done exposes answer sources in message and source panel state")
     func researchDoneExposesAnswerSourcesInMessageAndSourcePanelState() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"正在进行联网研究。",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":false,
-          "pipeline":"research",
-          "research_run_id":"research-run-1"
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = researchTurnCompletedResponse(query: "agent 如何落地")
         recorder.responses["/api/research/runs/research-run-1/events"] = """
         {"id":"evt-1","run_id":"research-run-1","type":"research.started","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query":"agent 如何落地"}}
         {"id":"evt-2","run_id":"research-run-1","type":"research.done","created_at":"2026-06-01T06:00:02Z","sequence":2,"payload":{"answer":"综合答案 [1]","summary":"已完成联网研究：搜索 1 组 query，发现 1 条候选，读取 1 个网页，采纳 1 个来源，拒绝 0 个。","evidence":[{"id":"ev-1","url":"https://docs.example.com/research","canonical_url":"https://docs.example.com/research","title":"Research Docs","domain":"docs.example.com","source_type":"docs","source_weight":0.2,"language":"zh","status":"accepted","reason":"ok","snippet":"source snippet","score":0.82,"citation_id":1}],"stats":{"query_count":1,"search_result_count":1,"fetch_count":1,"accepted_evidence_count":1,"rejected_evidence_count":0}}}
@@ -2077,16 +2215,7 @@ struct AppAgentViewModelTests {
     @Test("research plan event updates visible budget state")
     func researchPlanEventUpdatesVisibleBudgetState() async throws {
         let recorder = AgentMessageMockURLProtocol.Recorder()
-        recorder.responses["/api/agent/chat"] = """
-        {
-          "message":"正在进行联网研究。",
-          "actions":[],
-          "knowledge":[],
-          "search_performed":false,
-          "pipeline":"research",
-          "research_run_id":"research-run-1"
-        }
-        """.data(using: .utf8)!
+        recorder.responses["/api/agent/turns/stream"] = researchTurnCompletedResponse(query: "联网调研")
         recorder.responses["/api/research/runs/research-run-1/events"] = """
         {"id":"evt-1","run_id":"research-run-1","type":"research.plan.created","created_at":"2026-06-01T06:00:00Z","sequence":1,"payload":{"query_count":3,"max_queries":6,"max_search_results":8,"max_fetches":5,"max_concurrency":2,"max_run_seconds":90,"max_tokens":1200,"provider_quota":1}}
         """.data(using: .utf8)!
@@ -2624,6 +2753,32 @@ private func makeIsolatedAppAgentViewModel(apiClient: APIClient = APIClient(base
     return AppAgentViewModel(
         apiClient: apiClient,
         persistence: AppAgentSessionPersistence(directory: directory)
+    )
+}
+
+private func agentTurnCompletedResponse(
+    message: String,
+    kind: String = "qa",
+    name: String = "general_qa",
+    query: String = "",
+    artifacts: String = "[]",
+    proposals: String = "[]",
+    evidence: String = "[]"
+) -> Data {
+    """
+    {"protocol_version":"v2","event_id":"turn-test-000001","turn_id":"turn-test","sequence":1,"created_at":"2026-06-04T12:00:00Z","type":"turn.completed","payload":{"result":{"protocol_version":"v2","turn_id":"turn-test","message":"\(message)","route":{"kind":"\(kind)","name":"\(name)","query":"\(query)"},"artifacts":\(artifacts),"proposals":\(proposals),"evidence":\(evidence)}}}
+    """.data(using: .utf8)!
+}
+
+private func researchTurnCompletedResponse(query: String, runID: String = "research-run-1") -> Data {
+    agentTurnCompletedResponse(
+        message: "正在进行联网研究。",
+        kind: "research",
+        name: "web_research",
+        query: query,
+        artifacts: """
+        [{"type":"research.run","id":"\(runID)","title":"联网研究","payload":{"research_run_id":"\(runID)","query":"\(query)"}}]
+        """
     )
 }
 

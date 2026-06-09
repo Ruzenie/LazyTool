@@ -16,7 +16,7 @@ import (
 
 func newAgentTurnDiscussionServer(llm *discussionMockLLM) *Server {
 	server := &Server{
-		cfg:                &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:                &config.Config{Agent: config.AgentConfig{}},
 		discussionCfg:      DiscussionCfg{MaxRounds: 2, MaxTokensPerTurn: 100},
 		discussionSessions: discussion.NewSessionStore(),
 	}

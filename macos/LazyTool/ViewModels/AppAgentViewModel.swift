@@ -720,6 +720,7 @@ public final class AppAgentViewModel {
                     trimmed,
                     sessionID: sessionID,
                     history: history,
+                    memory: requestMemory,
                     controlAction: "supplement_with_research",
                     previousRoute: nil,
                     contextParams: [:],
@@ -778,8 +779,8 @@ public final class AppAgentViewModel {
         return Task.isCancelled
     }
 
-    /// Streams agentic search steps into activeSearchProgress as they arrive,
-    /// then returns the authoritative response from the terminal event.
+    /// Streams a unified agent turn into activeSearchProgress as search events
+    /// arrive, then returns the authoritative response from the terminal event.
     @MainActor
     private func streamSearch(
         _ query: String,
@@ -788,8 +789,8 @@ public final class AppAgentViewModel {
         memory: AppAgentMemory
     ) async throws -> AppAgentResponse {
         var steps: [AppAgentBackendSearchStep] = []
-        var finalResponse: AppAgentResponse?
-        try await apiClient.streamAgentSearch(
+        var finalResult: AgentTurnResult?
+        try await apiClient.streamAgentTurn(
             query,
             sessionID: sessionID,
             history: history,
@@ -797,28 +798,27 @@ public final class AppAgentViewModel {
         ) { [weak self] event in
             guard let self else { return }
             switch event.type {
-            case "started":
-                if self.selectedSessionID == sessionID {
-                    self.activeSearchProgress = .pending(query: query)
-                }
-            case "step":
-                if let step = event.step {
+            case "route.started":
+                break
+            case "search.step":
+                if let payload = event.payload,
+                   let step = AppAgentBackendSearchStep(turnSearchPayload: payload.raw) {
                     steps.append(step)
                     if self.selectedSessionID == sessionID,
                        let progress = AppAgentSearchProgress.fromBackendSteps(steps, sources: []) {
                         self.activeSearchProgress = progress
                     }
                 }
-            case "done":
-                finalResponse = event.response
+            case "turn.completed":
+                finalResult = event.payload?.result
             default:
                 break
             }
         }
-        guard let response = finalResponse else {
+        guard let finalResult else {
             throw APIClientError.invalidResponse
         }
-        return response
+        return finalResult.appAgentResponse.withSearchSteps(steps)
     }
 
     private func requestMemory(for message: String, stored: AppAgentMemory) -> AppAgentMemory {
@@ -856,6 +856,7 @@ public final class AppAgentViewModel {
         _ message: String,
         sessionID: String,
         history: [AppAgentHistoryItem],
+        memory: AppAgentMemory = AppAgentMemory(),
         controlAction: String,
         previousRoute: AgentTurnRoute?,
         contextParams: [String: String],
@@ -866,6 +867,7 @@ public final class AppAgentViewModel {
             message,
             sessionID: sessionID,
             history: history,
+            memory: memory,
             allowNetwork: allowNetwork,
             controlAction: controlAction,
             previousRoute: previousRoute,
@@ -901,9 +903,11 @@ public final class AppAgentViewModel {
         let responseSearchQuery = response.memory.lastSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let effectiveSearchQuery = response.searchPerformed && !responseSearchQuery.isEmpty ? responseSearchQuery : trimmed
         let responseCitationSources = response.searchPerformed ? AppAgentCitationSource.sources(from: response.knowledge) : []
-        var responseSearchMedia: [SearchMediaResult] = []
+        var responseSearchMedia = response.media
         if response.searchPerformed, !response.needsSelection {
-            responseSearchMedia = (try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? []
+            responseSearchMedia = response.media.isEmpty
+                ? ((try? await apiClient.querySearch(effectiveSearchQuery, limit: 10).media) ?? [])
+                : response.media
         }
 
         if selectedSessionID == sessionID {
@@ -911,7 +915,7 @@ public final class AppAgentViewModel {
             lastSearchQuery = response.searchPerformed ? effectiveSearchQuery : ""
             searchChoices = response.searchChoices
             citationSources = responseCitationSources
-            searchResultSessionID = response.searchPerformed ? sessionID : nil
+            searchResultSessionID = (response.searchPerformed || !responseSearchMedia.isEmpty) ? sessionID : nil
             searchMedia = responseSearchMedia
             if response.searchPerformed {
                 if let agentic = AppAgentSearchProgress.fromBackendSteps(
@@ -1048,7 +1052,9 @@ public final class AppAgentViewModel {
 
     private func restoreSearchResultState(for sessionID: String) {
         guard let session = sessions.first(where: { $0.id == sessionID }),
-              let message = session.messages.last(where: { $0.role == .assistant && $0.searchPerformed }) else {
+              let message = session.messages.last(where: {
+                  $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty)
+              }) else {
             resetSearchResultState()
             return
         }
@@ -1057,7 +1063,7 @@ public final class AppAgentViewModel {
         searchChoices = message.searchChoices
         searchMedia = message.searchMedia
         lastSearchQuery = message.searchQuery ?? ""
-        searchResultSessionID = message.searchPerformed ? sessionID : nil
+        searchResultSessionID = (message.searchPerformed || !message.searchMedia.isEmpty) ? sessionID : nil
     }
 
     private func selectedSessionIndex() -> Int? {

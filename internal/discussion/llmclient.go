@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/modelproviders"
 )
 
 type LLMClient interface {
@@ -401,7 +402,8 @@ func (c *MultiLLMClient) ListModels(ctx context.Context, provider string) ([]str
 }
 
 func (c *MultiLLMClient) listModelsOpenAI(ctx context.Context, p config.Provider) ([]string, error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", modelproviders.OpenAICompatibleModelsURL(p.BaseURL), nil)
+	modelproviders.ApplyModelListHeaders(req)
 	req.Header.Set("Authorization", "Bearer "+p.APIKey)
 
 	resp, err := c.client.Do(req)
@@ -432,6 +434,7 @@ func (c *MultiLLMClient) listModelsOpenAI(ctx context.Context, p config.Provider
 
 func (c *MultiLLMClient) listModelsAnthropic(ctx context.Context, p config.Provider) ([]string, error) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", p.BaseURL+"/models", nil)
+	modelproviders.ApplyModelListHeaders(req)
 	req.Header.Set("x-api-key", p.APIKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 
@@ -464,6 +467,7 @@ func (c *MultiLLMClient) listModelsAnthropic(ctx context.Context, p config.Provi
 func (c *MultiLLMClient) listModelsGemini(ctx context.Context, p config.Provider) ([]string, error) {
 	url := fmt.Sprintf("%s/models?key=%s", p.BaseURL, p.APIKey)
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	modelproviders.ApplyModelListHeaders(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {

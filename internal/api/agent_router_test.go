@@ -14,6 +14,7 @@ func TestNormalizeRoutedIntentMapsKnownPipelines(t *testing.T) {
 		"search":   AgentIntentSearch,
 		"action":   AgentIntentAction,
 		"research": AgentIntentResearch,
+		"media":    AgentIntentMedia,
 		"  QA  ":   AgentIntentQA,
 		"":         "",
 		"weird":    "",
@@ -70,7 +71,7 @@ func TestClassifyAgentIntentEmptyMessageFails(t *testing.T) {
 // registered pipeline handler, so dispatch can never silently fall through.
 func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 	for _, intent := range []AgentPipelineIntent{
-		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion,
+		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion, AgentIntentMedia,
 	} {
 		p, ok := lookupAgentPipeline(intent)
 		if !ok {
@@ -83,7 +84,7 @@ func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 	// The generated router prompt must mention every registered intent token.
 	prompt := buildAgentRouteSystemPrompt()
 	for _, intent := range []AgentPipelineIntent{
-		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion,
+		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion, AgentIntentMedia,
 	} {
 		if !strings.Contains(prompt, string(intent)) {
 			t.Fatalf("router prompt is missing intent %s", intent)
@@ -92,8 +93,8 @@ func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 }
 
 // TestClassifyAgentIntentStrongSignalsShortCircuit locks the deterministic
-// fast-path via the shared router: structural signals (URL/PID) and explicit
-// network-search route without any LLM (server has no llmClient configured).
+// fast-path via the shared router: only structural signals (URL/PID) bypass the
+// LLM classifier.
 func TestClassifyAgentIntentStrongSignalsShortCircuit(t *testing.T) {
 	cases := []struct {
 		message      string
@@ -102,11 +103,9 @@ func TestClassifyAgentIntentStrongSignalsShortCircuit(t *testing.T) {
 	}{
 		{"打开 https://example.com", AgentIntentAction, false},
 		{"终止 PID 1234", AgentIntentAction, false},
-		{"联网搜索 agent 如何落地", AgentIntentResearch, true},
-		{"帮我 web search 一下向量数据库", AgentIntentResearch, true},
 	}
 	for _, tc := range cases {
-		server := &Server{} // no LLM: only the shared heuristic can route these
+		server := &Server{} // no LLM: only structural routing can short-circuit
 		route, ok := server.classifyAgentIntent(context.Background(), tc.message, nil)
 		if !ok {
 			t.Fatalf("%q should route", tc.message)
@@ -121,10 +120,18 @@ func TestClassifyAgentIntentStrongSignalsShortCircuit(t *testing.T) {
 }
 
 // TestClassifyAgentIntentWeakSignalsFallBackToQA locks that genuinely weak
-// inputs (no strong structural/lexical signal) fall back to qa when no LLM is
-// configured, leaving the model in charge once one is available.
+// inputs fall back to qa when no LLM is configured, leaving the model in charge
+// once one is available.
 func TestClassifyAgentIntentWeakSignalsFallBackToQA(t *testing.T) {
-	for _, message := range []string{"我们一起讨论个方案", "什么是 RAG", "解释一下这段代码"} {
+	for _, message := range []string{
+		"我们一起讨论个方案",
+		"什么是 RAG",
+		"解释一下这段代码",
+		"联网搜索 agent 如何落地",
+		"帮我 web search 一下向量数据库",
+		"在我的历史任务里找一下",
+		"生成一张小狗的照片",
+	} {
 		server := &Server{}
 		route, ok := server.classifyAgentIntent(context.Background(), message, nil)
 		if !ok {
@@ -134,23 +141,16 @@ func TestClassifyAgentIntentWeakSignalsFallBackToQA(t *testing.T) {
 			t.Fatalf("%q weak signal without LLM should be qa, got %s", message, route.Intent)
 		}
 	}
-	// A strong local-history signal short-circuits to search via the shared
-	// heuristic even with no LLM configured.
-	server := &Server{}
-	route, ok := server.classifyAgentIntent(context.Background(), "在我的历史任务里找一下", nil)
-	if !ok || route.Intent != AgentIntentSearch {
-		t.Fatalf("history signal should route to search, got %s (ok=%v)", route.Intent, ok)
-	}
 }
 
 // TestClassifyAgentIntentGoldenRoutes is the golden table: fixed input -> expected
-// pipeline. Strong-signal inputs are served by the pre-classifier (no LLM); the
-// rest are routed by a mocked LLM. Re-run on every prompt/pre-classifier change.
+// pipeline. Structural inputs are served before the LLM; ordinary business
+// intents are routed by a mocked LLM. Re-run on every prompt/router change.
 func TestClassifyAgentIntentGoldenRoutes(t *testing.T) {
 	cases := []struct {
 		name        string
 		message     string
-		llmResponse string // empty => expected to short-circuit before the LLM
+		llmResponse string
 		want        AgentPipelineIntent
 	}{
 		{"plain question -> qa", "什么是 RAG，agent 如何落地", `{"intent":"qa","query":"什么是 RAG","confidence":0.9}`, AgentIntentQA},
@@ -158,9 +158,9 @@ func TestClassifyAgentIntentGoldenRoutes(t *testing.T) {
 		{"explicit research -> research", "调研下业界主流的向量数据库", `{"intent":"research","query":"业界主流向量数据库","allow_network":true,"confidence":0.9}`, AgentIntentResearch},
 		{"open app -> action (llm)", "打开飞书", `{"intent":"action","query":"打开飞书","confidence":0.9}`, AgentIntentAction},
 		{"discuss a plan -> discussion", "我们一起讨论一个搜索优化方案", `{"intent":"discussion","query":"搜索优化方案","confidence":0.85}`, AgentIntentDiscussion},
-		// Strong signals are served by the pre-classifier; llmResponse is ignored.
-		{"url -> action (preclassify)", "打开 https://example.com", `{"intent":"qa","query":"x"}`, AgentIntentAction},
-		{"explicit web search -> research (preclassify)", "联网搜索 agent 如何落地", `{"intent":"qa","query":"x"}`, AgentIntentResearch},
+		{"url -> action (structural)", "打开 https://example.com", `{"intent":"qa","query":"x"}`, AgentIntentAction},
+		{"explicit web search -> research (llm)", "联网搜索 agent 如何落地", `{"intent":"research","query":"agent 如何落地","allow_network":true,"confidence":0.9}`, AgentIntentResearch},
+		{"image generation -> media (llm)", "生成一张小狗的照片", `{"intent":"media","query":"小狗的照片","confidence":0.9}`, AgentIntentMedia},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

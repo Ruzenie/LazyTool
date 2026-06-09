@@ -85,3 +85,46 @@ func TestChatOpenAIStreamEmitsDeltas(t *testing.T) {
 		t.Fatalf("unexpected chunks: %#v", chunks)
 	}
 }
+
+func TestListModelsOpenAINormalizesCompletionBaseURL(t *testing.T) {
+	var gotPath string
+	var gotAccept string
+	var gotContentType string
+	var gotUserAgent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAccept = r.Header.Get("Accept")
+		gotContentType = r.Header.Get("Content-Type")
+		gotUserAgent = r.Header.Get("User-Agent")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"model-a"},{"id":"model-b"}]}`))
+	}))
+	defer srv.Close()
+
+	client := NewMultiLLMClient(map[string]config.Provider{
+		"p": {
+			APIKey:   "sk-test",
+			BaseURL:  srv.URL + "/openai/v1/chat/completions",
+			Protocol: "openai_chat_completions",
+		},
+	})
+	models, err := client.ListModels(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/openai/v1/models" {
+		t.Fatalf("path=%q", gotPath)
+	}
+	if gotAccept != "application/json" {
+		t.Fatalf("Accept=%q", gotAccept)
+	}
+	if gotContentType != "application/json" {
+		t.Fatalf("Content-Type=%q", gotContentType)
+	}
+	if !strings.HasPrefix(gotUserAgent, "LazyTool/") {
+		t.Fatalf("User-Agent=%q", gotUserAgent)
+	}
+	if len(models) != 2 || models[0] != "model-a" || models[1] != "model-b" {
+		t.Fatalf("models=%#v", models)
+	}
+}

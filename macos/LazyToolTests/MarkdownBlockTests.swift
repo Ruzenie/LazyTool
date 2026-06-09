@@ -50,4 +50,18 @@ struct MarkdownBlockAdvancedTests {
             .bullet(level: 0, text: "工具定义 封装外部 API")
         ])
     }
+
+    @Test("inline strong emphasis handles Chinese text without leaking markers")
+    func inlineStrongEmphasisHandlesChineseTextWithoutLeakingMarkers() {
+        let attributed = MarkdownInlineParser.attributedString("通过**检索增强生成（RAG）**将知识库（PDF、网页）幻觉[6]")
+
+        #expect(String(attributed.characters) == "通过检索增强生成（RAG）将知识库（PDF、网页）幻觉[6]")
+    }
+
+    @Test("inline strong emphasis handles multiple adjacent spans")
+    func inlineStrongEmphasisHandlesMultipleAdjacentSpans() {
+        let attributed = MarkdownInlineParser.attributedString("建立 **AI 就绪数据管道**，调用__外部工具或数据源__[1]。")
+
+        #expect(String(attributed.characters) == "建立 AI 就绪数据管道，调用外部工具或数据源[1]。")
+    }
 }
