@@ -173,12 +173,20 @@ public final class WorkflowViewModel {
     }
 
     public func addNode(type: WorkflowNodeType) {
+        if let template = WorkflowNodeCatalog.defaultTemplate(for: type) {
+            addNode(template: template)
+            return
+        }
+        addNode(Self.nodeTemplate(type: type, position: nextNodePosition(after: selectedNode ?? selectedWorkflow?.nodes.last)))
+    }
+
+    public func addNode(template: WorkflowNodeTemplate) {
+        addNode(template.makeNode(position: nextNodePosition(after: selectedNode ?? selectedWorkflow?.nodes.last)))
+    }
+
+    private func addNode(_ node: WorkflowNode) {
         guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }) else { return }
         let previousNode = selectedNode ?? workflows[workflowIndex].nodes.last
-        let node = Self.nodeTemplate(
-            type: type,
-            position: nextNodePosition(after: previousNode)
-        )
         workflows[workflowIndex].nodes.append(node)
         if let previousNode {
             workflows[workflowIndex].edges.append(WorkflowEdge(
@@ -219,6 +227,22 @@ public final class WorkflowViewModel {
         }
     }
 
+    @MainActor
+    public func runSelectedWorkflowPreview() async -> [AppAgentAction] {
+        guard selectedWorkflow != nil, !isSaving else { return [] }
+        await saveSelectedWorkflow()
+        guard errorMessage == nil, let selectedWorkflowID else { return [] }
+        do {
+            let plan = try await apiClient.previewWorkflow(id: selectedWorkflowID)
+            previewPlan = plan
+            errorMessage = nil
+            return plan.nodes.map(\.action)
+        } catch {
+            errorMessage = error.localizedDescription
+            return []
+        }
+    }
+
     private func replaceWorkflow(_ workflow: Workflow) {
         if let index = workflows.firstIndex(where: { $0.id == workflow.id }) {
             workflows[index] = workflow
@@ -242,6 +266,9 @@ public final class WorkflowViewModel {
     }
 
     private static func nodeTemplate(type: WorkflowNodeType, position: WorkflowPosition) -> WorkflowNode {
+        if let template = WorkflowNodeCatalog.defaultTemplate(for: type) {
+            return template.makeNode(position: position)
+        }
         let suffix = UUID().uuidString.prefix(8)
         switch type {
         case .triggerManual:
@@ -262,6 +289,15 @@ public final class WorkflowViewModel {
     }
 
     private static func status(for node: WorkflowNode) -> WorkflowNodeStatus {
+        if WorkflowNodeCatalog.hasExplicitTemplateID(node) {
+            guard WorkflowNodeCatalog.template(for: node) != nil else {
+                return .unsupported
+            }
+            return WorkflowNodeCatalog.missingRequiredFields(for: node).isEmpty ? .ready : .needsConfig
+        }
+        if WorkflowNodeCatalog.template(for: node) != nil {
+            return WorkflowNodeCatalog.missingRequiredFields(for: node).isEmpty ? .ready : .needsConfig
+        }
         guard node.type == .automationAction else {
             return node.status == .unsupported ? .unsupported : .ready
         }

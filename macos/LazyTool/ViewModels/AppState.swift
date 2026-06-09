@@ -422,13 +422,15 @@ public final class AppState {
                 let executor = action.payload["executor"] ?? "codex"
                 let prompt = action.payload["prompt"] ?? ""
                 let workdir = action.payload["workdir"] ?? ""
+                let mode = action.payload["mode"] ?? "terminal"
                 if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Task {
                         do {
                             let session = try await apiClient.startAgentSession(
                                 executor: executor,
                                 workdir: workdir,
-                                prompt: prompt
+                                prompt: prompt,
+                                mode: mode
                             )
                             hostedAgentVM.select(session)
                             currentPage = .agents
@@ -448,6 +450,19 @@ public final class AppState {
                         }
                     }
                     executed.append("启动 \(executor) 托管会话")
+                }
+            case "notify":
+                let rawTitle = action.payload["title"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawMessage = action.payload["message"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = rawTitle.isEmpty ? "工作流通知" : rawTitle
+                if !rawMessage.isEmpty {
+                    addNotification(
+                        title: title,
+                        message: rawMessage,
+                        level: Self.notificationLevel(from: action.payload["level"]),
+                        page: currentPage
+                    )
+                    executed.append(title)
                 }
             case "refresh":
                 refreshAgentTarget(action.target)
@@ -661,6 +676,15 @@ public final class AppState {
             return defaultValue
         }
         return Swift.max(min, Swift.min(max, parsed))
+    }
+
+    private static func notificationLevel(from value: String?) -> AppNotificationLevel {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case .some("success"): return .success
+        case .some("warning"), .some("warn"): return .warning
+        case .some("error"), .some("danger"): return .error
+        default: return .info
+        }
     }
 
     private static func decodeWorkflowDraft(_ json: String?) -> Workflow? {

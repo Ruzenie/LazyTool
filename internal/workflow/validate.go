@@ -118,6 +118,25 @@ func copyEdges(edges []Edge) []Edge {
 }
 
 func NormalizeNodeStatus(node Node) NodeStatus {
+	if node.Status == NodeStatusUnsupported {
+		return NodeStatusUnsupported
+	}
+	if templateID := configString(node.Config, "template_id"); templateID != "" {
+		tmpl, ok := TemplateByID(templateID)
+		if !ok || tmpl.NodeType != node.Type {
+			return NodeStatusUnsupported
+		}
+		if len(RequiredFieldsMissing(tmpl, node.Config)) > 0 {
+			return NodeStatusNeedsConfig
+		}
+		return NodeStatusReady
+	}
+	if tmpl, ok := TemplateForNode(node); ok {
+		if len(RequiredFieldsMissing(tmpl, node.Config)) > 0 {
+			return NodeStatusNeedsConfig
+		}
+		return NodeStatusReady
+	}
 	switch node.Type {
 	case NodeAutomationAction:
 		capability := configString(node.Config, "capability")
@@ -149,9 +168,6 @@ func NormalizeNodeStatus(node Node) NodeStatus {
 			return NodeStatusUnsupported
 		}
 	case NodeAgentStep, NodeSearchStep, NodeConditionIf, NodeHumanConfirm, NodeTriggerManual, NodeOutputNotify:
-		if node.Status == NodeStatusUnsupported {
-			return NodeStatusUnsupported
-		}
 		if node.Type == NodeAgentStep && configString(node.Config, "goal") == "" {
 			return NodeStatusNeedsConfig
 		}

@@ -30,16 +30,11 @@ func BuildPreviewPlan(wf Workflow) PreviewPlan {
 		Blocked: []BlockedNode{},
 	}
 	for _, node := range wf.Nodes {
-		if node.Type != NodeAutomationAction {
-			plan.Blocked = append(plan.Blocked, BlockedNode{
-				NodeID: node.ID,
-				Title:  node.Title,
-				Reason: "node type is not previewable in v1",
-			})
-			continue
-		}
-		action, reason, ok := automationPreviewAction(node)
+		action, reason, ok := previewAction(node)
 		if !ok {
+			if reason == "" {
+				continue
+			}
 			plan.Blocked = append(plan.Blocked, BlockedNode{
 				NodeID: node.ID,
 				Title:  node.Title,
@@ -54,6 +49,36 @@ func BuildPreviewPlan(wf Workflow) PreviewPlan {
 		})
 	}
 	return plan
+}
+
+func previewAction(node Node) (PreviewAction, string, bool) {
+	if node.Status == NodeStatusUnsupported {
+		return PreviewAction{}, "node is unsupported", false
+	}
+	switch node.Type {
+	case NodeTriggerManual:
+		return PreviewAction{}, "", false
+	case NodeAutomationAction:
+		if configString(node.Config, "internal_action") != "" {
+			return internalPreviewAction(node)
+		}
+		return automationPreviewAction(node)
+	case NodeAgentStep:
+		return agentPreviewAction(node)
+	case NodeSearchStep:
+		return searchPreviewAction(node)
+	case NodeOutputNotify:
+		return notifyPreviewAction(node)
+	case NodeHumanConfirm:
+		return humanConfirmPreviewAction(node)
+	case NodeConditionIf:
+		if configString(node.Config, "expression") == "" {
+			return PreviewAction{}, "expression is required", false
+		}
+		return PreviewAction{Type: "condition", Payload: map[string]string{"expression": configString(node.Config, "expression")}}, "", true
+	default:
+		return PreviewAction{}, "node type is not previewable", false
+	}
 }
 
 func automationPreviewAction(node Node) (PreviewAction, string, bool) {
@@ -100,10 +125,150 @@ func automationPreviewAction(node Node) (PreviewAction, string, bool) {
 		if workdir := configString(node.Config, "workdir"); workdir != "" {
 			payload["workdir"] = workdir
 		}
+	case "macos.read_frontmost_context":
+		actionTarget = "frontmost"
 	default:
 		return PreviewAction{}, "capability is not supported for preview", false
 	}
 	return PreviewAction{Type: "automation_request", Target: actionTarget, Payload: payload}, "", true
+}
+
+func agentPreviewAction(node Node) (PreviewAction, string, bool) {
+	executor := firstNonEmpty(configString(node.Config, "executor"), executorForTemplate(configString(node.Config, "template_id")))
+	if executor == "" {
+		return PreviewAction{}, "executor is required", false
+	}
+	prompt := configString(node.Config, "prompt")
+	if prompt == "" {
+		return PreviewAction{}, "prompt is required", false
+	}
+	mode := firstNonEmpty(configString(node.Config, "mode"), "headless")
+	payload := map[string]string{
+		"executor": executor,
+		"prompt":   prompt,
+		"mode":     mode,
+	}
+	if workdir := configString(node.Config, "workdir"); workdir != "" {
+		payload["workdir"] = workdir
+	}
+	if timeout := configString(node.Config, "timeout_seconds"); timeout != "" {
+		payload["timeout_seconds"] = timeout
+	}
+	return PreviewAction{Type: "run_executor", Target: executor, Payload: payload}, "", true
+}
+
+func searchPreviewAction(node Node) (PreviewAction, string, bool) {
+	capability := searchCapability(node)
+	if capability == "" {
+		return PreviewAction{}, "search capability is required", false
+	}
+	query := configString(node.Config, "query")
+	if query == "" {
+		return PreviewAction{}, "query is required", false
+	}
+	payload := map[string]string{
+		"capability": capability,
+		"query":      query,
+		"device_id":  firstNonEmpty(configString(node.Config, "device_id"), "local-mac"),
+	}
+	if scope := configString(node.Config, "scope"); scope != "" {
+		payload["scope"] = scope
+	}
+	if maxResults := configString(node.Config, "max_results"); maxResults != "" {
+		payload["max_results"] = maxResults
+	}
+	return PreviewAction{Type: "automation_request", Payload: payload}, "", true
+}
+
+func internalPreviewAction(node Node) (PreviewAction, string, bool) {
+	action := configString(node.Config, "internal_action")
+	switch action {
+	case "create_discussion":
+		topic := configString(node.Config, "topic")
+		if topic == "" {
+			return PreviewAction{}, "topic is required", false
+		}
+		payload := map[string]string{"topic": topic}
+		if rounds := configString(node.Config, "max_rounds"); rounds != "" {
+			payload["max_rounds"] = rounds
+		}
+		return PreviewAction{Type: "start_discussion", Payload: payload}, "", true
+	case "refresh_devices":
+		return PreviewAction{Type: "refresh", Target: "devices"}, "", true
+	case "refresh_tasks":
+		return PreviewAction{Type: "refresh", Target: "tasks"}, "", true
+	case "kill_process":
+		pid := configString(node.Config, "pid")
+		if pid == "" {
+			return PreviewAction{}, "pid is required", false
+		}
+		payload := map[string]string{"pid": pid}
+		if name := configString(node.Config, "name"); name != "" {
+			payload["name"] = name
+		}
+		if deviceID := configString(node.Config, "device_id"); deviceID != "" {
+			payload["device_id"] = deviceID
+		}
+		if force := configString(node.Config, "force"); force != "" {
+			payload["force"] = force
+		}
+		return PreviewAction{Type: "confirm_kill_process", Payload: payload}, "", true
+	default:
+		return PreviewAction{}, "internal_action is not supported", false
+	}
+}
+
+func notifyPreviewAction(node Node) (PreviewAction, string, bool) {
+	message := firstNonEmpty(configString(node.Config, "message"), configString(node.Config, "note"))
+	if message == "" {
+		return PreviewAction{}, "message is required", false
+	}
+	payload := map[string]string{"message": message}
+	if title := configString(node.Config, "title"); title != "" {
+		payload["title"] = title
+	}
+	if level := configString(node.Config, "level"); level != "" {
+		payload["level"] = level
+	}
+	return PreviewAction{Type: "notify", Payload: payload}, "", true
+}
+
+func humanConfirmPreviewAction(node Node) (PreviewAction, string, bool) {
+	message := configString(node.Config, "message")
+	if message == "" {
+		return PreviewAction{}, "message is required", false
+	}
+	return PreviewAction{Type: "human_confirm", Payload: map[string]string{"message": message}}, "", true
+}
+
+func searchCapability(node Node) string {
+	capability := configString(node.Config, "capability")
+	if capability == "search.local" || capability == "search.web" {
+		return capability
+	}
+	switch configString(node.Config, "template_id") {
+	case "search.local", "search.web":
+		return configString(node.Config, "template_id")
+	}
+	switch configString(node.Config, "scope") {
+	case "web", "network":
+		return "search.web"
+	default:
+		return "search.local"
+	}
+}
+
+func executorForTemplate(templateID string) string {
+	switch templateID {
+	case "agent.codex":
+		return "codex"
+	case "agent.claude_code":
+		return "claude-code"
+	case "agent.opencode":
+		return "opencode"
+	default:
+		return ""
+	}
 }
 
 func firstNonEmpty(values ...string) string {

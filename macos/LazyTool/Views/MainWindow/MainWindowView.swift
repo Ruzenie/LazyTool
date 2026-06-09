@@ -717,6 +717,9 @@ public struct MainWindowView: View {
                 viewModel: appState.workflowVM,
                 onDeleteWorkflow: { workflow in
                     pendingWorkflowDeletion = workflow
+                },
+                onRunWorkflowActions: { actions in
+                    appState.applyAgentActions(actions)
                 }
             )
                 .task {

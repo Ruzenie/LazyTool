@@ -6,15 +6,18 @@ public struct WorkflowCanvasView: View {
     @State private var isInspectorVisible = false
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
+    public let onRunWorkflowActions: ([AppAgentAction]) -> Void
 
     public init(
         viewModel: WorkflowViewModel,
         onNodeDrag: @escaping (String, WorkflowPosition) -> Void = { _, _ in },
-        onDeleteWorkflow: @escaping (Workflow) -> Void = { _ in }
+        onDeleteWorkflow: @escaping (Workflow) -> Void = { _ in },
+        onRunWorkflowActions: @escaping ([AppAgentAction]) -> Void = { _ in }
     ) {
         self.viewModel = viewModel
         self.onNodeDrag = onNodeDrag
         self.onDeleteWorkflow = onDeleteWorkflow
+        self.onRunWorkflowActions = onRunWorkflowActions
     }
 
     public var body: some View {
@@ -101,9 +104,15 @@ public struct WorkflowCanvasView: View {
             .disabled(viewModel.selectedWorkflow == nil)
 
             Menu {
-                ForEach(WorkflowNodeType.canvasAddableTypes, id: \.self) { type in
-                    Button(type.canvasLabel) {
-                        viewModel.addNode(type: type)
+                ForEach(WorkflowNodeCatalog.categories) { category in
+                    Section(category.title) {
+                        ForEach(category.templates) { template in
+                            Button {
+                                viewModel.addNode(template: template)
+                            } label: {
+                                Label(template.title, systemImage: template.icon)
+                            }
+                        }
                     }
                 }
             } label: {
@@ -127,6 +136,18 @@ public struct WorkflowCanvasView: View {
                 }
             } label: {
                 Label("删除", systemImage: "trash")
+            }
+            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
+
+            Button {
+                Task {
+                    let actions = await viewModel.runSelectedWorkflowPreview()
+                    if !actions.isEmpty {
+                        onRunWorkflowActions(actions)
+                    }
+                }
+            } label: {
+                Label("运行", systemImage: "play.fill")
             }
             .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
 
@@ -256,23 +277,5 @@ public struct WorkflowCanvasView: View {
         arrow.addLine(to: CGPoint(x: point.x - 7, y: point.y + 4))
         arrow.closeSubpath()
         context.fill(arrow, with: .color(Theme.textTertiary.opacity(0.5)))
-    }
-}
-
-private extension WorkflowNodeType {
-    static var canvasAddableTypes: [WorkflowNodeType] {
-        [.agentStep, .searchStep, .automationAction, .humanConfirm, .conditionIf, .outputNotify]
-    }
-
-    var canvasLabel: String {
-        switch self {
-        case .triggerManual: return "手动触发"
-        case .conditionIf: return "条件判断"
-        case .automationAction: return "自动化动作"
-        case .agentStep: return "Agent 处理"
-        case .searchStep: return "搜索"
-        case .humanConfirm: return "人工确认"
-        case .outputNotify: return "通知输出"
-        }
     }
 }

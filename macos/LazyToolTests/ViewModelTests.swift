@@ -1374,6 +1374,84 @@ struct WorkflowViewModelTests {
         #expect(vm.selectedWorkflow?.nodes.last?.type == .agentStep)
         #expect(vm.selectedWorkflow?.edges.last?.sourceNodeID == "node-trigger")
     }
+
+    @MainActor
+    @Test("runSelectedWorkflowPreview returns preview actions")
+    func runSelectedWorkflowPreviewReturnsPreviewActions() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows/workflow-1"] = """
+        {
+          "id":"workflow-1",
+          "name":"Draft",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/workflows/workflow-1/preview"] = """
+        {
+          "nodes":[{
+            "node_id":"node-codex",
+            "title":"Codex",
+            "action":{
+              "type":"run_executor",
+              "target":"codex",
+              "payload":{
+                "executor":"codex",
+                "mode":"headless",
+                "prompt":"Summarize this repo",
+                "workdir":"/tmp/project"
+              }
+            }
+          }],
+          "blocked":[]
+        }
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-codex",
+                        type: .agentStep,
+                        title: "Codex",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready,
+                        config: [
+                            "template_id": .string("agent.codex"),
+                            "executor": .string("codex"),
+                            "mode": .string("headless"),
+                            "prompt": .string("Summarize this repo"),
+                            "workdir": .string("/tmp/project")
+                        ]
+                    )
+                ],
+                edges: [],
+                createdAt: now,
+                updatedAt: now
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        let actions = await vm.runSelectedWorkflowPreview()
+
+        #expect(actions.count == 1)
+        #expect(actions.first?.type == "run_executor")
+        #expect(actions.first?.payload["mode"] == "headless")
+        #expect(actions.first?.payload["prompt"] == "Summarize this repo")
+        #expect(vm.previewPlan?.nodes.count == 1)
+        #expect(recorder.requests["/api/workflows/workflow-1"]?["id"] as? String == "workflow-1")
+    }
 }
 
 @Suite("Workflow Navigation Tests")

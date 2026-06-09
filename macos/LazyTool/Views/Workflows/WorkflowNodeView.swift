@@ -25,7 +25,7 @@ public struct WorkflowNodeView: View {
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
 
-                    Text(node.type.rawValue)
+                    Text(subtitle)
                         .font(.system(size: 10))
                         .foregroundStyle(Theme.textTertiary)
                         .lineLimit(1)
@@ -57,6 +57,9 @@ public struct WorkflowNodeView: View {
     }
 
     private var icon: String {
+        if let template = WorkflowNodeCatalog.template(for: node) {
+            return template.icon
+        }
         switch node.type {
         case .triggerManual: return "play.circle"
         case .conditionIf: return "arrow.triangle.branch"
@@ -78,10 +81,17 @@ public struct WorkflowNodeView: View {
 
     private var statusLabel: String {
         switch node.status {
-        case .ready: return "可预览"
+        case .ready: return "可运行"
         case .needsConfig: return "待配置"
         case .unsupported: return "暂不执行"
         }
+    }
+
+    private var subtitle: String {
+        if let template = WorkflowNodeCatalog.template(for: node) {
+            return WorkflowNodeCatalog.categoryTitle(for: template.categoryID)
+        }
+        return node.type.rawValue
     }
 
     private var statusColor: Color {

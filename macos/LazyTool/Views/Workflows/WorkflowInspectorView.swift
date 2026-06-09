@@ -101,6 +101,24 @@ public struct WorkflowInspectorView: View {
 
     @ViewBuilder
     private func fields(for node: WorkflowNode) -> some View {
+        if let template = WorkflowNodeCatalog.template(for: node) {
+            if template.fields.isEmpty {
+                Text("无需配置")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(template.fields) { field in
+                    catalogConfigField(field, node: node)
+                }
+            }
+        } else {
+            fallbackFields(for: node)
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackFields(for node: WorkflowNode) -> some View {
         switch node.type {
         case .automationAction:
             configTextField("capability", node: node, prompt: "macos.open_app")
@@ -120,6 +138,55 @@ public struct WorkflowInspectorView: View {
             configTextField("expression", node: node, prompt: "判断条件")
         case .triggerManual, .outputNotify:
             configTextField("note", node: node, prompt: "说明")
+        }
+    }
+
+    @ViewBuilder
+    private func catalogConfigField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
+        let binding = Binding(
+            get: { workflowJSONDisplayString(node.config[field.key]) },
+            set: { onUpdateConfig(field.key, .string($0)) }
+        )
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 3) {
+                Text(field.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                if field.required {
+                    Text("*")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.warning)
+                }
+            }
+
+            switch field.kind {
+            case .picker:
+                Picker(field.label, selection: binding) {
+                    ForEach(field.options) { option in
+                        Text(option.label).tag(option.value)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            case .multiline:
+                TextEditor(text: binding)
+                    .font(.system(size: 12))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 74)
+                    .padding(5)
+                    .background(Theme.workspace.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Theme.separator.opacity(0.8), lineWidth: Theme.hairline)
+                    }
+            case .number, .text:
+                TextField(field.prompt, text: binding)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+            }
         }
     }
 
@@ -196,7 +263,7 @@ public struct WorkflowInspectorView: View {
 
     private func nodeStatusLabel(_ status: WorkflowNodeStatus) -> String {
         switch status {
-        case .ready: return "可预览"
+        case .ready: return "可运行"
         case .needsConfig: return "待配置"
         case .unsupported: return "暂不执行"
         }
