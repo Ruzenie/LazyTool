@@ -148,8 +148,12 @@ public struct AppAgentSearchProgress: Codable, Equatable {
 }
 
 public enum AppAgentSearchResult {
-    public static func shouldShowNavigation(searchPerformed: Bool, sources: [AppAgentCitationSource]) -> Bool {
-        searchPerformed && !sources.isEmpty
+    public static func shouldShowNavigation(
+        searchPerformed: Bool,
+        sources: [AppAgentCitationSource],
+        media: [SearchMediaResult] = []
+    ) -> Bool {
+        (searchPerformed && !sources.isEmpty) || media.contains(where: AppAgentMediaRenderer.isRenderable)
     }
 }
 

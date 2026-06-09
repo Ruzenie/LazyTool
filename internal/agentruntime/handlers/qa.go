@@ -24,7 +24,7 @@ type QAResponder interface {
 	AnswerQA(ctx context.Context, query string, turn pipeline.Turn) (QAResult, error)
 }
 
-// QAHandler is the v2 qa pipeline. It replaces the foundation placeholder with
+// QAHandler is the runtime qa pipeline. It replaces the foundation placeholder with
 // a real answer produced through the injected QAResponder.
 type QAHandler struct {
 	responder QAResponder

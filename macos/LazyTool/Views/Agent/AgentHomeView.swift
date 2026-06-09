@@ -525,7 +525,8 @@ public struct AgentHomeView: View {
     private var shouldShowSearchResults: Bool {
         AppAgentSearchResult.shouldShowNavigation(
             searchPerformed: activeSearchMessage?.searchPerformed ?? appState.agentVM.lastSearchPerformed,
-            sources: activeCitationSources
+            sources: activeCitationSources,
+            media: activeSearchMedia
         )
     }
 
@@ -598,11 +599,11 @@ public struct AgentHomeView: View {
     private var activeSearchMessage: AppAgentMessage? {
         if let focusedAssistantID,
            let focused = appState.agentVM.messages.first(where: {
-               $0.id == focusedAssistantID && $0.role == .assistant && $0.searchPerformed
+               $0.id == focusedAssistantID && $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty)
            }) {
             return focused
         }
-        return appState.agentVM.messages.last { $0.role == .assistant && $0.searchPerformed }
+        return appState.agentVM.messages.last { $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty) }
     }
 
     private var activeCitationSources: [AppAgentCitationSource] {
@@ -689,7 +690,7 @@ public struct AgentHomeView: View {
         }
         let turnEnd = messages[nextIndex...].firstIndex(where: { $0.role == .user }) ?? messages.endIndex
         return messages[nextIndex..<turnEnd].first(where: {
-            $0.role == .assistant && $0.searchPerformed
+            $0.role == .assistant && ($0.searchPerformed || !$0.searchMedia.isEmpty)
         })?.id
     }
 

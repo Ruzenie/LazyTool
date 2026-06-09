@@ -947,6 +947,7 @@ public struct AppAgentResponse: Decodable, Equatable {
     public let researchRunID: String?
     public let needsSelection: Bool
     public let searchChoices: [SearchChoice]
+    public let media: [SearchMediaResult]
     public let pipeline: String?
     public let searchSteps: [AppAgentBackendSearchStep]
     public let memory: AppAgentMemory
@@ -960,6 +961,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         case researchRunID = "research_run_id"
         case needsSelection = "needs_selection"
         case searchChoices = "search_choices"
+        case media
         case pipeline
         case searchSteps = "search_steps"
         case memory
@@ -974,6 +976,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         researchRunID: String? = nil,
         needsSelection: Bool = false,
         searchChoices: [SearchChoice] = [],
+        media: [SearchMediaResult] = [],
         pipeline: String? = nil,
         searchSteps: [AppAgentBackendSearchStep] = [],
         memory: AppAgentMemory = AppAgentMemory()
@@ -986,6 +989,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         self.researchRunID = researchRunID
         self.needsSelection = needsSelection
         self.searchChoices = searchChoices
+        self.media = media
         self.pipeline = pipeline
         self.searchSteps = searchSteps
         self.memory = memory
@@ -1001,6 +1005,7 @@ public struct AppAgentResponse: Decodable, Equatable {
         researchRunID = try container.decodeIfPresent(String.self, forKey: .researchRunID)
         needsSelection = try container.decodeIfPresent(Bool.self, forKey: .needsSelection) ?? false
         searchChoices = try container.decodeIfPresent([SearchChoice].self, forKey: .searchChoices) ?? []
+        media = try container.decodeIfPresent([SearchMediaResult].self, forKey: .media) ?? []
         pipeline = try container.decodeIfPresent(String.self, forKey: .pipeline)
         searchSteps = try container.decodeIfPresent([AppAgentBackendSearchStep].self, forKey: .searchSteps) ?? []
         memory = try container.decodeIfPresent(AppAgentMemory.self, forKey: .memory) ?? AppAgentMemory()
@@ -1033,6 +1038,54 @@ public struct AppAgentBackendSearchStep: Decodable, Equatable {
         input = try container.decodeIfPresent(String.self, forKey: .input)
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
         ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+    }
+}
+
+public extension AppAgentResponse {
+    func withSearchSteps(_ steps: [AppAgentBackendSearchStep]) -> AppAgentResponse {
+        AppAgentResponse(
+            message: message,
+            actions: actions,
+            knowledge: knowledge,
+            provider: provider,
+            searchPerformed: searchPerformed,
+            researchRunID: researchRunID,
+            needsSelection: needsSelection,
+            searchChoices: searchChoices,
+            media: media,
+            pipeline: pipeline,
+            searchSteps: steps,
+            memory: memory
+        )
+    }
+}
+
+public extension AppAgentBackendSearchStep {
+    init?(turnSearchPayload raw: [String: JSONValue]) {
+        if let decoded = raw["step"]?.decoded(AppAgentBackendSearchStep.self) {
+            self = decoded
+            return
+        }
+
+        let phase = raw.stringValue(for: "phase") ?? ""
+        guard !phase.isEmpty else { return nil }
+        let query = raw.stringValue(for: "query")
+        let provider = raw.stringValue(for: "provider")
+        let resultCount = raw.intValue(for: "result_count")
+        let scoped = raw.boolValue(for: "scoped") ?? false
+
+        switch phase {
+        case "selected":
+            self.init(kind: "result", tool: "local_search", input: query, summary: "已使用选中的本机结果", ok: true)
+        case "started":
+            let scopeText = scoped ? "限定范围" : "本机"
+            self.init(kind: "tool", tool: provider ?? "local_search", input: query, summary: "正在搜索\(scopeText)内容", ok: true)
+        case "completed":
+            let count = resultCount ?? 0
+            self.init(kind: "result", tool: provider ?? "local_search", input: query, summary: "找到 \(count) 条本机候选", ok: true)
+        default:
+            self.init(kind: "thought", tool: provider, input: query, summary: phase, ok: true)
+        }
     }
 }
 
@@ -1836,6 +1889,43 @@ public extension AgentTurnResult {
             .stringValue(for: "research_run_id")
     }
 
+    var generatedMedia: [SearchMediaResult] {
+        artifacts.flatMap { artifact -> [SearchMediaResult] in
+            guard artifact.type == "media.generated",
+                  let media = artifact.payload["media"]?.decoded([SearchMediaResult].self) else {
+                return []
+            }
+            return media
+        }
+    }
+
+    var searchSelectChoices: [SearchChoice] {
+        proposals.flatMap { proposal -> [SearchChoice] in
+            guard proposal.type == "search.select_target",
+                  let targets = proposal.payload["targets"]?.objectArrayPayloadValue else {
+                return []
+            }
+            return targets.enumerated().compactMap { index, target in
+                let title = target.stringValue(for: "title") ?? target.stringValue(for: "id") ?? "本机结果 \(index + 1)"
+                let source = target.stringValue(for: "source") ?? "local"
+                return SearchChoice(
+                    id: target.stringValue(for: "id") ?? "turn-search-choice-\(index)",
+                    kind: "target",
+                    sourceID: source,
+                    sourceTitle: source,
+                    documentID: target.stringValue(for: "id"),
+                    pathPrefix: nil,
+                    title: title,
+                    relativePath: title,
+                    parentPath: nil,
+                    snippet: target.stringValue(for: "snippet") ?? "",
+                    updatedAt: Date(timeIntervalSince1970: 0),
+                    score: 0
+                )
+            }
+        }
+    }
+
     var knowledgeItems: [AppAgentKnowledgeItem] {
         evidence.map {
             AppAgentKnowledgeItem(
@@ -1853,6 +1943,7 @@ public extension AgentTurnResult {
     var appAgentResponse: AppAgentResponse {
         let pipeline = route.kind.isEmpty ? nil : route.kind
         let searchPerformed = route.kind == "search" || !evidence.isEmpty
+        let searchChoices = searchSelectChoices
         return AppAgentResponse(
             message: message,
             actions: automationActions + discussionStartActions + discussionSessionActions,
@@ -1860,6 +1951,9 @@ public extension AgentTurnResult {
             provider: nil,
             searchPerformed: searchPerformed,
             researchRunID: researchRunID,
+            needsSelection: !searchChoices.isEmpty,
+            searchChoices: searchChoices,
+            media: generatedMedia,
             pipeline: pipeline,
             memory: AppAgentMemory(
                 lastIntent: pipeline,
@@ -1875,6 +1969,14 @@ private extension Dictionary where Key == String, Value == JSONValue {
         guard let value = self[key]?.stringPayloadValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !value.isEmpty else { return nil }
         return value
+    }
+
+    func intValue(for key: String) -> Int? {
+        self[key]?.intPayloadValue
+    }
+
+    func boolValue(for key: String) -> Bool? {
+        self[key]?.boolPayloadValue
     }
 
     func agentActionStringPayload() -> [String: String] {
@@ -1914,6 +2016,31 @@ private extension AgentTurnRoute {
 }
 
 private extension JSONValue {
+    func decoded<T: Decodable>(_ type: T.Type) -> T? {
+        guard JSONSerialization.isValidJSONObject(jsonObject),
+              let data = try? JSONSerialization.data(withJSONObject: jsonObject) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    var jsonObject: Any {
+        switch self {
+        case let .string(value):
+            return value
+        case let .number(value):
+            return value
+        case let .bool(value):
+            return value
+        case let .object(values):
+            return values.mapValues(\.jsonObject)
+        case let .array(values):
+            return values.map(\.jsonObject)
+        case .null:
+            return NSNull()
+        }
+    }
+
     var stringPayloadValue: String? {
         switch self {
         case let .string(value):
@@ -1931,6 +2058,44 @@ private extension JSONValue {
         default:
             return nil
         }
+    }
+
+    var intPayloadValue: Int? {
+        switch self {
+        case let .number(value):
+            return Int(value)
+        case let .string(value):
+            return Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
+    }
+
+    var boolPayloadValue: Bool? {
+        switch self {
+        case let .bool(value):
+            return value
+        case let .string(value):
+            switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1", "yes", "y":
+                return true
+            case "false", "0", "no", "n":
+                return false
+            default:
+                return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    var objectArrayPayloadValue: [[String: JSONValue]]? {
+        guard case let .array(values) = self else { return nil }
+        let objects = values.compactMap { value -> [String: JSONValue]? in
+            guard case let .object(object) = value else { return nil }
+            return object
+        }
+        return objects.count == values.count ? objects : nil
     }
 }
 
@@ -2409,6 +2574,7 @@ public final class APIClient {
         _ message: String,
         sessionID: String? = nil,
         history: [AppAgentHistoryItem] = [],
+        memory: AppAgentMemory = AppAgentMemory(),
         forceKind: String? = nil,
         forceScope: String? = nil,
         allowNetwork: Bool? = nil,
@@ -2425,7 +2591,8 @@ public final class APIClient {
         var body: [String: Any] = [
             "protocol_version": "v2",
             "message": message,
-            "history": history.map(\.body)
+            "history": history.map(\.body),
+            "memory": try jsonObject(from: memory)
         ]
         if let sessionID, !sessionID.isEmpty {
             body["session_id"] = sessionID

@@ -28,14 +28,29 @@ func newAgentTurnActionServer(t *testing.T, adapter *fakeAgentTurnActionAdapter)
 		"macos.open_app": adapter,
 	}
 	return &Server{
-		cfg:              &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:              &config.Config{Agent: config.AgentConfig{}},
 		automationBridge: automation.NewBridge(store, automation.NewMacPermissionChecker(), adapters),
 	}
 }
 
+func newAgentTurnActionLLMServer(t *testing.T, adapter *fakeAgentTurnActionAdapter) *Server {
+	t.Helper()
+	server := newAgentTurnActionServer(t, adapter)
+	server.llmClient = &discussionMockLLM{
+		responses: []string{`{"intent":"action","query":"打开飞书","confidence":0.9}`},
+	}
+	server.cfg = &config.Config{
+		Providers: map[string]config.Provider{
+			"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+		},
+		Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+	}
+	return server
+}
+
 func TestAgentTurnActionOpenAppReturnsPreviewAndDoesNotExecute(t *testing.T) {
 	adapter := &fakeAgentTurnActionAdapter{}
-	server := newAgentTurnActionServer(t, adapter)
+	server := newAgentTurnActionLLMServer(t, adapter)
 	rec := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"打开飞书"}`)
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
@@ -76,7 +91,7 @@ func TestAgentTurnActionOpenAppReturnsPreviewAndDoesNotExecute(t *testing.T) {
 
 func TestAgentTurnActionPreviewIDCanBeExecutedByAutomationEndpoint(t *testing.T) {
 	adapter := &fakeAgentTurnActionAdapter{}
-	server := newAgentTurnActionServer(t, adapter)
+	server := newAgentTurnActionLLMServer(t, adapter)
 	rec := httptest.NewRecorder()
 	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"打开飞书"}`)
 	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))

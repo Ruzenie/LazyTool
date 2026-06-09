@@ -8,6 +8,7 @@ const (
 	IntentKindResearch   IntentKind = "research"
 	IntentKindAction     IntentKind = "action"
 	IntentKindDiscussion IntentKind = "discussion"
+	IntentKindMedia      IntentKind = "media"
 	IntentKindSkill      IntentKind = "skill"
 )
 
@@ -22,6 +23,7 @@ const (
 	IntentNameKillProcess             = "kill_process"
 	IntentNameRunWorkflow             = "run_workflow"
 	IntentNameStartDiscussionProposal = "start_discussion_proposal"
+	IntentNameGenerateImage           = "generate_image"
 	IntentNameRunSkill                = "run_skill"
 )
 
@@ -55,6 +57,7 @@ var knownIntentNames = map[string]bool{
 	IntentNameKillProcess:             true,
 	IntentNameRunWorkflow:             true,
 	IntentNameStartDiscussionProposal: true,
+	IntentNameGenerateImage:           true,
 	IntentNameRunSkill:                true,
 }
 
@@ -64,7 +67,7 @@ func KnownIntentName(name string) bool {
 
 func NormalizeKind(value string) IntentKind {
 	switch IntentKind(value) {
-	case IntentKindQA, IntentKindSearch, IntentKindResearch, IntentKindAction, IntentKindDiscussion, IntentKindSkill:
+	case IntentKindQA, IntentKindSearch, IntentKindResearch, IntentKindAction, IntentKindDiscussion, IntentKindMedia, IntentKindSkill:
 		return IntentKind(value)
 	default:
 		return ""

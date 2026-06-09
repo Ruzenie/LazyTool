@@ -35,8 +35,6 @@ providers:
 agent:
   provider: ""
   model: ""
-  runtime_version: "v1"
-  runtime_v2_enabled: false
   smart_research_escalation: true
   turn_timeout_seconds: 60
   qa_timeout_seconds: 20

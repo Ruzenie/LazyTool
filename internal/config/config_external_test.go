@@ -60,8 +60,6 @@ func TestAgentConfigJSONUsesSnakeCaseKeys(t *testing.T) {
 	agent := config.AgentConfig{
 		Provider:                 "deepseek",
 		Model:                    "deepseek-chat",
-		RuntimeVersion:           "v2",
-		RuntimeV2Enabled:         true,
 		TurnTimeoutSeconds:       60,
 		QATimeoutSeconds:         20,
 		SearchTimeoutSeconds:     15,
@@ -82,8 +80,6 @@ func TestAgentConfigJSONUsesSnakeCaseKeys(t *testing.T) {
 	for _, key := range []string{
 		"provider",
 		"model",
-		"runtime_version",
-		"runtime_v2_enabled",
 		"smart_research_escalation",
 		"turn_timeout_seconds",
 		"qa_timeout_seconds",

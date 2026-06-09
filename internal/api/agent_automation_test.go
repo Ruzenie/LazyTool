@@ -415,8 +415,19 @@ func TestAgentChatOfflineQADoesNotSynthesizeDiscussionActions(t *testing.T) {
 	}
 }
 
-func TestAgentChatOfflineExplicitActionStillWorks(t *testing.T) {
-	server := &Server{}
+func TestAgentChatActionIntentUsesLLMRouter(t *testing.T) {
+	llm := &discussionMockLLM{
+		responses: []string{`{"intent":"action","query":"打开飞书","confidence":0.9}`},
+	}
+	server := &Server{
+		llmClient: llm,
+		cfg: &config.Config{
+			Providers: map[string]config.Provider{
+				"deepseek": {APIKey: "sk-test", BaseURL: "https://api.deepseek.com", DefaultModel: "deepseek-chat", Protocol: "openai_chat_completions"},
+			},
+			Agent: config.AgentConfig{Provider: "deepseek", Model: "deepseek-chat"},
+		},
+	}
 	body, err := json.Marshal(agentapi.ChatRequest{Message: "打开飞书"})
 	if err != nil {
 		t.Fatal(err)
@@ -715,7 +726,6 @@ providers:
 agent:
   provider: ""
   model: ""
-  runtime_version: v2
   smart_research_escalation: false
 notify: {}
 `), 0600); err != nil {
@@ -938,8 +948,6 @@ func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
 	agent := config.AgentConfig{
 		Provider:                 provider,
 		Model:                    model,
-		RuntimeVersion:           "v2",
-		RuntimeV2Enabled:         true,
 		TurnTimeoutSeconds:       101,
 		QATimeoutSeconds:         102,
 		SearchTimeoutSeconds:     103,
@@ -953,9 +961,7 @@ func agentRuntimeSettingsFixture(provider, model string) config.AgentConfig {
 
 func assertAgentRuntimeSettingsPreserved(t *testing.T, agent config.AgentConfig) {
 	t.Helper()
-	if agent.RuntimeVersion != "v2" ||
-		!agent.RuntimeV2Enabled ||
-		!agent.SmartResearchEscalationEnabled() ||
+	if !agent.SmartResearchEscalationEnabled() ||
 		agent.TurnTimeoutSeconds != 101 ||
 		agent.QATimeoutSeconds != 102 ||
 		agent.SearchTimeoutSeconds != 103 ||

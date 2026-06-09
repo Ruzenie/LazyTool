@@ -50,8 +50,6 @@ type MediaProviderConfig struct {
 type AgentConfig struct {
 	Provider                 string `yaml:"provider" json:"provider"`
 	Model                    string `yaml:"model" json:"model"`
-	RuntimeVersion           string `yaml:"runtime_version" json:"runtime_version"`
-	RuntimeV2Enabled         bool   `yaml:"runtime_v2_enabled" json:"runtime_v2_enabled"`
 	SmartResearchEscalation  *bool  `yaml:"smart_research_escalation" json:"smart_research_escalation"`
 	TurnTimeoutSeconds       int    `yaml:"turn_timeout_seconds" json:"turn_timeout_seconds"`
 	QATimeoutSeconds         int    `yaml:"qa_timeout_seconds" json:"qa_timeout_seconds"`
@@ -300,10 +298,6 @@ func normalizeAgentConfig(agent *AgentConfig) {
 	}
 	agent.Provider = strings.TrimSpace(agent.Provider)
 	agent.Model = strings.TrimSpace(agent.Model)
-	agent.RuntimeVersion = strings.TrimSpace(agent.RuntimeVersion)
-	if agent.RuntimeVersion == "" {
-		agent.RuntimeVersion = "v1"
-	}
 	if agent.SmartResearchEscalation == nil {
 		agent.SetSmartResearchEscalation(true)
 	}

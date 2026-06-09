@@ -20,7 +20,7 @@ import (
 func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
 	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
-		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:          &config.Config{Agent: config.AgentConfig{}},
 		researchRuns: NewResearchRunStore(),
 		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
@@ -83,7 +83,7 @@ func TestAgentTurnResearchCreatesRunAndReturnsRunReference(t *testing.T) {
 func TestAgentTurnResearchSanitizesLocalReferencesFromNetworkQuery(t *testing.T) {
 	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
-		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:          &config.Config{Agent: config.AgentConfig{}},
 		researchRuns: NewResearchRunStore(),
 		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
@@ -110,7 +110,7 @@ func TestAgentTurnResearchSanitizesLocalReferencesFromNetworkQuery(t *testing.T)
 func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
 	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
-		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:          &config.Config{Agent: config.AgentConfig{}},
 		researchRuns: NewResearchRunStore(),
 		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
@@ -132,7 +132,7 @@ func TestAgentTurnResearchPreservesSafeExternalURLInNetworkQuery(t *testing.T) {
 func TestAgentTurnResearchSupplementControlRecordsUserOverride(t *testing.T) {
 	runnerCalls := make(chan researchrun.CreateRequest, 1)
 	server := &Server{
-		cfg:          &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}},
+		cfg:          &config.Config{Agent: config.AgentConfig{}},
 		researchRuns: NewResearchRunStore(),
 		researchRunner: func(ctx context.Context, runID string, req researchrun.CreateRequest) {
 			runnerCalls <- req
