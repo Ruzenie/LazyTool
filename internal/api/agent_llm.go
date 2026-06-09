@@ -100,7 +100,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req agentapi.ChatRequest,
 	system := `你是 LazyTool 的应用驱动 AI。你的任务是理解用户意图，并返回可以驱动整个应用的结构化动作。
 
 必须只返回 JSON，不要 Markdown，不要解释 JSON 外的内容。格式：
-{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|rules|discussion|agents|tasks|settings"},{"type":"open_settings","target":"general|api|agent-library|backend|notifications|about"},{"type":"start_rule"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode","prompt":"要交给执行器的任务","workdir":""}},{"type":"automation_request","payload":{"capability":"macos.open_app|browser.open_url|dev.run_cli_task|lark.open_search|shortcut.run|macos.read_frontmost_context","target":"目标应用或工具","url":"https://example.com","prompt":"任务内容","query":"搜索关键词","shortcut":"快捷指令名称","device_id":"local-mac"}},{"type":"refresh","target":"devices|agents|tasks"}]}
+{"message":"给用户看的简短回复","actions":[{"type":"navigate","target":"home|devices|workflows|discussion|agents|tasks|settings"},{"type":"open_settings","target":"general|api|agent-library|backend|notifications|about"},{"type":"start_discussion","payload":{"topic":"讨论主题","max_rounds":"3"}},{"type":"confirm_kill_process","payload":{"pid":"1234","name":"进程名","device_id":"local-mac","force":"false"}},{"type":"run_executor","payload":{"executor":"codex|claude-code|opencode","prompt":"要交给执行器的任务","workdir":""}},{"type":"automation_request","payload":{"capability":"macos.open_app|browser.open_url|dev.run_cli_task|lark.open_search|shortcut.run|macos.read_frontmost_context","target":"目标应用或工具","url":"https://example.com","prompt":"任务内容","query":"搜索关键词","shortcut":"快捷指令名称","device_id":"local-mac"}},{"type":"refresh","target":"devices|agents|tasks"}]}
 
 约束：
 - 只能直接执行 LazyTool 内部页面和工作流；外部动作只能返回 automation_request 预览请求，等待用户确认。
@@ -112,7 +112,7 @@ func (s *Server) llmAgentResponse(ctx context.Context, req agentapi.ChatRequest,
 - 普通“找一下/找下/搜索/查找 文件或资料”是 LazyTool 本地搜索，不要臆测成飞书、浏览器或其他外部应用动作。
 - 只有用户明确说“飞书/Lark/多维表/云文档/妙记”时，才可以返回 capability=lark.open_search。
 - 用户想配置模型/API 时，用 navigate settings + open_settings api；用户想管理、启停或自定义 Agent 时，用 navigate settings + open_settings agent-library。
-- 用户想自动化或创建规则时，用 navigate rules + start_rule。
+- 用户想查看或手动配置工作流时，用 navigate workflows。用户明确要求生成、创建或编排工作流时，应走 v2 工作流草稿链路，不要在 v1 JSON 中伪造草稿。
 - 用户想看设备或状态时，用 navigate devices + refresh devices。
 - 用户想看任务历史时，用 navigate tasks + refresh tasks。
 - 用户想讨论方案，或明确说创建/新建/开始/发起讨论时，用 navigate discussion + start_discussion；start_discussion 必须在 payload.topic 填入从用户输入提炼出的讨论主题。

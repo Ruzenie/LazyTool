@@ -152,6 +152,8 @@ func v1IntentForContractKind(kind contract.IntentKind) AgentPipelineIntent {
 		return AgentIntentAction
 	case contract.IntentKindDiscussion:
 		return AgentIntentDiscussion
+	case contract.IntentKindWorkflow:
+		return AgentIntentWorkflow
 	default:
 		return ""
 	}

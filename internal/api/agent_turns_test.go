@@ -159,6 +159,36 @@ func TestAgentTurnStreamDiscussionEmitsProposal(t *testing.T) {
 	}
 }
 
+func TestAgentTurnStreamWorkflowEmitsDraft(t *testing.T) {
+	server := &Server{cfg: &config.Config{Agent: config.AgentConfig{RuntimeVersion: "v2", RuntimeV2Enabled: true}}}
+	rec := httptest.NewRecorder()
+	body := bytes.NewBufferString(`{"protocol_version":"v2","message":"帮我生成一个打开飞书再总结待办的工作流","force_kind":"workflow"}`)
+	server.Router().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/agent/turns/stream", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var completedResult contract.AgentTurnResult
+	for _, event := range decodeAgentTurnEvents(t, rec.Body.Bytes()) {
+		if event.Type == contract.EventTurnCompleted {
+			completedResult = decodeEventPayload[contract.AgentTurnResult](t, event.Payload, "result")
+		}
+	}
+	if completedResult.Route.Kind != contract.IntentKindWorkflow {
+		t.Fatalf("route = %#v", completedResult.Route)
+	}
+	if len(completedResult.Artifacts) != 1 || completedResult.Artifacts[0].Type != "workflow.draft" {
+		t.Fatalf("artifacts = %#v", completedResult.Artifacts)
+	}
+	if len(completedResult.Proposals) != 1 || completedResult.Proposals[0].Type != "workflow.draft" {
+		t.Fatalf("proposals = %#v", completedResult.Proposals)
+	}
+	payload := completedResult.Artifacts[0].Payload
+	if payload["workflow"] == nil {
+		t.Fatalf("payload missing workflow: %#v", payload)
+	}
+}
+
 func decodeAgentTurnEvents(t *testing.T, body []byte) []contract.AgentTurnEvent {
 	t.Helper()
 	events := []contract.AgentTurnEvent{}

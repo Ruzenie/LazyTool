@@ -17,7 +17,7 @@ func normalizeAgentActions(actions []agentapi.Action) []agentapi.Action {
 			action.Payload = map[string]string{}
 		}
 		switch action.Type {
-		case "navigate", "open_settings", "start_rule", "start_discussion", "confirm_kill_process", "kill_process", "run_executor", "refresh", "automation_request":
+		case "navigate", "open_settings", "start_rule", "start_discussion", "edit_workflow_draft", "confirm_kill_process", "kill_process", "run_executor", "refresh", "automation_request":
 			if action.Type == "kill_process" {
 				action.Type = "confirm_kill_process"
 			}
@@ -201,13 +201,12 @@ func heuristicAgentResponse(message string) agentapi.ChatResponse {
 			"topic":      inferDiscussionTopic(message),
 			"max_rounds": inferDiscussionMaxRounds(message),
 		}})
-	case containsAny(lower, "规则", "自动化", "懒人", "帮我做", "创建"):
-		addNavigate("rules")
-		actions = append(actions, agentapi.Action{Type: "start_rule", Payload: map[string]string{}})
+	case containsAny(lower, "规则", "工作流", "自动化", "懒人", "帮我做", "创建"):
+		addNavigate("workflows")
 	}
 
 	return agentapi.ChatResponse{
-		Message: "我已经理解你的意图，会先在应用内完成可控操作；需要外部执行时会进入规则创建或任务流程。",
+		Message: "我已经理解你的意图，会先在应用内完成可控操作；需要外部执行时会进入工作流或任务流程。",
 		Actions: normalizeAgentActions(actions),
 	}
 }

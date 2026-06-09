@@ -10,13 +10,14 @@ import (
 
 func TestNormalizeRoutedIntentMapsKnownPipelines(t *testing.T) {
 	cases := map[string]AgentPipelineIntent{
-		"qa":       AgentIntentQA,
-		"search":   AgentIntentSearch,
-		"action":   AgentIntentAction,
-		"research": AgentIntentResearch,
-		"  QA  ":   AgentIntentQA,
-		"":         "",
-		"weird":    "",
+		"qa":         AgentIntentQA,
+		"search":     AgentIntentSearch,
+		"action":     AgentIntentAction,
+		"research":   AgentIntentResearch,
+		"workflow":   AgentIntentWorkflow,
+		"  QA  ":     AgentIntentQA,
+		"":           "",
+		"weird":      "",
 	}
 	for input, want := range cases {
 		if got := normalizeRoutedIntent(input); got != want {
@@ -70,7 +71,7 @@ func TestClassifyAgentIntentEmptyMessageFails(t *testing.T) {
 // registered pipeline handler, so dispatch can never silently fall through.
 func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 	for _, intent := range []AgentPipelineIntent{
-		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion,
+		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion, AgentIntentWorkflow,
 	} {
 		p, ok := lookupAgentPipeline(intent)
 		if !ok {
@@ -83,7 +84,7 @@ func TestAgentPipelineRegistryHasAllIntents(t *testing.T) {
 	// The generated router prompt must mention every registered intent token.
 	prompt := buildAgentRouteSystemPrompt()
 	for _, intent := range []AgentPipelineIntent{
-		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion,
+		AgentIntentQA, AgentIntentSearch, AgentIntentResearch, AgentIntentAction, AgentIntentDiscussion, AgentIntentWorkflow,
 	} {
 		if !strings.Contains(prompt, string(intent)) {
 			t.Fatalf("router prompt is missing intent %s", intent)
@@ -104,6 +105,7 @@ func TestClassifyAgentIntentStrongSignalsShortCircuit(t *testing.T) {
 		{"终止 PID 1234", AgentIntentAction, false},
 		{"联网搜索 agent 如何落地", AgentIntentResearch, true},
 		{"帮我 web search 一下向量数据库", AgentIntentResearch, true},
+		{"帮我生成一个整理日报的工作流", AgentIntentWorkflow, false},
 	}
 	for _, tc := range cases {
 		server := &Server{} // no LLM: only the shared heuristic can route these
@@ -158,6 +160,7 @@ func TestClassifyAgentIntentGoldenRoutes(t *testing.T) {
 		{"explicit research -> research", "调研下业界主流的向量数据库", `{"intent":"research","query":"业界主流向量数据库","allow_network":true,"confidence":0.9}`, AgentIntentResearch},
 		{"open app -> action (llm)", "打开飞书", `{"intent":"action","query":"打开飞书","confidence":0.9}`, AgentIntentAction},
 		{"discuss a plan -> discussion", "我们一起讨论一个搜索优化方案", `{"intent":"discussion","query":"搜索优化方案","confidence":0.85}`, AgentIntentDiscussion},
+		{"workflow draft -> workflow", "帮我创建一个整理日报的工作流", `{"intent":"workflow","query":"整理日报","confidence":0.88}`, AgentIntentWorkflow},
 		// Strong signals are served by the pre-classifier; llmResponse is ignored.
 		{"url -> action (preclassify)", "打开 https://example.com", `{"intent":"qa","query":"x"}`, AgentIntentAction},
 		{"explicit web search -> research (preclassify)", "联网搜索 agent 如何落地", `{"intent":"qa","query":"x"}`, AgentIntentResearch},

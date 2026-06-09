@@ -192,6 +192,7 @@ public struct AgentHomeView: View {
                             },
                             onConfirmKill: confirmKillProcess,
                             onConfirmDiscussion: confirmStartDiscussion,
+                            onEditWorkflowDraft: editWorkflowDraft,
                             onCancelAction: { action in
                                 appState.agentVM.setActionDecision(.cancelled, messageID: message.id, action: action)
                             },
@@ -760,6 +761,11 @@ public struct AgentHomeView: View {
         Task {
             await appState.confirmStartDiscussion(messageID: messageID, action: action)
         }
+    }
+
+    private func editWorkflowDraft(messageID: UUID, action: AppAgentAction) {
+        appState.applyAgentActions([action])
+        appState.agentVM.setActionDecision(.confirmed, messageID: messageID, action: action)
     }
 }
 
@@ -1613,6 +1619,7 @@ private struct AgentMessageBubble: View {
     let automationState: (AppAgentAction) -> AppAgentAutomationState?
     let onConfirmKill: (UUID, AppAgentAction) -> Void
     let onConfirmDiscussion: (UUID, AppAgentAction) -> Void
+    let onEditWorkflowDraft: (UUID, AppAgentAction) -> Void
     let onCancelAction: (AppAgentAction) -> Void
     let onPrepareAutomation: (UUID, AppAgentAction) -> Void
     let onExecuteAutomation: (UUID, AppAgentAction, Bool) -> Void
@@ -1751,7 +1758,26 @@ private struct AgentMessageBubble: View {
 
     @ViewBuilder
     private var messageActionContent: some View {
-        if message.actions.contains(where: { $0.type == "automation_request" }) {
+        if message.actions.contains(where: { $0.type == "edit_workflow_draft" }) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(message.actions) { action in
+                    if action.type == "edit_workflow_draft" {
+                        WorkflowDraftActionCard(action: action) {
+                            onEditWorkflowDraft(message.id, action)
+                        }
+                    } else {
+                        AgentActionChip(
+                            messageID: message.id,
+                            action: action,
+                            decision: decision(action),
+                            onConfirmKill: onConfirmKill,
+                            onConfirmDiscussion: onConfirmDiscussion,
+                            onCancelAction: onCancelAction
+                        )
+                    }
+                }
+            }
+        } else if message.actions.contains(where: { $0.type == "automation_request" }) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(message.actions) { action in
                     if action.type == "automation_request" {
@@ -2976,6 +3002,64 @@ private struct AutomationActionCard: View {
     }
 }
 
+private struct WorkflowDraftActionCard: View {
+    let action: AppAgentAction
+    let onEdit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 24, height: 24)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text("进入画布继续配置节点、连线和预览动作。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                Button {
+                    onEdit()
+                } label: {
+                    Label("编辑工作流", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(Theme.primary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(Theme.raisedBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Theme.primary.opacity(0.18), lineWidth: Theme.hairline)
+        }
+    }
+
+    private var title: String {
+        if let id = action.payload["workflow_id"], !id.isEmpty {
+            return "工作流草案"
+        }
+        return "新工作流"
+    }
+}
+
 private struct AutomationCardButton {
     enum Kind {
         case prepare
@@ -3062,7 +3146,7 @@ private struct AgentActionChip: View {
         switch action.type {
         case "navigate": return "arrow.right.circle"
         case "open_settings": return "gearshape"
-        case "start_rule": return "bolt"
+        case "start_rule": return "point.3.connected.trianglepath.dotted"
         case "start_discussion": return "plus.bubble"
         case "open_discussion_session": return "bubble.left.and.bubble.right"
         case "confirm_kill_process": return "xmark.octagon"
@@ -3077,7 +3161,7 @@ private struct AgentActionChip: View {
         switch action.type {
         case "navigate": return "打开 \(action.target ?? "")"
         case "open_settings": return "设置 \(action.target ?? "")"
-        case "start_rule": return "创建规则"
+        case "start_rule": return "打开工作流"
         case "start_discussion": return "新建讨论"
         case "open_discussion_session": return "打开讨论"
         case "confirm_kill_process": return confirmLabel

@@ -274,22 +274,24 @@ public struct MainWindowView: View {
                     }
                 }
             case .rules:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredRules) { rule in
-                            RuleListItem(
-                                rule: rule,
-                                isSelected: appState.ruleVM.selectedRuleID == rule.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                appState.ruleVM.selectedRuleID = rule.id
-                                appState.ruleVM.isCreatingNew = false
+                VStack(spacing: 8) {
+                    workflowCreateButton
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredWorkflows) { workflow in
+                                WorkflowListItem(
+                                    workflow: workflow,
+                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
+                                    isCollapsed: appState.isListCollapsed
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.workflowVM.selectWorkflow(workflow.id)
+                                }
                             }
                         }
+                        .padding(.vertical, 10)
                     }
-                    .padding(.vertical, 10)
                 }
             case .discussion:
                 VStack(spacing: 8) {
@@ -427,6 +429,39 @@ public struct MainWindowView: View {
         .help("新建讨论")
     }
 
+    private var workflowCreateButton: some View {
+        Button {
+            Task { await appState.workflowVM.createManualWorkflow() }
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建工作流")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(appState.workflowVM.isSaving)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .padding(.top, 8)
+        .help("新建工作流")
+    }
+
     private var currentListTitle: String {
         if appState.currentPage == .home {
             return "会话"
@@ -441,7 +476,7 @@ public struct MainWindowView: View {
         case .devices:
             filteredDevices.count
         case .rules:
-            filteredRules.count
+            filteredWorkflows.count
         case .discussion:
             filteredDiscussions.count
         case .agents:
@@ -467,9 +502,10 @@ public struct MainWindowView: View {
         }
     }
 
-    private var filteredRules: [Rule] {
-        appState.ruleVM.rules.filter { rule in
-            matches([rule.name, rule.triggerSummary, rule.actionSummary])
+    private var filteredWorkflows: [Workflow] {
+        appState.workflowVM.workflows.filter { workflow in
+            let nodeValues = workflow.nodes.flatMap { [$0.title, $0.summary, $0.type.rawValue, $0.status.rawValue] }
+            return matches([workflow.name, workflow.description, workflow.status.rawValue, workflow.source.rawValue] + nodeValues)
         }
     }
 
@@ -625,20 +661,10 @@ public struct MainWindowView: View {
                 )
             }
         case .rules:
-            if appState.ruleVM.isCreatingNew {
-                RuleChatView(viewModel: appState.ruleVM)
-            } else if appState.ruleVM.selectedRule != nil {
-                RuleChatView(viewModel: appState.ruleVM)
-            } else {
-                EmptyStateView(
-                    icon: "bolt.fill",
-                    title: "还没有规则",
-                    message: "用自然语言描述自动化任务，系统会帮你生成可确认的规则。",
-                    actionTitle: "创建第一条规则"
-                ) {
-                    appState.ruleVM.startNewRule()
+            WorkflowCanvasView(viewModel: appState.workflowVM)
+                .task {
+                    await appState.workflowVM.loadWorkflows()
                 }
-            }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
                 NewDiscussionView(

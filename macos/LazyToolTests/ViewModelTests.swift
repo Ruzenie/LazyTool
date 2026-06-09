@@ -643,6 +643,53 @@ struct AppAgentSearchUITests {
         #expect(action.payload["route_query"] == "Agent 落地方案")
     }
 
+    @Test("agent turn workflow draft exposes edit workflow action")
+    func agentTurnWorkflowDraftExposesEditWorkflowAction() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-workflow-1-000006",
+          "turn_id":"turn-workflow-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:06Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-workflow-1",
+              "message":"我生成了一份工作流草案。",
+              "route":{"kind":"workflow","name":"create_workflow_draft","query":"打开飞书"},
+              "proposals":[{
+                "type":"workflow.draft",
+                "id":"workflow-draft-1",
+                "title":"编辑工作流",
+                "payload":{
+                  "workflow":{
+                    "id":"workflow-draft-1",
+                    "name":"打开飞书",
+                    "description":"打开飞书",
+                    "status":"draft",
+                    "source":"agent_draft",
+                    "nodes":[],
+                    "edges":[],
+                    "created_at":"2026-06-07T00:00:00Z",
+                    "updated_at":"2026-06-07T00:00:00Z"
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let action = try #require(event.payload?.result?.workflowDraftActions.first)
+
+        #expect(action.type == "edit_workflow_draft")
+        #expect(action.payload["workflow_id"] == "workflow-draft-1")
+        #expect(action.payload["workflow_json"]?.contains("\"name\":\"打开飞书\"") == true)
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
@@ -946,26 +993,234 @@ struct HostedAgentSessionTests {
     }
 }
 
-@Suite("RuleViewModel Tests")
-struct RuleViewModelTests {
-    @Test("startNewRule creates welcome message")
-    func startNewRuleCreatesWelcomeMessage() {
-        let vm = RuleViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
-        vm.startNewRule()
-        #expect(vm.isCreatingNew == true)
-        #expect(vm.chatMessages.count == 1)
-        #expect(vm.chatMessages[0].role == .assistant)
+@Suite("Workflow Model Tests")
+struct WorkflowModelTests {
+    @Test("workflow decodes backend schema")
+    func workflowDecodesBackendSchema() throws {
+        let json = """
+        {
+          "id":"workflow-1",
+          "name":"Morning setup",
+          "description":"Open tools",
+          "status":"draft",
+          "source":"agent_draft",
+          "nodes":[{
+            "id":"node-1",
+            "type":"automation.action",
+            "title":"Open docs",
+            "summary":"Open URL",
+            "position":{"x":120,"y":180},
+            "status":"ready",
+            "config":{"capability":"browser.open_url","url":"https://example.com"}
+          }],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let workflow = try JSONDecoder.lazyTool.decode(Workflow.self, from: json)
+
+        #expect(workflow.id == "workflow-1")
+        #expect(workflow.nodes.first?.type == .automationAction)
+        #expect(workflow.nodes.first?.config["capability"] == .string("browser.open_url"))
     }
 
-    @Test("confirmRule adds to list")
-    func confirmRuleAddsToList() {
-        let vm = RuleViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
-        vm.startNewRule()
-        let rule = Rule(id: "r1", name: "Test Rule", isEnabled: true, triggerSummary: "test", actionSummary: "action", lastTriggered: nil, createdAt: Date())
-        vm.confirmRule(rule)
-        #expect(vm.rules.count == 1)
-        #expect(vm.isCreatingNew == false)
-        #expect(vm.selectedRuleID == "r1")
+    @Test("workflow node counts needs config")
+    func workflowNodeCountsNeedsConfig() {
+        let workflow = Workflow(
+            id: "workflow-1",
+            name: "Draft",
+            description: "",
+            status: .draft,
+            source: .manual,
+            nodes: [
+                WorkflowNode(
+                    id: "node-1",
+                    type: .automationAction,
+                    title: "Open app",
+                    summary: "",
+                    position: WorkflowPosition(x: 0, y: 0),
+                    status: .needsConfig,
+                    config: [:]
+                )
+            ],
+            edges: [],
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+
+        #expect(workflow.needsConfigCount == 1)
+    }
+
+    @Test("workflow decodes omitted optional backend fields")
+    func workflowDecodesOmittedOptionalBackendFields() throws {
+        let json = """
+        {
+          "id":"workflow-1",
+          "name":"Draft",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[{
+            "id":"node-trigger",
+            "type":"trigger.manual",
+            "title":"Start",
+            "position":{"x":120,"y":180},
+            "status":"ready"
+          }],
+          "edges":[{
+            "id":"edge-1",
+            "source_node_id":"node-trigger",
+            "target_node_id":"node-trigger"
+          }],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let workflow = try JSONDecoder.lazyTool.decode(Workflow.self, from: json)
+
+        #expect(workflow.description == "")
+        #expect(workflow.nodes.first?.summary == "")
+        #expect(workflow.nodes.first?.config == [:])
+        #expect(workflow.edges.first?.label == "")
+    }
+}
+
+@Suite("WorkflowViewModel Tests")
+struct WorkflowViewModelTests {
+    @MainActor
+    @Test("loadWorkflows selects first workflow")
+    func loadWorkflowsSelectsFirstWorkflow() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows"] = """
+        [{
+          "id":"workflow-1",
+          "name":"Morning setup",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }]
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+
+        await vm.loadWorkflows()
+
+        #expect(vm.workflows.count == 1)
+        #expect(vm.selectedWorkflowID == "workflow-1")
+    }
+
+    @MainActor
+    @Test("updateNodePosition changes selected workflow node")
+    func updateNodePositionChangesSelectedWorkflowNode() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-1",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 0, y: 0),
+                        status: .ready
+                    )
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        vm.updateNodePosition(nodeID: "node-1", position: WorkflowPosition(x: 240, y: 160))
+
+        #expect(vm.selectedWorkflow?.nodes.first?.position == WorkflowPosition(x: 240, y: 160))
+    }
+
+    @MainActor
+    @Test("createManualWorkflow posts starter workflow")
+    func createManualWorkflowPostsStarterWorkflow() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows"] = """
+        {
+          "id":"workflow-created",
+          "name":"手动工作流",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[{
+            "id":"node-trigger",
+            "type":"trigger.manual",
+            "title":"手动开始",
+            "summary":"手动触发或预览这个工作流",
+            "position":{"x":120,"y":180},
+            "status":"ready",
+            "config":{}
+          }],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+
+        await vm.createManualWorkflow()
+
+        #expect(vm.selectedWorkflowID == "workflow-created")
+        #expect(vm.selectedWorkflow?.nodes.first?.type == .triggerManual)
+        #expect(recorder.requests["/api/workflows"]?["source"] as? String == "manual")
+    }
+
+    @MainActor
+    @Test("addNode appends node and edge to selected workflow")
+    func addNodeAppendsNodeAndEdgeToSelectedWorkflow() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-trigger",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready
+                    )
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+        vm.selectedNodeID = "node-trigger"
+
+        vm.addNode(type: .agentStep)
+
+        #expect(vm.selectedWorkflow?.nodes.count == 2)
+        #expect(vm.selectedWorkflow?.nodes.last?.type == .agentStep)
+        #expect(vm.selectedWorkflow?.edges.last?.sourceNodeID == "node-trigger")
+    }
+}
+
+@Suite("Workflow Navigation Tests")
+struct WorkflowNavigationTests {
+    @Test("rules navigation slot is labeled workflow")
+    func rulesNavigationSlotIsLabeledWorkflow() {
+        #expect(NavigationPage.rules.rawValue == "工作流")
     }
 }
 

@@ -16,6 +16,7 @@ const (
 	AgentIntentResearch   AgentPipelineIntent = "research"
 	AgentIntentAction     AgentPipelineIntent = "action"
 	AgentIntentDiscussion AgentPipelineIntent = "discussion"
+	AgentIntentWorkflow   AgentPipelineIntent = "workflow"
 )
 
 // AgentRoute is the routed intent for an incoming agent message. Routing is

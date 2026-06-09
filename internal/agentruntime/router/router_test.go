@@ -64,6 +64,19 @@ func TestRouterGoldenRoutes(t *testing.T) {
 	}
 }
 
+func TestRouterRoutesExplicitWorkflowDraftRequests(t *testing.T) {
+	r := New(nil)
+	route := r.Route(context.Background(), contract.AgentTurnRequest{
+		Message: "帮我生成一个每天开始工作时准备环境的工作流",
+	})
+	if route.Kind != contract.IntentKindWorkflow {
+		t.Fatalf("kind = %q, want workflow", route.Kind)
+	}
+	if route.Name != contract.IntentNameCreateWorkflowDraft {
+		t.Fatalf("name = %q, want create_workflow_draft", route.Name)
+	}
+}
+
 func TestLocalHistorySignalsBeatActionAndFreshness(t *testing.T) {
 	cases := []struct {
 		message string

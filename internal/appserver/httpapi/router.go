@@ -12,6 +12,7 @@ type Handlers interface {
 	ProcessBackend
 	TasksBackend
 	ToolsBackend
+	WorkflowBackend
 
 	AgentConfigBackend
 	AgentBackend
@@ -69,6 +70,12 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/tasks", ListTasksHandler(h))
 	r.Post("/api/tasks", CreateTaskHandler(h))
 	r.Delete("/api/tasks/{id}", DeleteTaskHandler(h))
+	r.Get("/api/workflows", ListWorkflowsHandler(h))
+	r.Post("/api/workflows", CreateWorkflowHandler(h))
+	r.Get("/api/workflows/{id}", GetWorkflowHandler(h))
+	r.Put("/api/workflows/{id}", UpdateWorkflowHandler(h))
+	r.Delete("/api/workflows/{id}", DeleteWorkflowHandler(h))
+	r.Post("/api/workflows/{id}/preview", PreviewWorkflowHandler(h))
 	r.Post("/api/automation/preview", CreateAutomationPreviewHandler(h))
 	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
 	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))

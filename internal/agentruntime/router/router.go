@@ -68,6 +68,8 @@ func routeForForcedKind(req contract.AgentTurnRequest) contract.AgentRoute {
 		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "forced by user"}
 	case contract.IntentKindSkill:
 		return routeForForcedSkill(req, query)
+	case contract.IntentKindWorkflow:
+		return contract.AgentRoute{Kind: contract.IntentKindWorkflow, Name: contract.IntentNameCreateWorkflowDraft, Query: query, Confidence: 1, Reason: "forced by user"}
 	default:
 		return contract.AgentRoute{Kind: contract.IntentKindQA, Name: contract.IntentNameGeneralQA, Query: query, Confidence: 1, Reason: "forced by user"}
 	}
@@ -116,6 +118,8 @@ func routeForControl(req contract.AgentTurnRequest) (contract.AgentRoute, bool) 
 		return routeForContinueLocalSearch(req), true
 	case req.ControlAction == contract.ControlStartDiscussion:
 		return contract.AgentRoute{Kind: contract.IntentKindDiscussion, Name: contract.IntentNameStartDiscussionProposal, Query: query, Confidence: 1, Reason: "controlled discussion route"}, true
+	case req.ControlAction == contract.ControlCreateWorkflowDraft:
+		return contract.AgentRoute{Kind: contract.IntentKindWorkflow, Name: contract.IntentNameCreateWorkflowDraft, Query: query, Confidence: 1, Reason: "controlled workflow route"}, true
 	default:
 		return contract.AgentRoute{}, false
 	}
@@ -252,6 +256,9 @@ func sanitizeNetworkFields(route *contract.AgentRoute) {
 	case contract.IntentKindSkill:
 		// Skills carry their own scope/network declaration; do not clamp.
 		route.Scope = normalizeScope(route.Scope)
+	case contract.IntentKindWorkflow:
+		route.Scope = ""
+		route.AllowNetwork = false
 	default:
 		if route.Scope == contract.ScopeNetwork {
 			route.Scope = ""
@@ -295,6 +302,8 @@ func defaultName(kind contract.IntentKind) string {
 		return contract.IntentNameStartDiscussionProposal
 	case contract.IntentKindSkill:
 		return contract.IntentNameRunSkill
+	case contract.IntentKindWorkflow:
+		return contract.IntentNameCreateWorkflowDraft
 	default:
 		return contract.IntentNameGeneralQA
 	}
@@ -314,6 +323,8 @@ func nameCompatibleWithKind(kind contract.IntentKind, name string) bool {
 		return kind == contract.IntentKindDiscussion
 	case contract.IntentNameRunSkill:
 		return kind == contract.IntentKindSkill
+	case contract.IntentNameCreateWorkflowDraft:
+		return kind == contract.IntentKindWorkflow
 	default:
 		return false
 	}

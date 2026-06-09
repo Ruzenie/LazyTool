@@ -46,6 +46,9 @@ func PreClassify(req contract.AgentTurnRequest) HeuristicHint {
 	if hasFreshnessSignal(lower) {
 		return HeuristicHint{Kind: contract.IntentKindResearch, Name: contract.IntentNameWebResearch, Scope: contract.ScopeNetwork, Tags: []string{contract.TagNetwork, contract.TagFreshness}, AllowNetwork: true, Strong: true, Reason: "network or freshness signal"}
 	}
+	if isWorkflowDraftRequest(lower) {
+		return HeuristicHint{Kind: contract.IntentKindWorkflow, Name: contract.IntentNameCreateWorkflowDraft, Tags: []string{contract.TagWorkflow}, Strong: true, Reason: "workflow draft request"}
+	}
 	if isOpenAppCommand(lower) {
 		return HeuristicHint{Kind: contract.IntentKindAction, Name: contract.IntentNameOpenApp, Tags: []string{contract.TagApp}, Strong: true, Reason: "explicit action verb"}
 	}
@@ -110,6 +113,16 @@ func isDiscussionProposal(lower string) bool {
 		return false
 	}
 	return containsAny(lower, "讨论一下", "讨论下", "帮我讨论", "评估方案", "设计方案", "推演")
+}
+
+func isWorkflowDraftRequest(lower string) bool {
+	if looksLikeQuestion(lower) {
+		return false
+	}
+	if containsAny(lower, "工作流") && containsAny(lower, "生成", "创建", "新建", "编排", "配置") {
+		return true
+	}
+	return containsAny(lower, "生成工作流", "创建工作流", "编排工作流", "工作流草案", "配置工作流", "自动化流程", "编排流程")
 }
 
 func isAbstractOpenTarget(target string) bool {

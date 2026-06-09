@@ -342,7 +342,7 @@ public struct DiscussionMessagePostResponse: Decodable, Equatable {
     }
 }
 
-public enum JSONValue: Decodable, Equatable {
+public enum JSONValue: Codable, Equatable {
     case string(String)
     case number(Double)
     case bool(Bool)
@@ -366,6 +366,24 @@ public enum JSONValue: Decodable, Equatable {
             self = .array(value)
         } else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .string(value):
+            try container.encode(value)
+        case let .number(value):
+            try container.encode(value)
+        case let .bool(value):
+            try container.encode(value)
+        case let .object(value):
+            try container.encode(value)
+        case let .array(value):
+            try container.encode(value)
+        case .null:
+            try container.encodeNil()
         }
     }
 }
@@ -1717,6 +1735,19 @@ public extension AgentTurnProposal {
         stringPayload["route_query"] = route.query
         return AppAgentAction(type: "start_discussion", payload: stringPayload)
     }
+
+    var workflowDraftAction: AppAgentAction? {
+        guard type == "workflow.draft",
+              let workflowValue = payload["workflow"] else { return nil }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(workflowValue),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return AppAgentAction(type: "edit_workflow_draft", payload: [
+            "workflow_id": id ?? payload.stringValue(for: "id") ?? "",
+            "workflow_json": json
+        ])
+    }
 }
 
 public extension AgentTurnResult {
@@ -1738,6 +1769,10 @@ public extension AgentTurnResult {
             guard payload["session_id"] != nil else { return nil }
             return AppAgentAction(type: "open_discussion_session", payload: payload)
         }
+    }
+
+    var workflowDraftActions: [AppAgentAction] {
+        proposals.compactMap(\.workflowDraftAction)
     }
 
     var researchRunID: String? {
@@ -1766,7 +1801,7 @@ public extension AgentTurnResult {
         let searchPerformed = route.kind == "search" || !evidence.isEmpty
         return AppAgentResponse(
             message: message,
-            actions: automationActions + discussionStartActions + discussionSessionActions,
+            actions: automationActions + discussionStartActions + discussionSessionActions + workflowDraftActions,
             knowledge: knowledgeItems,
             provider: nil,
             searchPerformed: searchPerformed,
@@ -1964,6 +1999,29 @@ public final class APIClient {
     public func deleteTask(id: String) async throws {
         let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         let _: EmptyResponse = try await delete("/api/tasks/\(encodedID)")
+    }
+
+    public func fetchWorkflows() async throws -> [Workflow] {
+        try await get("/api/workflows")
+    }
+
+    public func createWorkflow(_ workflow: Workflow) async throws -> Workflow {
+        try await sendWorkflow("/api/workflows", method: "POST", workflow: workflow)
+    }
+
+    public func updateWorkflow(_ workflow: Workflow) async throws -> Workflow {
+        let encodedID = workflow.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workflow.id
+        return try await sendWorkflow("/api/workflows/\(encodedID)", method: "PUT", workflow: workflow)
+    }
+
+    public func deleteWorkflow(id: String) async throws {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let _: [String: String] = try await delete("/api/workflows/\(encodedID)")
+    }
+
+    public func previewWorkflow(id: String) async throws -> WorkflowPreviewPlan {
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        return try await post("/api/workflows/\(encodedID)/preview", body: [:])
     }
 
     public func fetchAgentSessions() async throws -> [HostedAgentSession] {
@@ -2603,6 +2661,11 @@ public final class APIClient {
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
         try await send(path, method: "POST", body: body)
+    }
+
+    private func sendWorkflow(_ path: String, method: String, workflow: Workflow) async throws -> Workflow {
+        let object = try jsonObject(from: workflow) as? [String: Any] ?? [:]
+        return try await send(path, method: method, body: object)
     }
 
     private func jsonObject<T: Encodable>(from value: T) throws -> Any {

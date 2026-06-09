@@ -112,6 +112,8 @@ func contractKindForRoutedIntent(value string) contract.IntentKind {
 		return contract.IntentKindAction
 	case AgentIntentDiscussion:
 		return contract.IntentKindDiscussion
+	case AgentIntentWorkflow:
+		return contract.IntentKindWorkflow
 	default:
 		return ""
 	}
