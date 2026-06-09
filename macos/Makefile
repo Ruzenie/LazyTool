@@ -39,6 +39,7 @@ bundle: build-icon build
 	cp ../configs/server.yaml $(APP_BUNDLE)/Contents/Resources/configs/server.yaml
 	cp ../configs/rules.yaml $(APP_BUNDLE)/Contents/Resources/configs/rules.yaml
 	cp Info.plist $(APP_BUNDLE)/Contents/Info.plist
+	codesign --force --deep --sign - $(APP_BUNDLE)
 
 run: bundle
 	open $(APP_BUNDLE)

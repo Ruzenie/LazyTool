@@ -15,7 +15,7 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             HStack(spacing: 8) {
                 NavigationSidebar(appState: appState)
                 listColumn
@@ -26,6 +26,9 @@ public struct MainWindowView: View {
             .padding(.leading, 14)
             .padding(.top, 14)
             .padding(.bottom, 14)
+            WindowDragRegion()
+                .frame(maxWidth: .infinity)
+                .frame(height: Theme.titlebarInsetHeight)
             customTrafficLights
             if isNotificationPanelVisible {
                 notificationDismissOverlay
@@ -328,18 +331,14 @@ public struct MainWindowView: View {
                                 WorkflowListItem(
                                     workflow: workflow,
                                     isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
-                                    isCollapsed: appState.isListCollapsed
+                                    isCollapsed: appState.isListCollapsed,
+                                    onDelete: {
+                                        pendingWorkflowDeletion = workflow
+                                    }
                                 )
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     appState.workflowVM.selectWorkflow(workflow.id)
-                                }
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        pendingWorkflowDeletion = workflow
-                                    } label: {
-                                        Label("删除工作流", systemImage: "trash")
-                                    }
                                 }
                             }
                         }

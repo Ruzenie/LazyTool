@@ -4,11 +4,18 @@ public struct WorkflowListItem: View {
     public let workflow: Workflow
     public let isSelected: Bool
     public let isCollapsed: Bool
+    public let onDelete: () -> Void
 
-    public init(workflow: Workflow, isSelected: Bool, isCollapsed: Bool) {
+    public init(
+        workflow: Workflow,
+        isSelected: Bool,
+        isCollapsed: Bool,
+        onDelete: @escaping () -> Void = {}
+    ) {
         self.workflow = workflow
         self.isSelected = isSelected
         self.isCollapsed = isCollapsed
+        self.onDelete = onDelete
     }
 
     public var body: some View {
@@ -48,6 +55,17 @@ public struct WorkflowListItem: View {
                 Spacer(minLength: 8)
 
                 StatusPill(statusLabel, color: statusColor)
+
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 26, height: 26)
+                        .background(Theme.hoverBackground.opacity(0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("删除工作流")
             }
             .padding(.horizontal, 12)
             .frame(height: 58)
