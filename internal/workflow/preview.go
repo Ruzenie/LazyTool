@@ -25,30 +25,120 @@ type PreviewPlan struct {
 
 func BuildPreviewPlan(wf Workflow) PreviewPlan {
 	wf = Normalize(wf)
-	plan := PreviewPlan{
+	plan := newPreviewPlan()
+	if len(wf.Edges) > 0 {
+		return buildConnectedPreviewPlan(wf)
+	}
+
+	for _, node := range wf.Nodes {
+		appendPreviewForNode(&plan, node)
+	}
+	return plan
+}
+
+func buildConnectedPreviewPlan(wf Workflow) PreviewPlan {
+	plan := newPreviewPlan()
+	nodesByID := make(map[string]Node, len(wf.Nodes))
+	incomingRemaining := make(map[string]int, len(wf.Nodes))
+	outgoing := make(map[string][]string, len(wf.Nodes))
+	for _, node := range wf.Nodes {
+		nodesByID[node.ID] = node
+		incomingRemaining[node.ID] = 0
+	}
+	for _, edge := range wf.Edges {
+		if _, ok := nodesByID[edge.SourceNodeID]; !ok {
+			continue
+		}
+		if _, ok := nodesByID[edge.TargetNodeID]; !ok {
+			continue
+		}
+		outgoing[edge.SourceNodeID] = append(outgoing[edge.SourceNodeID], edge.TargetNodeID)
+		incomingRemaining[edge.TargetNodeID]++
+	}
+
+	queue := previewStartNodeIDs(wf, incomingRemaining)
+	enqueued := make(map[string]bool, len(queue))
+	for _, id := range queue {
+		enqueued[id] = true
+	}
+	processed := map[string]bool{}
+
+	for len(queue) > 0 {
+		nodeID := queue[0]
+		queue = queue[1:]
+		if processed[nodeID] {
+			continue
+		}
+		node, ok := nodesByID[nodeID]
+		if !ok {
+			continue
+		}
+		processed[nodeID] = true
+		if !appendPreviewForNode(&plan, node) {
+			continue
+		}
+		for _, targetID := range outgoing[nodeID] {
+			incomingRemaining[targetID]--
+			if incomingRemaining[targetID] <= 0 && !processed[targetID] && !enqueued[targetID] {
+				queue = append(queue, targetID)
+				enqueued[targetID] = true
+			}
+		}
+	}
+
+	return plan
+}
+
+func newPreviewPlan() PreviewPlan {
+	return PreviewPlan{
 		Nodes:   []PreviewNode{},
 		Blocked: []BlockedNode{},
 	}
-	for _, node := range wf.Nodes {
-		action, reason, ok := previewAction(node)
-		if !ok {
-			if reason == "" {
-				continue
-			}
+}
+
+func appendPreviewForNode(plan *PreviewPlan, node Node) bool {
+	action, reason, ok := previewAction(node)
+	if !ok {
+		if reason != "" {
 			plan.Blocked = append(plan.Blocked, BlockedNode{
 				NodeID: node.ID,
 				Title:  node.Title,
 				Reason: reason,
 			})
-			continue
+			return false
 		}
-		plan.Nodes = append(plan.Nodes, PreviewNode{
-			NodeID: node.ID,
-			Title:  node.Title,
-			Action: action,
-		})
+		return true
 	}
-	return plan
+	plan.Nodes = append(plan.Nodes, PreviewNode{
+		NodeID: node.ID,
+		Title:  node.Title,
+		Action: action,
+	})
+	return true
+}
+
+func previewStartNodeIDs(wf Workflow, incomingRemaining map[string]int) []string {
+	starts := []string{}
+	for _, node := range wf.Nodes {
+		if node.Type == NodeTriggerManual {
+			starts = append(starts, node.ID)
+		}
+	}
+	if len(starts) > 0 {
+		return starts
+	}
+	for _, node := range wf.Nodes {
+		if incomingRemaining[node.ID] == 0 {
+			starts = append(starts, node.ID)
+		}
+	}
+	if len(starts) > 0 {
+		return starts
+	}
+	if len(wf.Nodes) > 0 {
+		return []string{wf.Nodes[0].ID}
+	}
+	return starts
 }
 
 func previewAction(node Node) (PreviewAction, string, bool) {

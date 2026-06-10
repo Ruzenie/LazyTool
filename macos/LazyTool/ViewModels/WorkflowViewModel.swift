@@ -203,7 +203,14 @@ public final class WorkflowViewModel {
     public func isPreviewActive(edge: WorkflowEdge) -> Bool {
         guard let previewPlan else { return false }
         let queuedNodeIDs = Set(previewPlan.nodes.map(\.nodeID))
-        return queuedNodeIDs.contains(edge.sourceNodeID) && queuedNodeIDs.contains(edge.targetNodeID)
+        if queuedNodeIDs.contains(edge.sourceNodeID) && queuedNodeIDs.contains(edge.targetNodeID) {
+            return true
+        }
+        guard queuedNodeIDs.contains(edge.targetNodeID),
+              let sourceNode = selectedWorkflow?.nodes.first(where: { $0.id == edge.sourceNodeID }) else {
+            return false
+        }
+        return sourceNode.type == .triggerManual
     }
 
     public func updateNodePosition(nodeID: String, position: WorkflowPosition) {

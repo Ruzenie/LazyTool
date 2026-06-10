@@ -196,6 +196,54 @@ struct WorkflowViewModelDeletionTests {
     }
 
     @MainActor
+    @Test("preview edge is active from trigger into first queued node")
+    func previewEdgeIsActiveFromTriggerIntoFirstQueuedNode() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        let edge = WorkflowEdge(id: "edge-start-agent", sourceNodeID: "node-start", targetNodeID: "node-agent")
+        vm.workflows = [
+            Workflow(
+                id: "wf-1",
+                name: "Flow",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-start",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready
+                    ),
+                    WorkflowNode(
+                        id: "node-agent",
+                        type: .agentStep,
+                        title: "Agent",
+                        position: WorkflowPosition(x: 360, y: 180),
+                        status: .ready
+                    )
+                ],
+                edges: [edge],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "wf-1"
+        vm.previewPlan = WorkflowPreviewPlan(
+            nodes: [
+                WorkflowPreviewNode(
+                    nodeID: "node-agent",
+                    title: "Agent",
+                    action: AppAgentAction(type: "run_executor")
+                )
+            ],
+            blocked: []
+        )
+
+        #expect(vm.isPreviewActive(edge: edge))
+    }
+
+    @MainActor
     @Test("delete selected workflow removes it and selects next workflow")
     func deleteSelectedWorkflowSelectsNext() async {
         let recorder = WorkflowMockURLProtocol.Recorder()

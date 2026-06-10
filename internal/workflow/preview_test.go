@@ -37,6 +37,97 @@ func TestBuildPreviewPlanIncludesReadyAutomationNodes(t *testing.T) {
 	}
 }
 
+func TestBuildPreviewPlanFollowsEdgesInsteadOfNodeArrayOrder(t *testing.T) {
+	wf := Workflow{
+		ID:     "workflow-1",
+		Name:   "Edge ordered",
+		Status: StatusDraft,
+		Source: SourceManual,
+		Nodes: []Node{
+			{
+				ID:     "node-output",
+				Type:   NodeOutputNotify,
+				Title:  "Notify",
+				Status: NodeStatusReady,
+				Config: map[string]any{"message": "Done"},
+			},
+			{
+				ID:     "node-open",
+				Type:   NodeAutomationAction,
+				Title:  "Open docs",
+				Status: NodeStatusReady,
+				Config: map[string]any{
+					"capability": "browser.open_url",
+					"url":        "https://example.com/docs",
+				},
+			},
+			{
+				ID:     "node-start",
+				Type:   NodeTriggerManual,
+				Title:  "Start",
+				Status: NodeStatusReady,
+			},
+		},
+		Edges: []Edge{
+			{ID: "edge-start-open", SourceNodeID: "node-start", TargetNodeID: "node-open"},
+			{ID: "edge-open-output", SourceNodeID: "node-open", TargetNodeID: "node-output"},
+		},
+	}
+
+	plan := BuildPreviewPlan(wf)
+
+	if got := previewNodeIDs(plan); !equalStrings(got, []string{"node-open", "node-output"}) {
+		t.Fatalf("preview node order = %#v, want edge order", got)
+	}
+	if len(plan.Blocked) != 0 {
+		t.Fatalf("blocked = %#v", plan.Blocked)
+	}
+}
+
+func TestBuildPreviewPlanStopsDownstreamWhenNodeIsBlocked(t *testing.T) {
+	wf := Workflow{
+		ID:     "workflow-1",
+		Name:   "Blocked downstream",
+		Status: StatusDraft,
+		Source: SourceManual,
+		Nodes: []Node{
+			{
+				ID:     "node-start",
+				Type:   NodeTriggerManual,
+				Title:  "Start",
+				Status: NodeStatusReady,
+			},
+			{
+				ID:     "node-open",
+				Type:   NodeAutomationAction,
+				Title:  "Open docs",
+				Status: NodeStatusNeedsConfig,
+				Config: map[string]any{"capability": "browser.open_url"},
+			},
+			{
+				ID:     "node-output",
+				Type:   NodeOutputNotify,
+				Title:  "Notify",
+				Status: NodeStatusReady,
+				Config: map[string]any{"message": "Done"},
+			},
+		},
+		Edges: []Edge{
+			{ID: "edge-start-open", SourceNodeID: "node-start", TargetNodeID: "node-open"},
+			{ID: "edge-open-output", SourceNodeID: "node-open", TargetNodeID: "node-output"},
+		},
+	}
+
+	plan := BuildPreviewPlan(wf)
+
+	if len(plan.Nodes) != 0 {
+		t.Fatalf("preview nodes = %#v, want downstream nodes omitted", plan.Nodes)
+	}
+	if len(plan.Blocked) != 1 || plan.Blocked[0].NodeID != "node-open" || plan.Blocked[0].Reason != "url is required" {
+		t.Fatalf("blocked = %#v", plan.Blocked)
+	}
+}
+
 func TestBuildPreviewPlanReportsMissingConfig(t *testing.T) {
 	wf := Workflow{
 		ID:     "workflow-1",
@@ -63,6 +154,26 @@ func TestBuildPreviewPlanReportsMissingConfig(t *testing.T) {
 	if plan.Blocked[0].Reason != "target is required" {
 		t.Fatalf("reason = %q", plan.Blocked[0].Reason)
 	}
+}
+
+func previewNodeIDs(plan PreviewPlan) []string {
+	ids := make([]string, 0, len(plan.Nodes))
+	for _, node := range plan.Nodes {
+		ids = append(ids, node.NodeID)
+	}
+	return ids
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestBuildPreviewPlanBlocksUnsupportedTemplateNode(t *testing.T) {
