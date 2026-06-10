@@ -59,6 +59,8 @@ type Server struct {
 	workflowRuns             *workflow.RunStore
 	workflowRunCancelMu      sync.Mutex
 	workflowRunCancels       map[string]workflowRunCancelEntry
+	workflowCronMu           sync.Mutex
+	workflowCronLastFire     map[string]string
 	disableWorkflowRunAsync  bool
 	cancel                   context.CancelFunc
 

@@ -8,6 +8,8 @@ struct WorkflowNodeCatalogTests {
     func catalogExposesConcreteWorkflowNodeTemplates() {
         let ids = WorkflowNodeCatalog.categories.flatMap { $0.templates.map(\.id) }
 
+        #expect(ids.contains("trigger.webhook"))
+        #expect(ids.contains("trigger.cron"))
         #expect(ids.contains("macos.open_app"))
         #expect(ids.contains("macos.read_frontmost_context"))
         #expect(ids.contains("browser.open_url"))
@@ -23,6 +25,32 @@ struct WorkflowNodeCatalogTests {
         #expect(ids.contains("internal.refresh_tasks"))
         #expect(ids.contains("internal.kill_process"))
         #expect(ids.contains("output.notification"))
+    }
+
+    @Test("catalog includes the new Dify-style nodes")
+    func catalogIncludesNewNodes() {
+        let ids = WorkflowNodeCatalog.templates.map(\.id)
+        #expect(ids.contains("http.request"))
+        #expect(ids.contains("control.switch"))
+        #expect(ids.contains("control.delay"))
+        #expect(ids.contains("data.set"))
+        #expect(ids.contains("llm.chat"))
+        #expect(ids.contains("workflow.call"))
+        #expect(ids.contains("control.foreach"))
+    }
+
+    @Test("search filters templates by query and returns all when empty")
+    func searchFiltersTemplates() {
+        // Empty query returns the full catalog.
+        #expect(WorkflowNodeCatalog.search("").count == WorkflowNodeCatalog.templates.count)
+        // Matches by title/summary keyword.
+        let llm = WorkflowNodeCatalog.search("LLM")
+        #expect(llm.contains { $0.id == "llm.chat" })
+        // Matches by template id.
+        let http = WorkflowNodeCatalog.search("http")
+        #expect(http.contains { $0.id == "http.request" })
+        // No match yields an empty result.
+        #expect(WorkflowNodeCatalog.search("zzz-not-a-node").isEmpty)
     }
 
     @Test("development templates default to headless hosted agent sessions")

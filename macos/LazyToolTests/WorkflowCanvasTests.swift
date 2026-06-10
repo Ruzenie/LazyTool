@@ -45,6 +45,53 @@ struct WorkflowCanvasStateTests {
         #expect(next == CGSize(width: 6, height: 32))
     }
 
+    @Test("nodeID(at:) resolves the node whose rect contains the point")
+    func nodeHitTestResolvesContainingNode() {
+        let state = WorkflowCanvasState()
+        let nodes = [
+            WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 100, y: 100), status: .ready),
+            WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 400, y: 100), status: .ready)
+        ]
+
+        // Inside node-b's rect (center 400,100; default size 190x120).
+        #expect(state.nodeID(at: CGPoint(x: 410, y: 110), among: nodes) == "node-b")
+        // Inside node-a's rect.
+        #expect(state.nodeID(at: CGPoint(x: 100, y: 100), among: nodes) == "node-a")
+        // In empty space between the two nodes.
+        #expect(state.nodeID(at: CGPoint(x: 260, y: 100), among: nodes) == nil)
+    }
+
+    @Test("snapped rounds a position to the alignment grid")
+    func snappedRoundsToGrid() {
+        let state = WorkflowCanvasState()
+        let snapped = state.snapped(WorkflowPosition(x: 103, y: 57), grid: 16)
+        #expect(snapped == WorkflowPosition(x: 96, y: 64))
+        // Already-aligned positions are unchanged.
+        #expect(state.snapped(WorkflowPosition(x: 96, y: 64), grid: 16) == WorkflowPosition(x: 96, y: 64))
+    }
+
+    @Test("nodesBounds expands around node centers")
+    func nodesBoundsExpandsAroundNodeCenters() {
+        let nodes = [
+            WorkflowNode(id: "a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 100, y: 80), status: .ready),
+            WorkflowNode(id: "b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 300, y: 200), status: .ready)
+        ]
+        let bounds = WorkflowCanvasState.nodesBounds(nodes)
+        #expect(bounds.minX == 5)
+        #expect(bounds.minY == 20)
+        #expect(bounds.width == 390)
+        #expect(bounds.height == 240)
+    }
+
+    @Test("minimap transform fits bounds inside target size")
+    func minimapTransformFitsBounds() {
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let transform = WorkflowCanvasState.minimapTransform(bounds: bounds, size: CGSize(width: 120, height: 80), padding: 10)
+        #expect(transform.scale == 0.5)
+        let point = WorkflowCanvasState.minimapPoint(for: WorkflowPosition(x: 100, y: 50), scale: transform.scale, offset: transform.offset)
+        #expect(point == CGPoint(x: 60, y: 40))
+    }
+
     @Test("zoom is clamped to supported canvas range")
     func zoomClamps() {
         var state = WorkflowCanvasState()

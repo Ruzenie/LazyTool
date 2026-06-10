@@ -167,8 +167,23 @@ func NormalizeNodeStatus(node Node) NodeStatus {
 			}
 			return NodeStatusUnsupported
 		}
-	case NodeAgentStep, NodeSearchStep, NodeConditionIf, NodeHumanConfirm, NodeTriggerManual, NodeOutputNotify:
+	case NodeAgentStep, NodeSearchStep, NodeConditionIf, NodeHumanConfirm, NodeTriggerManual, NodeOutputNotify, NodeHTTPRequest, NodeSwitch, NodeDataSet, NodeDelay, NodeLLM, NodeWorkflowCall, NodeForEach:
 		if node.Type == NodeAgentStep && configString(node.Config, "goal") == "" {
+			return NodeStatusNeedsConfig
+		}
+		if node.Type == NodeHTTPRequest && (configString(node.Config, "method") == "" || configString(node.Config, "url") == "") {
+			return NodeStatusNeedsConfig
+		}
+		if node.Type == NodeDelay && configString(node.Config, "seconds") == "" {
+			return NodeStatusNeedsConfig
+		}
+		if node.Type == NodeLLM && configString(node.Config, "prompt") == "" {
+			return NodeStatusNeedsConfig
+		}
+		if node.Type == NodeWorkflowCall && configString(node.Config, "workflow_id") == "" {
+			return NodeStatusNeedsConfig
+		}
+		if node.Type == NodeForEach && configString(node.Config, "items") == "" {
 			return NodeStatusNeedsConfig
 		}
 		return NodeStatusReady
@@ -212,7 +227,7 @@ func validWorkflowSource(source Source) bool {
 
 func validNodeType(nodeType NodeType) bool {
 	switch nodeType {
-	case NodeTriggerManual, NodeConditionIf, NodeAutomationAction, NodeAgentStep, NodeSearchStep, NodeHumanConfirm, NodeOutputNotify:
+	case NodeTriggerManual, NodeConditionIf, NodeAutomationAction, NodeAgentStep, NodeSearchStep, NodeHumanConfirm, NodeOutputNotify, NodeHTTPRequest, NodeSwitch, NodeDataSet, NodeDelay, NodeLLM, NodeWorkflowCall, NodeForEach:
 		return true
 	default:
 		return false

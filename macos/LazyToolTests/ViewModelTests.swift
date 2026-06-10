@@ -1576,6 +1576,90 @@ struct WorkflowViewModelTests {
         #expect(vm.selectedWorkflow?.edges.last?.sourceNodeID == "node-trigger")
     }
 
+    @Test("connectNodes adds an edge and rejects duplicates and self-loops")
+    func connectNodesAddsEdgeRejectsDuplicatesAndSelfLoops() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.connectNodes(from: "node-a", to: "node-b") == true)
+        #expect(vm.selectedWorkflow?.edges.count == 1)
+        // Duplicate edge rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-b") == false)
+        // Self-loop rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-a") == false)
+        // Unknown node rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-missing") == false)
+        #expect(vm.selectedWorkflow?.edges.count == 1)
+    }
+
+    @Test("removeEdge deletes a matching edge")
+    func removeEdgeDeletesMatchingEdge() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [WorkflowEdge(id: "edge-a-b", sourceNodeID: "node-a", targetNodeID: "node-b")],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.removeEdge(id: "edge-a-b") == true)
+        #expect(vm.selectedWorkflow?.edges.isEmpty == true)
+        #expect(vm.removeEdge(id: "edge-a-b") == false)
+    }
+
+    @Test("updateEdgeLabel edits a matching edge label")
+    func updateEdgeLabelEditsMatchingEdgeLabel() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [WorkflowEdge(id: "edge-a-b", sourceNodeID: "node-a", targetNodeID: "node-b")],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.updateEdgeLabel(id: "edge-a-b", label: " true ") == true)
+        #expect(vm.selectedWorkflow?.edges.first?.label == "true")
+        #expect(vm.updateEdgeLabel(id: "missing", label: "false") == false)
+    }
+
     @MainActor
     @Test("runSelectedWorkflowPreview returns preview actions")
     func runSelectedWorkflowPreviewReturnsPreviewActions() async throws {

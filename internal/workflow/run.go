@@ -30,7 +30,10 @@ const (
 type RunTrigger string
 
 const (
-	RunTriggerManual RunTrigger = "manual"
+	RunTriggerManual      RunTrigger = "manual"
+	RunTriggerSubWorkflow RunTrigger = "sub_workflow"
+	RunTriggerWebhook     RunTrigger = "webhook"
+	RunTriggerCron        RunTrigger = "cron"
 )
 
 const (
@@ -53,18 +56,19 @@ const (
 )
 
 type Run struct {
-	ID               string     `json:"id"`
-	WorkflowID       string     `json:"workflow_id"`
-	WorkflowSnapshot Workflow   `json:"workflow_snapshot"`
-	Status           RunStatus  `json:"status"`
-	Trigger          RunTrigger `json:"trigger"`
-	Summary          string     `json:"summary,omitempty"`
-	Error            string     `json:"error,omitempty"`
-	Nodes            []RunNode  `json:"nodes"`
-	Events           []RunEvent `json:"events,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	StartedAt        *time.Time `json:"started_at,omitempty"`
-	CompletedAt      *time.Time `json:"completed_at,omitempty"`
+	ID               string         `json:"id"`
+	WorkflowID       string         `json:"workflow_id"`
+	WorkflowSnapshot Workflow       `json:"workflow_snapshot"`
+	Status           RunStatus      `json:"status"`
+	Trigger          RunTrigger     `json:"trigger"`
+	Input            map[string]any `json:"input,omitempty"`
+	Summary          string         `json:"summary,omitempty"`
+	Error            string         `json:"error,omitempty"`
+	Nodes            []RunNode      `json:"nodes"`
+	Events           []RunEvent     `json:"events,omitempty"`
+	CreatedAt        time.Time      `json:"created_at"`
+	StartedAt        *time.Time     `json:"started_at,omitempty"`
+	CompletedAt      *time.Time     `json:"completed_at,omitempty"`
 }
 
 type RunNode struct {
@@ -95,6 +99,7 @@ type RunEvent struct {
 type CreateRunRequest struct {
 	Workflow  Workflow
 	Trigger   RunTrigger
+	Input     map[string]any
 	CreatedAt time.Time
 }
 

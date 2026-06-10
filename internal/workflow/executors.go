@@ -56,9 +56,22 @@ func (TriggerExecutor) Execute(ctx context.Context, req NodeExecuteRequest, _ No
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	trigger := string(RunTriggerManual)
+	if value, ok := workflowContextValue(req.Context, "run.trigger"); ok {
+		if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
+			trigger = text
+		}
+	}
+	var input map[string]any
+	if value, ok := workflowContextValue(req.Context, "input"); ok {
+		if typed, ok := value.(map[string]any); ok {
+			input = copyAnyMap(typed)
+		}
+	}
 	return NodeOutput{
 		"run_id":     req.RunID,
-		"trigger":    string(RunTriggerManual),
+		"trigger":    trigger,
+		"input":      input,
 		"started_at": time.Now().UTC().Format(time.RFC3339Nano),
 	}, nil
 }

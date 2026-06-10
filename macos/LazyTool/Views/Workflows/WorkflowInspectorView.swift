@@ -3,6 +3,7 @@ import SwiftUI
 public struct WorkflowInspectorView: View {
     public let workflow: Workflow?
     public let node: WorkflowNode?
+    public let llmProviders: [LLMProviderInfo]
     public let onUpdateWorkflowName: (String) -> Void
     public let onUpdateWorkflowDescription: (String) -> Void
     public let onUpdateNodeTitle: (String) -> Void
@@ -14,6 +15,7 @@ public struct WorkflowInspectorView: View {
     public init(
         workflow: Workflow? = nil,
         node: WorkflowNode?,
+        llmProviders: [LLMProviderInfo] = [],
         onUpdateWorkflowName: @escaping (String) -> Void = { _ in },
         onUpdateWorkflowDescription: @escaping (String) -> Void = { _ in },
         onUpdateNodeTitle: @escaping (String) -> Void = { _ in },
@@ -24,6 +26,7 @@ public struct WorkflowInspectorView: View {
     ) {
         self.workflow = workflow
         self.node = node
+        self.llmProviders = llmProviders
         self.onUpdateWorkflowName = onUpdateWorkflowName
         self.onUpdateWorkflowDescription = onUpdateWorkflowDescription
         self.onUpdateNodeTitle = onUpdateNodeTitle
@@ -95,6 +98,16 @@ public struct WorkflowInspectorView: View {
                     fields(for: node)
                 }
 
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("失败重试")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                    HStack(spacing: 8) {
+                        numberConfigField("最多重试次数", key: "retry_max", node: node, prompt: "0")
+                        numberConfigField("重试间隔(秒)", key: "retry_delay_seconds", node: node, prompt: "0")
+                    }
+                }
+
                 Divider()
 
                 Button(role: .destructive) {
@@ -155,11 +168,38 @@ public struct WorkflowInspectorView: View {
             configTextField("expression", node: node, prompt: "判断条件")
         case .triggerManual, .outputNotify:
             configTextField("note", node: node, prompt: "说明")
+        case .httpRequest:
+            configTextField("method", node: node, prompt: "GET")
+            configTextField("url", node: node, prompt: "https://api.example.com")
+            configTextField("body", node: node, prompt: "请求体")
+        case .switchMulti, .dataSet:
+            EmptyView()
+        case .delay:
+            configTextField("seconds", node: node, prompt: "5")
+        case .llmChat:
+            configTextField("provider", node: node, prompt: "模型服务")
+            configTextField("model", node: node, prompt: "模型")
+            configTextField("prompt", node: node, prompt: "提示词")
+        case .workflowCall:
+            configTextField("workflow_id", node: node, prompt: "workflow-...")
+        case .forEach:
+            configTextField("items", node: node, prompt: "[\"a\",\"b\"]")
         }
     }
 
     @ViewBuilder
     private func catalogConfigField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
+        if node.type == .llmChat, field.key == "provider" {
+            llmProviderField(field, node: node)
+        } else if node.type == .llmChat, field.key == "model" {
+            llmModelField(field, node: node)
+        } else {
+            standardConfigField(field, node: node)
+        }
+    }
+
+    @ViewBuilder
+    private func standardConfigField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
         let binding = Binding(
             get: { workflowJSONDisplayString(node.config[field.key]) },
             set: { onUpdateConfig(field.key, .string($0)) }
@@ -203,8 +243,116 @@ public struct WorkflowInspectorView: View {
                 TextField(field.prompt, text: binding)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
+            case .keyValue:
+                KeyValueEditor(value: node.config[field.key]) { object in
+                    onUpdateConfig(field.key, .object(object))
+                }
+                .id(node.id + "." + field.key)
             }
         }
+    }
+
+    // Dynamic provider picker for LLM nodes. Falls back to a free-text field when
+    // no providers are configured yet so the node is still editable offline.
+    @ViewBuilder
+    private func llmProviderField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
+        let current = workflowJSONDisplayString(node.config[field.key])
+        VStack(alignment: .leading, spacing: 5) {
+            configFieldLabel(field)
+            if llmProviders.isEmpty {
+                TextField(field.prompt, text: providerBinding(field, node: node))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+            } else {
+                Picker(field.label, selection: providerBinding(field, node: node)) {
+                    Text("默认 Agent 服务").tag("")
+                    ForEach(llmProviders) { provider in
+                        Text(provider.available ? provider.name : "\(provider.name)(未配置)")
+                            .tag(provider.name)
+                    }
+                    if !current.isEmpty && !llmProviders.contains(where: { $0.name == current }) {
+                        Text(current).tag(current)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func llmModelField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
+        let providerName = workflowJSONDisplayString(node.config["provider"])
+        let models = llmProviders.first { $0.name == providerName }?.models ?? []
+        let current = workflowJSONDisplayString(node.config[field.key])
+        VStack(alignment: .leading, spacing: 5) {
+            configFieldLabel(field)
+            if models.isEmpty {
+                TextField(field.prompt, text: modelBinding(field, node: node))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+            } else {
+                Picker(field.label, selection: modelBinding(field, node: node)) {
+                    Text("默认模型").tag("")
+                    ForEach(models, id: \.self) { model in
+                        Text(model).tag(model)
+                    }
+                    if !current.isEmpty && !models.contains(current) {
+                        Text(current).tag(current)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func providerBinding(_ field: WorkflowConfigField, node: WorkflowNode) -> Binding<String> {
+        Binding(
+            get: { workflowJSONDisplayString(node.config[field.key]) },
+            set: { onUpdateConfig(field.key, .string($0)) }
+        )
+    }
+
+    private func modelBinding(_ field: WorkflowConfigField, node: WorkflowNode) -> Binding<String> {
+        Binding(
+            get: { workflowJSONDisplayString(node.config[field.key]) },
+            set: { onUpdateConfig(field.key, .string($0)) }
+        )
+    }
+
+    @ViewBuilder
+    private func configFieldLabel(_ field: WorkflowConfigField) -> some View {
+        HStack(spacing: 3) {
+            Text(field.label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+            if field.required {
+                Text("*")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.warning)
+            }
+        }
+    }
+
+    private func numberConfigField(_ label: String, key: String, node: WorkflowNode, prompt: String) -> some View {
+        let binding = Binding(
+            get: { workflowJSONDisplayString(node.config[key]) },
+            set: { onUpdateConfig(key, .string($0)) }
+        )
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+            TextField(prompt, text: binding)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func configTextField(_ key: String, node: WorkflowNode, prompt: String) -> some View {
@@ -275,6 +423,13 @@ public struct WorkflowInspectorView: View {
         case .searchStep: return "搜索"
         case .humanConfirm: return "确认"
         case .outputNotify: return "通知"
+        case .httpRequest: return "HTTP"
+        case .switchMulti: return "多分支"
+        case .dataSet: return "变量"
+        case .delay: return "延时"
+        case .llmChat: return "LLM"
+        case .workflowCall: return "工作流"
+        case .forEach: return "循环"
         }
     }
 
@@ -308,5 +463,72 @@ func workflowJSONDisplayString(_ value: JSONValue?) -> String {
         return flag ? "true" : "false"
     case .object, .array, .null, .none:
         return ""
+    }
+}
+
+/// Editable key/value list backing config fields like HTTP headers. Local rows
+/// are seeded once from the incoming object; callers force a reset on node
+/// switch via `.id(...)`.
+private struct KeyValueEditor: View {
+    struct Row: Identifiable {
+        let id = UUID()
+        var key: String
+        var value: String
+    }
+
+    @State private var rows: [Row]
+    private let onChange: ([String: JSONValue]) -> Void
+
+    init(value: JSONValue?, onChange: @escaping ([String: JSONValue]) -> Void) {
+        self.onChange = onChange
+        if case let .object(object) = value {
+            _rows = State(initialValue: object
+                .sorted { $0.key < $1.key }
+                .map { Row(key: $0.key, value: workflowJSONDisplayString($0.value)) })
+        } else {
+            _rows = State(initialValue: [])
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach($rows) { $row in
+                HStack(spacing: 6) {
+                    TextField("Key", text: $row.key)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: row.key) { emit() }
+                    TextField("Value", text: $row.value)
+                        .textFieldStyle(.roundedBorder)
+                        .onChange(of: row.value) { emit() }
+                    Button {
+                        rows.removeAll { $0.id == row.id }
+                        emit()
+                    } label: {
+                        Image(systemName: "minus.circle")
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .font(.system(size: 12))
+            }
+            Button {
+                rows.append(Row(key: "", value: ""))
+            } label: {
+                Label("添加", systemImage: "plus")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+        }
+    }
+
+    private func emit() {
+        var object: [String: JSONValue] = [:]
+        for row in rows {
+            let key = row.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty { continue }
+            object[key] = .string(row.value)
+        }
+        onChange(object)
     }
 }

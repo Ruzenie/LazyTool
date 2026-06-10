@@ -18,6 +18,7 @@ public final class WorkflowViewModel {
     public var isSaving = false
     public var isStartingRun = false
     public var errorMessage: String?
+    public var llmProviders: [LLMProviderInfo] = []
 
     private let apiClient: APIClient
     private var workflowRunWatchTasks: [String: Task<Void, Never>] = [:]
@@ -26,6 +27,16 @@ public final class WorkflowViewModel {
 
     public init(apiClient: APIClient) {
         self.apiClient = apiClient
+    }
+
+    /// Loads configured model providers so LLM nodes can offer a provider/model
+    /// picker. Failures are non-fatal — the inspector falls back to text fields.
+    @MainActor
+    public func loadLLMProviders() async {
+        guard llmProviders.isEmpty else { return }
+        if let providers = try? await apiClient.fetchProviders() {
+            llmProviders = providers
+        }
     }
 
     deinit {
@@ -330,6 +341,47 @@ public final class WorkflowViewModel {
         previewPlan = nil
     }
 
+    @discardableResult
+    public func connectNodes(from sourceID: String, to targetID: String) -> Bool {
+        guard sourceID != targetID else { return false }
+        guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }) else { return false }
+        let nodes = workflows[workflowIndex].nodes
+        guard nodes.contains(where: { $0.id == sourceID }), nodes.contains(where: { $0.id == targetID }) else { return false }
+        let exists = workflows[workflowIndex].edges.contains {
+            $0.sourceNodeID == sourceID && $0.targetNodeID == targetID
+        }
+        guard !exists else { return false }
+        workflows[workflowIndex].edges.append(WorkflowEdge(
+            id: "edge-\(sourceID)-\(targetID)",
+            sourceNodeID: sourceID,
+            targetNodeID: targetID
+        ))
+        workflows[workflowIndex].updatedAt = Date()
+        previewPlan = nil
+        return true
+    }
+
+    @discardableResult
+    public func removeEdge(id edgeID: String) -> Bool {
+        guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }) else { return false }
+        let before = workflows[workflowIndex].edges.count
+        workflows[workflowIndex].edges.removeAll { $0.id == edgeID }
+        guard workflows[workflowIndex].edges.count != before else { return false }
+        workflows[workflowIndex].updatedAt = Date()
+        previewPlan = nil
+        return true
+    }
+
+    @discardableResult
+    public func updateEdgeLabel(id edgeID: String, label: String) -> Bool {
+        guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }),
+              let edgeIndex = workflows[workflowIndex].edges.firstIndex(where: { $0.id == edgeID }) else { return false }
+        workflows[workflowIndex].edges[edgeIndex].label = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        workflows[workflowIndex].updatedAt = Date()
+        previewPlan = nil
+        return true
+    }
+
     public func duplicateSelectedWorkflow() {
         guard var workflow = selectedWorkflow else { return }
         workflow.id = "workflow-copy-\(UUID().uuidString)"
@@ -598,6 +650,20 @@ public final class WorkflowViewModel {
             return WorkflowNode(id: "node-confirm-\(suffix)", type: type, title: "人工确认", summary: "执行前由用户确认", position: position, status: .ready, config: ["message": .string("")])
         case .outputNotify:
             return WorkflowNode(id: "node-output-\(suffix)", type: type, title: "通知输出", summary: "展示或发送结果", position: position, status: .ready, config: ["note": .string("")])
+        case .httpRequest:
+            return WorkflowNode(id: "node-http-\(suffix)", type: type, title: "HTTP 请求", summary: "调用外部 HTTP/REST 接口", position: position, status: .needsConfig, config: ["method": .string("GET"), "url": .string("")])
+        case .switchMulti:
+            return WorkflowNode(id: "node-switch-\(suffix)", type: type, title: "多分支", summary: "按多个条件选择分支", position: position, status: .ready, config: ["cases": .object([:])])
+        case .dataSet:
+            return WorkflowNode(id: "node-set-\(suffix)", type: type, title: "变量赋值", summary: "设置可被下游引用的变量", position: position, status: .ready, config: ["assignments": .object([:])])
+        case .delay:
+            return WorkflowNode(id: "node-delay-\(suffix)", type: type, title: "延时等待", summary: "等待指定秒数后继续", position: position, status: .ready, config: ["seconds": .string("5")])
+        case .llmChat:
+            return WorkflowNode(id: "node-llm-\(suffix)", type: type, title: "LLM 对话", summary: "调用大模型生成内容", position: position, status: .needsConfig, config: ["prompt": .string("")])
+        case .workflowCall:
+            return WorkflowNode(id: "node-workflow-call-\(suffix)", type: type, title: "调用工作流", summary: "运行另一个工作流并返回结果", position: position, status: .needsConfig, config: ["workflow_id": .string("")])
+        case .forEach:
+            return WorkflowNode(id: "node-foreach-\(suffix)", type: type, title: "For Each", summary: "展开数组供下游处理", position: position, status: .needsConfig, config: ["items": .string("")])
         }
     }
 

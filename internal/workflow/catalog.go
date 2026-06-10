@@ -11,6 +11,8 @@ const (
 	ExecutionTool       ExecutionKind = "tool"
 	ExecutionAgent      ExecutionKind = "agent"
 	ExecutionAppAction  ExecutionKind = "app_action"
+	ExecutionHTTP       ExecutionKind = "http"
+	ExecutionLLM        ExecutionKind = "llm"
 	ExecutionOutput     ExecutionKind = "output"
 )
 
@@ -27,14 +29,23 @@ type NodeTemplate struct {
 
 var catalogTemplates = []NodeTemplate{
 	{ID: "trigger.manual", Category: "trigger", NodeType: NodeTriggerManual, Title: "手动开始", Summary: "手动触发这个工作流", Execution: ExecutionTrigger},
+	{ID: "trigger.webhook", Category: "trigger", NodeType: NodeTriggerManual, Title: "Webhook 触发", Summary: "通过 HTTP POST 触发这个工作流", Execution: ExecutionTrigger},
+	{ID: "trigger.cron", Category: "trigger", NodeType: NodeTriggerManual, Title: "定时触发", Summary: "由外部调度器按 cron 表达式触发", RequiredFields: []string{"cron"}, Execution: ExecutionTrigger},
 	{ID: "control.condition", Category: "control", NodeType: NodeConditionIf, Title: "条件判断", Summary: "根据条件选择下一步", RequiredFields: []string{"expression"}, Execution: ExecutionControl},
 	{ID: "control.human_confirm", Category: "control", NodeType: NodeHumanConfirm, Title: "人工确认", Summary: "执行前由用户确认", RequiredFields: []string{"message"}, Execution: ExecutionControl},
+	{ID: "control.switch", Category: "control", NodeType: NodeSwitch, Title: "多分支", Summary: "按多个条件选择分支", Execution: ExecutionControl},
+	{ID: "control.delay", Category: "control", NodeType: NodeDelay, Title: "延时等待", Summary: "等待指定秒数后继续", RequiredFields: []string{"seconds"}, Execution: ExecutionControl},
+	{ID: "control.foreach", Category: "control", NodeType: NodeForEach, Title: "For Each", Summary: "展开数组供下游处理", RequiredFields: []string{"items"}, Execution: ExecutionControl},
+	{ID: "data.set", Category: "data", NodeType: NodeDataSet, Title: "变量赋值", Summary: "设置可被下游引用的变量", Execution: ExecutionTool},
+	{ID: "llm.chat", Category: "ai", NodeType: NodeLLM, Title: "LLM 对话", Summary: "调用大模型生成内容", RequiredFields: []string{"prompt"}, Execution: ExecutionLLM},
+	{ID: "workflow.call", Category: "workflow", NodeType: NodeWorkflowCall, Title: "调用工作流", Summary: "运行另一个工作流并返回结果", RequiredFields: []string{"workflow_id"}, Execution: ExecutionControl},
 	{ID: "macos.open_app", Category: "macos", NodeType: NodeAutomationAction, Title: "打开应用", Summary: "打开指定 macOS 应用", RequiredFields: []string{"capability", "target"}, Execution: ExecutionAutomation},
 	{ID: "macos.read_frontmost_context", Category: "macos", NodeType: NodeAutomationAction, Title: "读取前台上下文", Summary: "读取当前前台应用和窗口信息", RequiredFields: []string{"capability"}, Execution: ExecutionTool},
 	{ID: "browser.open_url", Category: "browser", NodeType: NodeAutomationAction, Title: "打开 URL", Summary: "在浏览器打开指定链接", RequiredFields: []string{"capability", "url"}, Execution: ExecutionAutomation},
 	{ID: "shortcut.run", Category: "macos", NodeType: NodeAutomationAction, Title: "运行快捷指令", Summary: "运行指定 macOS 快捷指令", RequiredFields: []string{"capability"}, RequiredAny: [][]string{{"target", "shortcut"}}, Execution: ExecutionAutomation},
 	{ID: "search.local", Category: "search", NodeType: NodeSearchStep, Title: "本地检索", Summary: "检索 LazyTool 和本机内容", RequiredFields: []string{"query"}, Execution: ExecutionTool},
 	{ID: "search.web", Category: "search", NodeType: NodeSearchStep, Title: "联网调研", Summary: "联网检索并综合回答", RequiredFields: []string{"query"}, Execution: ExecutionTool},
+	{ID: "http.request", Category: "integration", NodeType: NodeHTTPRequest, Title: "HTTP 请求", Summary: "调用外部 HTTP/REST 接口", RequiredFields: []string{"method", "url"}, Execution: ExecutionHTTP},
 	{ID: "agent.codex", Category: "development", NodeType: NodeAgentStep, Title: "Codex", Summary: "用 Codex 执行开发任务", RequiredFields: []string{"executor", "prompt"}, Execution: ExecutionAgent},
 	{ID: "agent.claude_code", Category: "development", NodeType: NodeAgentStep, Title: "Claude Code", Summary: "用 Claude Code 执行开发任务", RequiredFields: []string{"executor", "prompt"}, Execution: ExecutionAgent},
 	{ID: "agent.opencode", Category: "development", NodeType: NodeAgentStep, Title: "OpenCode", Summary: "用 OpenCode 执行开发任务", RequiredFields: []string{"executor", "prompt"}, Execution: ExecutionAgent},
@@ -77,6 +88,20 @@ func TemplateForNode(node Node) (NodeTemplate, bool) {
 			return tmpl, true
 		}
 		return templateForInternalAction(configString(node.Config, "internal_action"))
+	case NodeHTTPRequest:
+		return TemplateByID("http.request")
+	case NodeSwitch:
+		return TemplateByID("control.switch")
+	case NodeDataSet:
+		return TemplateByID("data.set")
+	case NodeDelay:
+		return TemplateByID("control.delay")
+	case NodeLLM:
+		return TemplateByID("llm.chat")
+	case NodeWorkflowCall:
+		return TemplateByID("workflow.call")
+	case NodeForEach:
+		return TemplateByID("control.foreach")
 	case NodeAgentStep:
 		switch configString(node.Config, "executor") {
 		case "codex":

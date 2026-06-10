@@ -4,6 +4,7 @@ public struct WorkflowCanvasView: View {
     @Bindable public var viewModel: WorkflowViewModel
     @State private var canvasState = WorkflowCanvasState()
     @State private var isInspectorVisible = false
+    @State private var showAddNodeSheet = false
     private let inspectorToolbarAvoidance: CGFloat = 374
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
@@ -34,6 +35,19 @@ public struct WorkflowCanvasView: View {
             }
         }
         .background(Theme.workspace)
+        .sheet(isPresented: $showAddNodeSheet) {
+            WorkflowAddNodeSheet { template in
+                viewModel.addNode(template: template)
+                showAddNodeSheet = false
+                viewModel.selectNode(viewModel.selectedNodeID)
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isInspectorVisible = viewModel.selectedNodeID != nil
+                }
+            }
+        }
+        .task {
+            await viewModel.loadLLMProviders()
+        }
         .onChange(of: viewModel.selectedWorkflowID) { _, _ in
             isInspectorVisible = false
         }
@@ -63,6 +77,9 @@ public struct WorkflowCanvasView: View {
                             let phase = timeline.date.timeIntervalSinceReferenceDate
                                 .truncatingRemainder(dividingBy: 1.6) * 24
                             drawEdges(context: context, workflow: workflow, animationPhase: phase)
+                            if let pending = canvasState.pendingConnection {
+                                drawPendingConnection(context: context, workflow: workflow, pending: pending)
+                            }
                         }
                     }
                     .allowsHitTesting(false)
@@ -75,6 +92,7 @@ public struct WorkflowCanvasView: View {
                     ForEach(workflow.nodes) { node in
                         let point = canvasState.screenPoint(for: node.position)
                         let runNode = selectedRunNode(for: node.id)
+                        let portOffset = (WorkflowCanvasState.nodeSize.width / 2) * canvasState.zoomScale
                         WorkflowNodeView(
                             node: node,
                             isSelected: node.id == viewModel.selectedNodeID,
@@ -91,7 +109,28 @@ public struct WorkflowCanvasView: View {
                                     isInspectorVisible = true
                                 }
                             }
+
+                        connectionPort(for: node, isTarget: canvasState.pendingConnection?.targetNodeID == node.id)
+                            .position(x: point.x + portOffset, y: point.y)
                     }
+
+                    ForEach(workflow.edges) { edge in
+                        if let point = edgeDeletePoint(edge: edge, workflow: workflow) {
+                            edgeControl(edge: edge)
+                                .position(point)
+                        }
+                    }
+
+                    VStack {
+                        Spacer()
+                        HStack(alignment: .bottom) {
+                            minimap(workflow: workflow, canvasSize: proxy.size)
+                                .padding(.leading, 18)
+                                .padding(.bottom, 18)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .allowsHitTesting(false)
 
                     VStack {
                         Spacer()
@@ -144,18 +183,8 @@ public struct WorkflowCanvasView: View {
             }
             .disabled(viewModel.selectedWorkflow == nil)
 
-            Menu {
-                ForEach(WorkflowNodeCatalog.categories) { category in
-                    Section(category.title) {
-                        ForEach(category.templates) { template in
-                            Button {
-                                viewModel.addNode(template: template)
-                            } label: {
-                                Label(template.title, systemImage: template.icon)
-                            }
-                        }
-                    }
-                }
+            Button {
+                showAddNodeSheet = true
             } label: {
                 Label("添加", systemImage: "plus")
             }
@@ -245,6 +274,7 @@ public struct WorkflowCanvasView: View {
             WorkflowInspectorView(
                 workflow: viewModel.selectedWorkflow,
                 node: viewModel.selectedNode,
+                llmProviders: viewModel.llmProviders,
                 onUpdateWorkflowName: { name in
                     viewModel.updateSelectedWorkflowName(name)
                 },
@@ -295,8 +325,147 @@ public struct WorkflowCanvasView: View {
                 onNodeDrag(node.id, clampedPosition)
             }
             .onEnded { _ in
+                if let current = viewModel.selectedWorkflow?.nodes.first(where: { $0.id == node.id })?.position {
+                    let snapped = canvasState.snapped(current)
+                    viewModel.updateNodePosition(nodeID: node.id, position: snapped)
+                    onNodeDrag(node.id, snapped)
+                }
                 canvasState.activeNodeDrag = nil
             }
+    }
+
+    private func connectionPort(for node: WorkflowNode, isTarget: Bool) -> some View {
+        Circle()
+            .fill(isTarget ? Theme.success : Theme.primary)
+            .frame(width: 11, height: 11)
+            .overlay {
+                Circle().stroke(Color.white.opacity(0.92), lineWidth: 1.5)
+            }
+            .shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+            .opacity(0.92)
+            .contentShape(Circle().inset(by: -6))
+            .gesture(connectionPortGesture(for: node))
+            .help("从这里拖拽以连接到另一个节点")
+    }
+
+    private func connectionPortGesture(for node: WorkflowNode) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                let start = portPoint(for: node)
+                let current = CGPoint(
+                    x: start.x + value.translation.width,
+                    y: start.y + value.translation.height
+                )
+                let nodes = viewModel.selectedWorkflow?.nodes ?? []
+                let hovered = canvasState.nodeID(at: current, among: nodes)
+                canvasState.pendingConnection = PendingConnection(
+                    sourceNodeID: node.id,
+                    currentPoint: current,
+                    targetNodeID: hovered == node.id ? nil : hovered
+                )
+            }
+            .onEnded { _ in
+                if let pending = canvasState.pendingConnection, let target = pending.targetNodeID {
+                    viewModel.connectNodes(from: pending.sourceNodeID, to: target)
+                }
+                canvasState.pendingConnection = nil
+            }
+    }
+
+    private func portPoint(for node: WorkflowNode) -> CGPoint {
+        let center = canvasState.screenPoint(for: node.position)
+        let half = (WorkflowCanvasState.nodeSize.width / 2) * canvasState.zoomScale
+        return CGPoint(x: center.x + half, y: center.y)
+    }
+
+    private func edgeDeletePoint(edge: WorkflowEdge, workflow: Workflow) -> CGPoint? {
+        guard let source = workflow.nodes.first(where: { $0.id == edge.sourceNodeID }),
+              let target = workflow.nodes.first(where: { $0.id == edge.targetNodeID }) else { return nil }
+        let sourceCenter = canvasState.screenPoint(for: source.position)
+        let targetCenter = canvasState.screenPoint(for: target.position)
+        let halfNodeWidth = (WorkflowCanvasState.nodeSize.width / 2) * canvasState.zoomScale
+        return CGPoint(
+            x: (sourceCenter.x + halfNodeWidth + targetCenter.x - halfNodeWidth) / 2,
+            y: (sourceCenter.y + targetCenter.y) / 2
+        )
+    }
+
+    private func edgeControl(edge: WorkflowEdge) -> some View {
+        HStack(spacing: 4) {
+            TextField("label", text: Binding(
+                get: { currentEdgeLabel(edge.id) },
+                set: { viewModel.updateEdgeLabel(id: edge.id, label: $0) }
+            ))
+            .textFieldStyle(.plain)
+            .font(.system(size: 9, weight: .medium))
+            .frame(width: 48)
+            .multilineTextAlignment(.center)
+            .help("分支标签: true/false/default 或自定义 switch case")
+
+            Button {
+                viewModel.removeEdge(id: edge.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 7, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 13, height: 13)
+                    .background(Theme.danger.opacity(0.9), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("删除连线")
+        }
+        .padding(.horizontal, 5)
+        .padding(.vertical, 3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay {
+            Capsule().stroke(Theme.separator.opacity(0.45), lineWidth: Theme.hairline)
+        }
+        .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
+    }
+
+    private func currentEdgeLabel(_ edgeID: String) -> String {
+        viewModel.selectedWorkflow?.edges.first(where: { $0.id == edgeID })?.label ?? ""
+    }
+
+    private func minimap(workflow: Workflow, canvasSize: CGSize) -> some View {
+        let size = CGSize(width: 150, height: 104)
+        let bounds = WorkflowCanvasState.nodesBounds(workflow.nodes)
+        let transform = WorkflowCanvasState.minimapTransform(bounds: bounds, size: size)
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.ultraThinMaterial)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Theme.separator.opacity(0.5), lineWidth: Theme.hairline)
+            ForEach(workflow.edges) { edge in
+                if let source = workflow.nodes.first(where: { $0.id == edge.sourceNodeID }),
+                   let target = workflow.nodes.first(where: { $0.id == edge.targetNodeID }) {
+                    Path { path in
+                        path.move(to: WorkflowCanvasState.minimapPoint(for: source.position, scale: transform.scale, offset: transform.offset))
+                        path.addLine(to: WorkflowCanvasState.minimapPoint(for: target.position, scale: transform.scale, offset: transform.offset))
+                    }
+                    .stroke(Theme.textTertiary.opacity(0.35), lineWidth: 1)
+                }
+            }
+            ForEach(workflow.nodes) { node in
+                let point = WorkflowCanvasState.minimapPoint(for: node.position, scale: transform.scale, offset: transform.offset)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(node.id == viewModel.selectedNodeID ? Theme.primary : Theme.textSecondary.opacity(0.65))
+                    .frame(width: max(6, WorkflowCanvasState.nodeSize.width * transform.scale), height: max(4, WorkflowCanvasState.nodeSize.height * transform.scale))
+                    .position(point)
+            }
+            let viewport = CGRect(
+                x: (-canvasState.panOffset.width / canvasState.zoomScale) * transform.scale + transform.offset.x,
+                y: (-canvasState.panOffset.height / canvasState.zoomScale) * transform.scale + transform.offset.y,
+                width: (canvasSize.width / canvasState.zoomScale) * transform.scale,
+                height: (canvasSize.height / canvasState.zoomScale) * transform.scale
+            )
+            Rectangle()
+                .stroke(Theme.primary.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                .frame(width: max(8, viewport.width), height: max(8, viewport.height))
+                .position(x: viewport.midX, y: viewport.midY)
+        }
+        .frame(width: size.width, height: size.height)
+        .opacity(workflow.nodes.isEmpty ? 0 : 1)
     }
 
     private var canvasPanGesture: some Gesture {
@@ -374,6 +543,30 @@ public struct WorkflowCanvasView: View {
             )
             drawArrowhead(context: context, at: targetPoint, color: lineColor.opacity(isActive || isBlocked ? 0.86 : 0.5))
         }
+    }
+
+    private func drawPendingConnection(context: GraphicsContext, workflow: Workflow, pending: PendingConnection) {
+        guard let source = workflow.nodes.first(where: { $0.id == pending.sourceNodeID }) else { return }
+        let sourceCenter = canvasState.screenPoint(for: source.position)
+        let half = (WorkflowCanvasState.nodeSize.width / 2) * canvasState.zoomScale
+        let start = CGPoint(x: sourceCenter.x + half, y: sourceCenter.y)
+        let end = pending.currentPoint
+        let controlOffset = max(56, abs(end.x - start.x) * 0.42)
+
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(
+            to: end,
+            control1: CGPoint(x: start.x + controlOffset, y: start.y),
+            control2: CGPoint(x: end.x - controlOffset, y: end.y)
+        )
+        let color = pending.targetNodeID != nil ? Theme.success : Theme.primary
+        context.stroke(
+            path,
+            with: .color(color.opacity(0.9)),
+            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [5, 6])
+        )
+        drawArrowhead(context: context, at: end, color: color.opacity(0.9))
     }
 
     private func drawArrowhead(context: GraphicsContext, at point: CGPoint, color: Color) {

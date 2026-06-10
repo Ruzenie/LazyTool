@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,9 @@ func (s *Server) workflowExecutorRegistry() workflow.ExecutorRegistry {
 		workflow.NodeAgentStep:        workflow.NodeExecutorFunc(s.executeWorkflowAgentNode),
 		workflow.NodeHumanConfirm:     workflow.NewHumanConfirmExecutor(),
 		workflow.NodeAutomationAction: workflow.NodeExecutorFunc(s.executeWorkflowAutomationNode),
+		workflow.NodeHTTPRequest:      workflow.NewHTTPRequestExecutor(nil),
+		workflow.NodeLLM:              workflow.NodeExecutorFunc(s.executeWorkflowLLMNode),
+		workflow.NodeWorkflowCall:     workflow.NodeExecutorFunc(s.executeWorkflowCallNode),
 	}
 }
 
@@ -305,6 +309,221 @@ func (s *Server) executeWorkflowAgentNode(ctx context.Context, req workflow.Node
 	}
 }
 
+func (s *Server) executeWorkflowLLMNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil || s.llmClient == nil {
+		return nil, errString("llm client is not configured")
+	}
+
+	prompt := workflowNodeConfigString(req, "prompt")
+	if prompt == "" {
+		return nil, errString("prompt is required")
+	}
+	system := workflowNodeConfigString(req, "system")
+	provider := workflowNodeConfigString(req, "provider")
+	model := workflowNodeConfigString(req, "model")
+
+	// Fall back to the configured default agent provider/model when the node
+	// does not pin its own.
+	s.cfgMu.RLock()
+	cfg := s.cfg
+	s.cfgMu.RUnlock()
+	if provider == "" && cfg != nil {
+		if name, _, defaultModel := configuredAgentProvider(cfg.Agent, cfg.Providers); name != "" {
+			provider = name
+			if model == "" {
+				model = defaultModel
+			}
+		}
+	}
+	if provider == "" {
+		return nil, errString("provider is required (configure a default agent provider or set one on the node)")
+	}
+
+	maxTokens := 800
+	if n := workflowNodeConfigInt(req, "max_tokens"); n > 0 {
+		maxTokens = n
+	}
+
+	emitNodeLog(emit, fmt.Sprintf("calling %s/%s", provider, firstNonEmpty(model, "default")), map[string]any{
+		"provider": provider,
+		"model":    model,
+	})
+
+	text, err := s.llmClient.Chat(ctx, provider, model, system, prompt, maxTokens)
+	if err != nil {
+		return nil, err
+	}
+	return workflow.NodeOutput{
+		"text":     text,
+		"content":  text,
+		"answer":   text,
+		"provider": provider,
+		"model":    model,
+	}, nil
+}
+
+func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, errString("server is not configured")
+	}
+	targetWorkflowID := workflowNodeConfigString(req, "workflow_id")
+	if targetWorkflowID == "" {
+		return nil, errString("workflow_id is required")
+	}
+	currentWorkflowID := workflowContextString(req.Context, "workflow.id")
+	callStack := workflowCallStack(req.Context, currentWorkflowID)
+	if workflowCallStackContains(callStack, targetWorkflowID) {
+		return nil, fmt.Errorf("workflow call cycle detected: %s -> %s", strings.Join(callStack, " -> "), targetWorkflowID)
+	}
+	wf, ok, err := s.GetWorkflow(ctx, targetWorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("workflow %q not found", targetWorkflowID)
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return nil, err
+	}
+	childInput := workflowCallChildInput(req.Context, append(callStack, targetWorkflowID))
+	childRun := store.CreateRun(workflow.CreateRunRequest{Workflow: wf, Trigger: workflow.RunTriggerSubWorkflow, Input: childInput})
+	store.AppendEvent(childRun.ID, workflow.RunEvent{Type: workflow.RunEventRunQueued, Payload: map[string]any{
+		"workflow_id":    targetWorkflowID,
+		"parent_run_id":  req.RunID,
+		"parent_node_id": req.Node.ID,
+	}})
+	emitNodeLog(emit, "created child workflow run "+childRun.ID, map[string]any{"child_run_id": childRun.ID})
+	engine := workflow.NewRunEngine(store, s.workflowExecutorRegistry())
+	if err := engine.Run(ctx, childRun.ID); err != nil {
+		if snapshot, ok := store.GetRun(childRun.ID); ok {
+			return nil, fmt.Errorf("child workflow %q failed with status %q: %s", targetWorkflowID, snapshot.Status, firstNonEmpty(snapshot.Error, err.Error()))
+		}
+		return nil, err
+	}
+	snapshot, ok := store.GetRun(childRun.ID)
+	if !ok {
+		return nil, fmt.Errorf("child workflow run %q not found", childRun.ID)
+	}
+	return workflow.NodeOutput{
+		"child_run_id": childRun.ID,
+		"workflow_id":  targetWorkflowID,
+		"status":       string(snapshot.Status),
+		"succeeded":    snapshot.Status == workflow.RunStatusSucceeded,
+		"summary":      snapshot.Summary,
+		"nodes":        workflowCallNodeOutputs(snapshot),
+	}, nil
+}
+
+func workflowContextString(ctx map[string]any, path string) string {
+	if ctx == nil || strings.TrimSpace(path) == "" {
+		return ""
+	}
+	var current any = ctx
+	for _, part := range strings.Split(path, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return ""
+		}
+		current = m[part]
+	}
+	text, _ := current.(string)
+	return strings.TrimSpace(text)
+}
+
+func workflowCallStack(ctx map[string]any, currentWorkflowID string) []string {
+	stack := []string{}
+	if value, ok := workflowContextValueForAPI(ctx, "input.__workflow_call_stack"); ok {
+		switch typed := value.(type) {
+		case []any:
+			for _, item := range typed {
+				if text := strings.TrimSpace(fmt.Sprint(item)); text != "" {
+					stack = append(stack, text)
+				}
+			}
+		case []string:
+			for _, item := range typed {
+				if text := strings.TrimSpace(item); text != "" {
+					stack = append(stack, text)
+				}
+			}
+		}
+	}
+	if currentWorkflowID != "" && !workflowCallStackContains(stack, currentWorkflowID) {
+		stack = append(stack, currentWorkflowID)
+	}
+	return stack
+}
+
+func workflowCallStackContains(stack []string, workflowID string) bool {
+	workflowID = strings.TrimSpace(workflowID)
+	if workflowID == "" {
+		return false
+	}
+	for _, item := range stack {
+		if item == workflowID {
+			return true
+		}
+	}
+	return false
+}
+
+func workflowCallChildInput(ctx map[string]any, stack []string) map[string]any {
+	input := map[string]any{}
+	if value, ok := workflowContextValueForAPI(ctx, "input"); ok {
+		if existing, ok := value.(map[string]any); ok {
+			for key, item := range existing {
+				if key != "__workflow_call_stack" {
+					input[key] = item
+				}
+			}
+		}
+	}
+	items := make([]any, len(stack))
+	for i, item := range stack {
+		items[i] = item
+	}
+	input["__workflow_call_stack"] = items
+	return input
+}
+
+func workflowContextValueForAPI(ctx map[string]any, path string) (any, bool) {
+	if ctx == nil || strings.TrimSpace(path) == "" {
+		return nil, false
+	}
+	var current any = ctx
+	for _, part := range strings.Split(path, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		value, ok := m[part]
+		if !ok {
+			return nil, false
+		}
+		current = value
+	}
+	return current, true
+}
+
+func workflowCallNodeOutputs(run workflow.Run) map[string]any {
+	out := map[string]any{}
+	for _, node := range run.Nodes {
+		out[node.NodeID] = map[string]any{
+			"status": string(node.Status),
+			"output": node.Output,
+			"error":  node.Error,
+		}
+	}
+	return out
+}
+
 func lastAgentResultText(session agenthost.SessionSnapshot) string {
 	for index := len(session.Messages) - 1; index >= 0; index-- {
 		message := session.Messages[index]
@@ -336,6 +555,18 @@ func workflowNodeConfigString(req workflow.NodeExecuteRequest, key string) strin
 		}
 	}
 	return payloadString(req.Node.Config, key)
+}
+
+func workflowNodeConfigInt(req workflow.NodeExecuteRequest, key string) int {
+	raw := strings.TrimSpace(workflowNodeConfigString(req, key))
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+	return n
 }
 
 func workflowAutomationParameters(input map[string]any) map[string]string {

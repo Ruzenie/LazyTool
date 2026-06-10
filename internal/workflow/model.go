@@ -27,6 +27,13 @@ const (
 	NodeSearchStep       NodeType = "search.step"
 	NodeHumanConfirm     NodeType = "human.confirm"
 	NodeOutputNotify     NodeType = "output.notify"
+	NodeHTTPRequest      NodeType = "http.request"
+	NodeSwitch           NodeType = "switch.multi"
+	NodeDataSet          NodeType = "data.set"
+	NodeDelay            NodeType = "control.delay"
+	NodeLLM              NodeType = "llm.chat"
+	NodeWorkflowCall     NodeType = "workflow.call"
+	NodeForEach          NodeType = "workflow.foreach"
 )
 
 type NodeStatus string

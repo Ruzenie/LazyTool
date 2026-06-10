@@ -6,25 +6,43 @@ public struct WorkflowCanvasState: Equatable {
     public static let maxZoom = 1.8
     public static let zoomStep = 0.12
     public static let nodeSize = CGSize(width: 190, height: 120)
+    public static let gridSize: Double = 16
 
     public var panOffset: CGSize
     public var zoomScale: Double
     public var activeNodeDrag: ActiveNodeDrag?
     public var activePanDrag: ActivePanDrag?
     public var activeZoomStart: Double?
+    public var pendingConnection: PendingConnection?
 
     public init(
         panOffset: CGSize = .zero,
         zoomScale: Double = 1,
         activeNodeDrag: ActiveNodeDrag? = nil,
         activePanDrag: ActivePanDrag? = nil,
-        activeZoomStart: Double? = nil
+        activeZoomStart: Double? = nil,
+        pendingConnection: PendingConnection? = nil
     ) {
         self.panOffset = panOffset
         self.zoomScale = Self.clampZoom(zoomScale)
         self.activeNodeDrag = activeNodeDrag
         self.activePanDrag = activePanDrag
         self.activeZoomStart = activeZoomStart
+        self.pendingConnection = pendingConnection
+    }
+
+    /// Returns the id of the node whose (scaled) rect contains the given screen
+    /// point, used to resolve the drop target while dragging a connection.
+    public func nodeID(at point: CGPoint, among nodes: [WorkflowNode], nodeSize: CGSize = Self.nodeSize) -> String? {
+        let halfWidth = nodeSize.width * zoomScale / 2
+        let halfHeight = nodeSize.height * zoomScale / 2
+        for node in nodes {
+            let center = screenPoint(for: node.position)
+            if abs(point.x - center.x) <= halfWidth && abs(point.y - center.y) <= halfHeight {
+                return node.id
+            }
+        }
+        return nil
     }
 
     public func screenPoint(for position: WorkflowPosition) -> CGPoint {
@@ -67,6 +85,16 @@ public struct WorkflowCanvasState: Equatable {
         CGSize(width: start.width + translation.width, height: start.height + translation.height)
     }
 
+    /// Snaps a workflow position to the alignment grid, used when a node drag
+    /// ends so layouts stay tidy.
+    public func snapped(_ position: WorkflowPosition, grid: Double = WorkflowCanvasState.gridSize) -> WorkflowPosition {
+        guard grid > 0 else { return position }
+        return WorkflowPosition(
+            x: (position.x / grid).rounded() * grid,
+            y: (position.y / grid).rounded() * grid
+        )
+    }
+
     public func zoomScale(start: Double, magnification: Double) -> Double {
         Self.clampZoom(start * magnification)
     }
@@ -95,6 +123,46 @@ public struct WorkflowCanvasState: Equatable {
         min(max(value, minZoom), maxZoom)
     }
 
+    /// Bounding box of all nodes in workflow space, expanded by half a node so
+    /// node bodies sit fully inside it. Used to lay out the minimap.
+    public static func nodesBounds(_ nodes: [WorkflowNode], nodeSize: CGSize = nodeSize) -> CGRect {
+        guard let first = nodes.first else { return .zero }
+        var minX = first.position.x
+        var minY = first.position.y
+        var maxX = first.position.x
+        var maxY = first.position.y
+        for node in nodes {
+            minX = Swift.min(minX, node.position.x)
+            minY = Swift.min(minY, node.position.y)
+            maxX = Swift.max(maxX, node.position.x)
+            maxY = Swift.max(maxY, node.position.y)
+        }
+        return CGRect(
+            x: minX - nodeSize.width / 2,
+            y: minY - nodeSize.height / 2,
+            width: (maxX - minX) + nodeSize.width,
+            height: (maxY - minY) + nodeSize.height
+        )
+    }
+
+    /// Uniform scale + offset that fits `bounds` (workflow space) centered inside
+    /// a minimap of `size`, leaving `padding` on every edge.
+    public static func minimapTransform(bounds: CGRect, size: CGSize, padding: Double = 8) -> (scale: Double, offset: CGPoint) {
+        guard bounds.width > 0, bounds.height > 0, size.width > 2 * padding, size.height > 2 * padding else {
+            return (1, CGPoint(x: padding, y: padding))
+        }
+        let usableWidth = size.width - 2 * padding
+        let usableHeight = size.height - 2 * padding
+        let scale = Swift.min(usableWidth / bounds.width, usableHeight / bounds.height)
+        let offsetX = padding + (usableWidth - bounds.width * scale) / 2 - bounds.minX * scale
+        let offsetY = padding + (usableHeight - bounds.height * scale) / 2 - bounds.minY * scale
+        return (scale, CGPoint(x: offsetX, y: offsetY))
+    }
+
+    public static func minimapPoint(for position: WorkflowPosition, scale: Double, offset: CGPoint) -> CGPoint {
+        CGPoint(x: position.x * scale + offset.x, y: position.y * scale + offset.y)
+    }
+
     private static func clamp(_ value: Double, lower: Double, upper: Double) -> Double {
         guard lower <= upper else {
             return (lower + upper) / 2
@@ -118,5 +186,18 @@ public struct ActivePanDrag: Equatable {
 
     public init(startOffset: CGSize) {
         self.startOffset = startOffset
+    }
+}
+
+/// In-flight edge being dragged from a node's output port to a target node.
+public struct PendingConnection: Equatable {
+    public let sourceNodeID: String
+    public var currentPoint: CGPoint
+    public var targetNodeID: String?
+
+    public init(sourceNodeID: String, currentPoint: CGPoint, targetNodeID: String? = nil) {
+        self.sourceNodeID = sourceNodeID
+        self.currentPoint = currentPoint
+        self.targetNodeID = targetNodeID
     }
 }

@@ -5,6 +5,7 @@ public enum WorkflowConfigFieldKind: String, Codable, Equatable {
     case multiline
     case picker
     case number
+    case keyValue
 }
 
 public struct WorkflowConfigOption: Identifiable, Codable, Equatable {
@@ -129,6 +130,26 @@ public enum WorkflowNodeCatalog {
                 summary: "手动触发这个工作流",
                 icon: "play.circle",
                 fields: []
+            ),
+            template(
+                id: "trigger.webhook",
+                categoryID: "trigger",
+                nodeType: .triggerManual,
+                title: "Webhook 触发",
+                summary: "HTTP POST /api/workflows/{id}/webhook 触发,输入可用 {{input.xxx}} 引用",
+                icon: "link.circle",
+                fields: []
+            ),
+            template(
+                id: "trigger.cron",
+                categoryID: "trigger",
+                nodeType: .triggerManual,
+                title: "定时触发",
+                summary: "外部调度器按 cron 表达式 POST /api/workflows/{id}/cron 触发",
+                icon: "calendar.badge.clock",
+                defaults: ["cron": .string("0 9 * * *")],
+                fields: [field("cron", "Cron", "0 9 * * *", required: true)],
+                required: ["cron"]
             )
         ]),
         WorkflowNodeCategory(id: "control", title: "控制", templates: [
@@ -153,6 +174,88 @@ public enum WorkflowNodeCatalog {
                 defaults: ["message": .string("")],
                 fields: [field("message", "确认文案", "继续执行？", required: true)],
                 required: ["message"]
+            ),
+            template(
+                id: "control.switch",
+                categoryID: "control",
+                nodeType: .switchMulti,
+                title: "多分支",
+                summary: "按多个条件选择分支",
+                icon: "arrow.triangle.branch",
+                defaults: ["cases": .object([:])],
+                fields: [keyValue("cases", "分支(标签→条件)")]
+            ),
+            template(
+                id: "control.delay",
+                categoryID: "control",
+                nodeType: .delay,
+                title: "延时等待",
+                summary: "等待指定秒数后继续",
+                icon: "clock",
+                defaults: ["seconds": .string("5")],
+                fields: [field("seconds", "秒数", "5", kind: .number, required: true)],
+                required: ["seconds"]
+            ),
+            template(
+                id: "control.foreach",
+                categoryID: "control",
+                nodeType: .forEach,
+                title: "For Each",
+                summary: "展开数组供下游处理",
+                icon: "repeat",
+                defaults: ["items": .string("")],
+                fields: [field("items", "数组/列表", "{{nodes.search.output.items}} 或 [\"a\",\"b\"]", kind: .multiline, required: true)],
+                required: ["items"]
+            )
+        ]),
+        WorkflowNodeCategory(id: "data", title: "数据", templates: [
+            template(
+                id: "data.set",
+                categoryID: "data",
+                nodeType: .dataSet,
+                title: "变量赋值",
+                summary: "设置可被下游引用的变量",
+                icon: "square.stack.3d.down.right",
+                defaults: ["assignments": .object([:])],
+                fields: [keyValue("assignments", "变量(名称→值)")]
+            )
+        ]),
+        WorkflowNodeCategory(id: "workflow", title: "工作流", templates: [
+            template(
+                id: "workflow.call",
+                categoryID: "workflow",
+                nodeType: .workflowCall,
+                title: "调用工作流",
+                summary: "运行另一个工作流并返回结果",
+                icon: "point.3.connected.trianglepath.dotted",
+                defaults: ["workflow_id": .string("")],
+                fields: [field("workflow_id", "工作流 ID", "workflow-...", required: true)],
+                required: ["workflow_id"]
+            )
+        ]),
+        WorkflowNodeCategory(id: "ai", title: "AI", templates: [
+            template(
+                id: "llm.chat",
+                categoryID: "ai",
+                nodeType: .llmChat,
+                title: "LLM 对话",
+                summary: "调用大模型生成内容",
+                icon: "wand.and.stars",
+                defaults: [
+                    "provider": .string(""),
+                    "model": .string(""),
+                    "system": .string(""),
+                    "prompt": .string(""),
+                    "max_tokens": .string("")
+                ],
+                fields: [
+                    field("provider", "模型服务", "默认 Agent 服务"),
+                    field("model", "模型", "默认模型"),
+                    field("system", "系统提示", "你是一个有用的助手", kind: .multiline),
+                    field("prompt", "提示词", "需要模型完成的任务，可用 {{nodes.x.output.y}} 引用上游", kind: .multiline, required: true),
+                    field("max_tokens", "最大 token", "800", kind: .number)
+                ],
+                required: ["prompt"]
             )
         ]),
         WorkflowNodeCategory(id: "macos", title: "macOS", templates: [
@@ -312,6 +415,31 @@ public enum WorkflowNodeCatalog {
                 required: ["internal_action", "pid"]
             )
         ]),
+        WorkflowNodeCategory(id: "integration", title: "集成", templates: [
+            template(
+                id: "http.request",
+                categoryID: "integration",
+                nodeType: .httpRequest,
+                title: "HTTP 请求",
+                summary: "调用外部 HTTP/REST 接口",
+                icon: "globe",
+                defaults: [
+                    "method": .string("GET"),
+                    "url": .string(""),
+                    "headers": .object([:]),
+                    "body": .string(""),
+                    "timeout_seconds": .string("")
+                ],
+                fields: [
+                    picker("method", "方法", [("GET", "GET"), ("POST", "POST"), ("PUT", "PUT"), ("PATCH", "PATCH"), ("DELETE", "DELETE")]),
+                    field("url", "URL", "https://api.example.com/v1/...", required: true),
+                    keyValue("headers", "请求头"),
+                    field("body", "请求体", "{\"key\": \"value\"}", kind: .multiline),
+                    field("timeout_seconds", "超时秒数", "30", kind: .number)
+                ],
+                required: ["method", "url"]
+            )
+        ]),
         WorkflowNodeCategory(id: "output", title: "输出", templates: [
             template(
                 id: "output.notification",
@@ -337,6 +465,23 @@ public enum WorkflowNodeCatalog {
 
     public static func template(id: String) -> WorkflowNodeTemplate? {
         templates.first { $0.id == id }
+    }
+
+    /// Fuzzy-ish search over the catalog for the quick-add panel. An empty query
+    /// returns every template; otherwise matches title/summary/category/id
+    /// case-insensitively. Results preserve catalog order.
+    public static func search(_ query: String) -> [WorkflowNodeTemplate] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return templates }
+        return templates.filter { template in
+            let haystack = [
+                template.title,
+                template.summary,
+                template.id,
+                categoryTitle(for: template.categoryID)
+            ].joined(separator: " ").lowercased()
+            return haystack.contains(trimmed)
+        }
     }
 
     public static func template(for node: WorkflowNode) -> WorkflowNodeTemplate? {
@@ -372,6 +517,13 @@ public enum WorkflowNodeCatalog {
         case .searchStep: return template(id: "search.local")
         case .humanConfirm: return template(id: "control.human_confirm")
         case .outputNotify: return template(id: "output.notification")
+        case .httpRequest: return template(id: "http.request")
+        case .switchMulti: return template(id: "control.switch")
+        case .dataSet: return template(id: "data.set")
+        case .delay: return template(id: "control.delay")
+        case .llmChat: return template(id: "llm.chat")
+        case .workflowCall: return template(id: "workflow.call")
+        case .forEach: return template(id: "control.foreach")
         }
     }
 
@@ -479,6 +631,10 @@ public enum WorkflowNodeCatalog {
             options: values.map { WorkflowConfigOption(value: $0.0, label: $0.1) },
             required: required
         )
+    }
+
+    private static func keyValue(_ key: String, _ label: String, required: Bool = false) -> WorkflowConfigField {
+        WorkflowConfigField(key: key, label: label, kind: .keyValue, required: required)
     }
 
     private static func stringValue(_ value: JSONValue?) -> String? {

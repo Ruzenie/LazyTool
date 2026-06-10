@@ -78,6 +78,8 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/workflows", ListWorkflowsHandler(h))
 	r.Post("/api/workflows", CreateWorkflowHandler(h))
 	r.Post("/api/workflows/{id}/runs", CreateWorkflowRunHandler(h))
+	r.Post("/api/workflows/{id}/webhook", CreateWorkflowWebhookRunHandler(h))
+	r.Post("/api/workflows/{id}/cron", CreateWorkflowCronRunHandler(h))
 	r.Get("/api/workflows/{id}/runs", ListWorkflowRunsHandler(h))
 	r.Get("/api/workflows/{id}", GetWorkflowHandler(h))
 	r.Put("/api/workflows/{id}", UpdateWorkflowHandler(h))

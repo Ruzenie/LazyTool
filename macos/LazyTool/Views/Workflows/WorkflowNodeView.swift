@@ -96,6 +96,13 @@ public struct WorkflowNodeView: View {
         case .searchStep: return "magnifyingglass"
         case .humanConfirm: return "checkmark.shield"
         case .outputNotify: return "bell"
+        case .httpRequest: return "globe"
+        case .switchMulti: return "arrow.triangle.branch"
+        case .dataSet: return "square.stack.3d.down.right"
+        case .delay: return "clock"
+        case .llmChat: return "wand.and.stars"
+        case .workflowCall: return "point.3.connected.trianglepath.dotted"
+        case .forEach: return "repeat"
         }
     }
 

@@ -18,6 +18,8 @@ type WorkflowBackend interface {
 	DeleteWorkflow(context.Context, string) (bool, error)
 	PreviewWorkflow(context.Context, string) (workflow.PreviewPlan, bool, error)
 	CreateWorkflowRun(context.Context, string) (workflow.Run, bool, error)
+	CreateWorkflowWebhookRun(context.Context, string, map[string]any) (workflow.Run, bool, error)
+	CreateWorkflowCronRun(context.Context, string, map[string]any) (workflow.Run, bool, error)
 	GetWorkflowRun(context.Context, string) (workflow.Run, bool, error)
 	ListWorkflowRuns(context.Context, string) ([]workflow.Run, error)
 	WorkflowRunEvents(context.Context, string, uint64) ([]workflow.RunEvent, bool, error)
@@ -126,6 +128,50 @@ func PreviewWorkflowHandler(backend WorkflowBackend) http.HandlerFunc {
 func CreateWorkflowRunHandler(backend WorkflowBackend) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		run, ok, err := backend.CreateWorkflowRun(r.Context(), chi.URLParam(r, "id"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			http.Error(w, "workflow not found", http.StatusNotFound)
+			return
+		}
+		writeHTTPJSON(w, http.StatusAccepted, run)
+	}
+}
+
+func CreateWorkflowWebhookRunHandler(backend WorkflowBackend) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		payload := map[string]any{}
+		if r.Body != nil && r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+		}
+		run, ok, err := backend.CreateWorkflowWebhookRun(r.Context(), chi.URLParam(r, "id"), payload)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			http.Error(w, "workflow not found", http.StatusNotFound)
+			return
+		}
+		writeHTTPJSON(w, http.StatusAccepted, run)
+	}
+}
+
+func CreateWorkflowCronRunHandler(backend WorkflowBackend) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		payload := map[string]any{}
+		if r.Body != nil && r.ContentLength != 0 {
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+		}
+		run, ok, err := backend.CreateWorkflowCronRun(r.Context(), chi.URLParam(r, "id"), payload)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

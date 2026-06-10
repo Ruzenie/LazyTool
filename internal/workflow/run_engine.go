@@ -32,6 +32,10 @@ func defaultExecutorRegistry() ExecutorRegistry {
 		NodeOutputNotify:  NewNotifyExecutor(nil),
 		NodeConditionIf:   NewConditionExecutor(),
 		NodeHumanConfirm:  NewHumanConfirmExecutor(),
+		NodeSwitch:        NewSwitchExecutor(),
+		NodeDataSet:       NewDataSetExecutor(),
+		NodeDelay:         NewDelayExecutor(),
+		NodeForEach:       NewForEachExecutor(),
 	}
 }
 
@@ -121,6 +125,11 @@ func (e *RunEngine) Run(ctx context.Context, runID string) error {
 		if node.Type == NodeConditionIf {
 			if matched, ok := outputMatched(output); ok {
 				e.skipUnselectedConditionBranches(runID, workflow, node.ID, matched, workflowContext)
+			}
+		}
+		if node.Type == NodeSwitch {
+			if selected, ok := switchSelectedCase(output); ok {
+				e.skipUnselectedSwitchBranches(runID, workflow, node.ID, selected, workflowContext)
 			}
 		}
 	}
@@ -356,12 +365,50 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 		return nil, fmt.Errorf("executor for node type %q is not registered", node.Type)
 	}
 
-	output, err := executor.Execute(ctx, NodeExecuteRequest{
-		RunID:   runID,
-		Node:    node,
-		Context: workflowContext,
-		Input:   input,
-	}, sink)
+	maxAttempts := 1 + configInt(node.Config, "retry_max")
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	retryDelaySeconds := configInt(node.Config, "retry_delay_seconds")
+
+	var output NodeOutput
+	var err error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		output, err = executor.Execute(ctx, NodeExecuteRequest{
+			RunID:   runID,
+			Node:    node,
+			Context: workflowContext,
+			Input:   input,
+		}, sink)
+		if err == nil {
+			break
+		}
+		// Waits (human confirmation, async actions) and cancellations are not
+		// retryable — surface them immediately.
+		if _, isWait := waitErrorFrom(err); isWait {
+			break
+		}
+		if isContextCancelled(err) || ctx.Err() != nil {
+			break
+		}
+		if attempt >= maxAttempts {
+			break
+		}
+		sink(RunEventNodeLog, map[string]any{
+			"message": fmt.Sprintf("attempt %d/%d failed: %v; retrying", attempt, maxAttempts, err),
+		})
+		if retryDelaySeconds > 0 {
+			timer := time.NewTimer(time.Duration(retryDelaySeconds) * time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				err = ctx.Err()
+				attempt = maxAttempts // stop retrying
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
+	}
 	if err != nil {
 		if waitErr, ok := waitErrorFrom(err); ok {
 			if cancelErr := ctx.Err(); cancelErr != nil {
@@ -454,6 +501,29 @@ func (e *RunEngine) skipUnselectedConditionBranches(runID string, wf Workflow, n
 			continue
 		}
 		if conditionEdgeSelected(edge.Label, matched) {
+			selectedStarts = append(selectedStarts, edge.TargetNodeID)
+			continue
+		}
+		unselectedStarts = append(unselectedStarts, edge.TargetNodeID)
+	}
+
+	protected := reachableNodeIDs(outgoing, selectedStarts)
+	visited := map[string]bool{}
+	for _, targetID := range unselectedStarts {
+		e.markBranchSkippedExcept(runID, outgoing, targetID, protected, reason, workflowContext, visited)
+	}
+}
+
+func (e *RunEngine) skipUnselectedSwitchBranches(runID string, wf Workflow, nodeID string, selected string, workflowContext map[string]any) {
+	const reason = "switch branch not selected"
+	outgoing := workflowOutgoingNodeIDs(wf)
+	selectedStarts := []string{}
+	unselectedStarts := []string{}
+	for _, edge := range wf.Edges {
+		if edge.SourceNodeID != nodeID {
+			continue
+		}
+		if switchEdgeSelected(edge.Label, selected) {
 			selectedStarts = append(selectedStarts, edge.TargetNodeID)
 			continue
 		}
@@ -831,8 +901,13 @@ func renderWorkflowTemplate(template string, workflowContext map[string]any) str
 func newRunExecutionContext(run Run) map[string]any {
 	workflowContext := map[string]any{
 		"run": map[string]any{
-			"id": run.ID,
+			"id":      run.ID,
+			"trigger": string(run.Trigger),
 		},
+		"workflow": map[string]any{
+			"id": run.WorkflowID,
+		},
+		"input": copyAnyMap(run.Input),
 		"nodes": map[string]any{},
 	}
 	for _, node := range run.Nodes {

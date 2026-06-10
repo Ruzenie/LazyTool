@@ -104,6 +104,7 @@ func (s *RunStore) CreateRun(req CreateRunRequest) Run {
 		WorkflowSnapshot: copyWorkflow(workflow),
 		Status:           RunStatusQueued,
 		Trigger:          trigger,
+		Input:            copyAnyMap(req.Input),
 		Nodes:            makeRunNodes(runID, workflow.Nodes),
 		CreatedAt:        createdAt,
 	}
@@ -433,6 +434,7 @@ func makeRunNodes(runID string, nodes []Node) []RunNode {
 
 func copyRun(run Run) Run {
 	run.WorkflowSnapshot = copyWorkflow(run.WorkflowSnapshot)
+	run.Input = copyAnyMap(run.Input)
 	run.Nodes = copyRunNodes(run.Nodes)
 	run.Events = copyRunEvents(run.Events)
 	run.StartedAt = copyTimePtr(run.StartedAt)

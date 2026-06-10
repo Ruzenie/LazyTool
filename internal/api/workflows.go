@@ -177,6 +177,18 @@ func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
 }
 
 func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (workflow.Run, bool, error) {
+	return s.createWorkflowRunWithInput(ctx, workflowID, workflow.RunTriggerManual, nil)
+}
+
+func (s *Server) CreateWorkflowWebhookRun(ctx context.Context, workflowID string, input map[string]any) (workflow.Run, bool, error) {
+	return s.createWorkflowRunWithInput(ctx, workflowID, workflow.RunTriggerWebhook, input)
+}
+
+func (s *Server) CreateWorkflowCronRun(ctx context.Context, workflowID string, input map[string]any) (workflow.Run, bool, error) {
+	return s.createWorkflowRunWithInput(ctx, workflowID, workflow.RunTriggerCron, input)
+}
+
+func (s *Server) createWorkflowRunWithInput(ctx context.Context, workflowID string, trigger workflow.RunTrigger, input map[string]any) (workflow.Run, bool, error) {
 	if err := workflowContextErr(ctx); err != nil {
 		return workflow.Run{}, false, err
 	}
@@ -190,12 +202,14 @@ func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (work
 	}
 	run := store.CreateRun(workflow.CreateRunRequest{
 		Workflow: wf,
-		Trigger:  workflow.RunTriggerManual,
+		Trigger:  trigger,
+		Input:    input,
 	})
 	store.AppendEvent(run.ID, workflow.RunEvent{
 		Type: workflow.RunEventRunQueued,
 		Payload: map[string]any{
 			"workflow_id": workflowID,
+			"trigger":     string(trigger),
 		},
 	})
 	s.startWorkflowRunAsync(run.ID)
@@ -203,6 +217,66 @@ func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (work
 		return snapshot, true, nil
 	}
 	return run, true, nil
+}
+
+func (s *Server) ScanAndTriggerScheduledWorkflows(ctx context.Context, now time.Time) ([]workflow.Run, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return nil, err
+	}
+	workflows, err := s.ListWorkflows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	minuteKey := now.UTC().Format("2006-01-02T15:04Z")
+	created := []workflow.Run{}
+	for _, wf := range workflows {
+		for _, node := range wf.Nodes {
+			if node.Type != workflow.NodeTriggerManual {
+				continue
+			}
+			cronExpr := strings.TrimSpace(payloadString(node.Config, "cron"))
+			if cronExpr == "" || payloadString(node.Config, "template_id") != "trigger.cron" {
+				continue
+			}
+			matched, err := workflow.CronMatches(cronExpr, now)
+			if err != nil {
+				log.Printf("[workflow] skip invalid cron %q for workflow %q node %q: %v", cronExpr, wf.ID, node.ID, err)
+				continue
+			}
+			if !matched {
+				continue
+			}
+			key := wf.ID + ":" + node.ID
+			if !s.markWorkflowCronFire(key, minuteKey) {
+				continue
+			}
+			run, ok, err := s.CreateWorkflowCronRun(ctx, wf.ID, map[string]any{
+				"scheduled_at": now.UTC().Format(time.RFC3339),
+				"cron":         cronExpr,
+				"trigger_node": node.ID,
+			})
+			if err != nil {
+				return created, err
+			}
+			if ok {
+				created = append(created, run)
+			}
+		}
+	}
+	return created, nil
+}
+
+func (s *Server) markWorkflowCronFire(key, minuteKey string) bool {
+	s.workflowCronMu.Lock()
+	defer s.workflowCronMu.Unlock()
+	if s.workflowCronLastFire == nil {
+		s.workflowCronLastFire = map[string]string{}
+	}
+	if s.workflowCronLastFire[key] == minuteKey {
+		return false
+	}
+	s.workflowCronLastFire[key] = minuteKey
+	return true
 }
 
 func (s *Server) ExecuteWorkflowRun(ctx context.Context, runID string) error {

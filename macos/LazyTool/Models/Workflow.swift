@@ -19,6 +19,13 @@ public enum WorkflowNodeType: String, Codable, Equatable, CaseIterable {
     case searchStep = "search.step"
     case humanConfirm = "human.confirm"
     case outputNotify = "output.notify"
+    case httpRequest = "http.request"
+    case switchMulti = "switch.multi"
+    case dataSet = "data.set"
+    case delay = "control.delay"
+    case llmChat = "llm.chat"
+    case workflowCall = "workflow.call"
+    case forEach = "workflow.foreach"
 }
 
 public enum WorkflowNodeStatus: String, Codable, Equatable {
