@@ -170,6 +170,152 @@ public struct Workflow: Codable, Equatable, Identifiable {
     }
 }
 
+public enum WorkflowRunStatus: String, Codable, Equatable {
+    case queued
+    case running
+    case waiting
+    case succeeded
+    case failed
+    case blocked
+    case cancelled
+}
+
+public enum WorkflowRunNodeStatus: String, Codable, Equatable {
+    case pending
+    case running
+    case waiting
+    case succeeded
+    case failed
+    case blocked
+    case skipped
+    case cancelled
+}
+
+public struct WorkflowRun: Codable, Equatable, Identifiable {
+    public let id: String
+    public let workflowID: String
+    public let status: WorkflowRunStatus
+    public let summary: String?
+    public let error: String?
+    public let trigger: String
+    public let workflowSnapshot: Workflow
+    public let nodes: [WorkflowRunNode]
+    public let events: [WorkflowRunEvent]
+    public let createdAt: Date
+    public let startedAt: Date?
+    public let completedAt: Date?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, status, summary, error, trigger, nodes, events
+        case workflowID = "workflow_id"
+        case workflowSnapshot = "workflow_snapshot"
+        case createdAt = "created_at"
+        case startedAt = "started_at"
+        case completedAt = "completed_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        workflowID = try container.decode(String.self, forKey: .workflowID)
+        status = try container.decode(WorkflowRunStatus.self, forKey: .status)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        trigger = try container.decode(String.self, forKey: .trigger)
+        workflowSnapshot = try container.decode(Workflow.self, forKey: .workflowSnapshot)
+        nodes = try container.decodeIfPresent([WorkflowRunNode].self, forKey: .nodes) ?? []
+        events = try container.decodeIfPresent([WorkflowRunEvent].self, forKey: .events) ?? []
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        startedAt = try container.decodeIfPresent(Date.self, forKey: .startedAt)
+        completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
+    }
+}
+
+public struct WorkflowRunNode: Codable, Equatable, Identifiable {
+    public let runID: String
+    public let nodeID: String
+    public let title: String
+    public let type: WorkflowNodeType
+    public let status: WorkflowRunNodeStatus
+    public let input: [String: JSONValue]
+    public let output: [String: JSONValue]
+    public let logs: [String]
+    public let error: String?
+    public let externalRef: [String: String]
+    public let startedAt: Date?
+    public let completedAt: Date?
+    public let durationMS: Int64?
+
+    public var id: String { nodeID }
+
+    public var outputSummary: String {
+        for key in ["answer", "result", "message"] {
+            guard let text = output[key]?.displayText,
+                  !text.isEmpty else { continue }
+            return text
+        }
+        if output["delivered"] == .bool(true) {
+            return "delivered"
+        }
+        return ""
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, type, status, input, output, logs, error
+        case runID = "run_id"
+        case nodeID = "node_id"
+        case externalRef = "external_ref"
+        case startedAt = "started_at"
+        case completedAt = "completed_at"
+        case durationMS = "duration_ms"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runID = try container.decode(String.self, forKey: .runID)
+        nodeID = try container.decode(String.self, forKey: .nodeID)
+        title = try container.decode(String.self, forKey: .title)
+        type = try container.decode(WorkflowNodeType.self, forKey: .type)
+        status = try container.decode(WorkflowRunNodeStatus.self, forKey: .status)
+        input = try container.decodeIfPresent([String: JSONValue].self, forKey: .input) ?? [:]
+        output = try container.decodeIfPresent([String: JSONValue].self, forKey: .output) ?? [:]
+        logs = try container.decodeIfPresent([String].self, forKey: .logs) ?? []
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        externalRef = try container.decodeIfPresent([String: String].self, forKey: .externalRef) ?? [:]
+        startedAt = try container.decodeIfPresent(Date.self, forKey: .startedAt)
+        completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
+        durationMS = try container.decodeIfPresent(Int64.self, forKey: .durationMS)
+    }
+}
+
+public struct WorkflowRunEvent: Codable, Equatable, Identifiable {
+    public let runID: String
+    public let sequence: UInt64
+    public let type: String
+    public let nodeID: String?
+    public let payload: [String: JSONValue]
+    public let createdAt: Date
+
+    public var id: String { "\(runID)-\(sequence)" }
+
+    private enum CodingKeys: String, CodingKey {
+        case sequence, type, payload
+        case runID = "run_id"
+        case nodeID = "node_id"
+        case createdAt = "created_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runID = try container.decode(String.self, forKey: .runID)
+        sequence = try container.decode(UInt64.self, forKey: .sequence)
+        type = try container.decode(String.self, forKey: .type)
+        nodeID = try container.decodeIfPresent(String.self, forKey: .nodeID)
+        payload = try container.decodeIfPresent([String: JSONValue].self, forKey: .payload) ?? [:]
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+    }
+}
+
 public struct WorkflowPreviewPlan: Decodable, Equatable {
     public let nodes: [WorkflowPreviewNode]
     public let blocked: [WorkflowBlockedNode]
@@ -186,6 +332,31 @@ public struct WorkflowPreviewNode: Decodable, Equatable, Identifiable {
         case nodeID = "node_id"
         case title
         case action
+    }
+}
+
+public extension JSONValue {
+    var displayText: String {
+        switch self {
+        case let .string(value):
+            return value
+        case let .number(value):
+            if value.isFinite,
+               value.rounded(.towardZero) == value,
+               value >= Double(Int64.min),
+               value <= Double(Int64.max) {
+                return String(Int64(value))
+            }
+            return String(value)
+        case let .bool(value):
+            return value ? "true" : "false"
+        case let .object(values):
+            return values.isEmpty ? "{}" : "\(values.count) fields"
+        case let .array(values):
+            return values.isEmpty ? "[]" : "\(values.count) items"
+        case .null:
+            return ""
+        }
     }
 }
 

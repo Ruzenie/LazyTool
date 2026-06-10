@@ -24,6 +24,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
+	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
 
 type Server struct {
@@ -54,6 +55,11 @@ type Server struct {
 	researchFetcher          webFetcherClient
 	researchRenderer         browserRenderClient
 	localFileSearchProvider  search.LocalFileSearchProvider
+	workflowRunsMu           sync.Mutex
+	workflowRuns             *workflow.RunStore
+	workflowRunCancelMu      sync.Mutex
+	workflowRunCancels       map[string]workflowRunCancelEntry
+	disableWorkflowRunAsync  bool
 	cancel                   context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can

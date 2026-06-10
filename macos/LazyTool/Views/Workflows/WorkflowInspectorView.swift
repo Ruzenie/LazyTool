@@ -295,7 +295,7 @@ public struct WorkflowInspectorView: View {
     }
 }
 
-private func workflowJSONDisplayString(_ value: JSONValue?) -> String {
+func workflowJSONDisplayString(_ value: JSONValue?) -> String {
     switch value {
     case let .string(text):
         return text

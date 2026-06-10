@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import CoreGraphics
+import SwiftUI
 @testable import LazyToolCore
 
 @Suite("WorkflowCanvasState Tests")
@@ -291,6 +292,82 @@ struct WorkflowViewModelDeletionTests {
     }
 }
 
+@Suite("Workflow Run Canvas UI Tests")
+struct WorkflowRunCanvasUITests {
+    @Test("run node status exposes Chinese pill metadata")
+    func runNodeStatusExposesPillMetadata() {
+        #expect(WorkflowRunNodeStatus.pending.label == "等待")
+        #expect(WorkflowRunNodeStatus.running.label == "运行中")
+        #expect(WorkflowRunNodeStatus.waiting.label == "待确认")
+        #expect(WorkflowRunNodeStatus.succeeded.label == "完成")
+        #expect(WorkflowRunNodeStatus.failed.label == "失败")
+        #expect(WorkflowRunNodeStatus.blocked.label == "阻塞")
+        #expect(WorkflowRunNodeStatus.skipped.label == "跳过")
+        #expect(WorkflowRunNodeStatus.cancelled.label == "取消")
+
+        #expect(!WorkflowRunNodeStatus.succeeded.icon.isEmpty)
+        _ = WorkflowRunNodeStatus.failed.color
+    }
+
+    @Test("run toolbar labels include time status and completed count")
+    func runToolbarLabelsIncludeTimeStatusAndCompletedCount() throws {
+        let run = try workflowRunFixture(
+            id: "run-1",
+            status: "running",
+            nodeStatuses: ["succeeded", "skipped", "running"],
+            createdAt: "2026-06-10T08:15:00Z"
+        )
+
+        let label = WorkflowRunToolbarView.menuLabel(for: run, timeZone: TimeZone(secondsFromGMT: 0)!)
+
+        #expect(label.contains("08:15"))
+        #expect(label.contains("运行中"))
+        #expect(label.contains("2/3"))
+    }
+
+    @Test("run toolbar only offers cancel for active runs")
+    func runToolbarOnlyCancelsActiveRuns() {
+        #expect(WorkflowRunStatus.queued.isCancelable)
+        #expect(WorkflowRunStatus.running.isCancelable)
+        #expect(WorkflowRunStatus.waiting.isCancelable)
+        #expect(!WorkflowRunStatus.succeeded.isCancelable)
+        #expect(!WorkflowRunStatus.failed.isCancelable)
+        #expect(!WorkflowRunStatus.blocked.isCancelable)
+        #expect(!WorkflowRunStatus.cancelled.isCancelable)
+    }
+
+    @MainActor
+    @Test("clear selected workflow run exits run inspection")
+    func clearSelectedWorkflowRunExitsRunInspection() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.selectedRunID = "run-1"
+
+        vm.clearSelectedWorkflowRun()
+
+        #expect(vm.selectedRunID == nil)
+    }
+
+    @Test("run inspector uses snapshot node config")
+    func runInspectorUsesSnapshotNodeConfig() throws {
+        let liveNode = WorkflowNode(
+            id: "node-agent",
+            type: .agentStep,
+            title: "Live Agent",
+            position: WorkflowPosition(x: 120, y: 180),
+            status: .ready,
+            config: ["prompt": .string("live")]
+        )
+        let run = try workflowRunFixtureWithSnapshotNode(
+            nodeID: "node-agent",
+            config: ["prompt": "snapshot"]
+        )
+
+        let inspectorNode = workflowNodeForRunInspector(liveNode: liveNode, run: run)
+
+        #expect(inspectorNode.config["prompt"] == .string("snapshot"))
+    }
+}
+
 private func workflowFixture(id: String, name: String) -> Workflow {
     let now = Date(timeIntervalSince1970: 1_700_000_000)
     return Workflow(
@@ -312,6 +389,98 @@ private func workflowFixture(id: String, name: String) -> Workflow {
         createdAt: now,
         updatedAt: now
     )
+}
+
+private func workflowRunFixture(
+    id: String,
+    status: String,
+    nodeStatuses: [String],
+    createdAt: String
+) throws -> WorkflowRun {
+    let nodes = nodeStatuses.enumerated().map { index, nodeStatus in
+        """
+        {
+          "run_id":"\(id)",
+          "node_id":"node-\(index)",
+          "title":"Node \(index)",
+          "type":"agent.step",
+          "status":"\(nodeStatus)",
+          "input":{"query":"task"},
+          "output":{"answer":"result \(index)"},
+          "logs":["log \(index)"]
+        }
+        """
+    }.joined(separator: ",")
+
+    let json = """
+    {
+      "id":"\(id)",
+      "workflow_id":"workflow-1",
+      "status":"\(status)",
+      "trigger":"manual",
+      "workflow_snapshot":{
+        "id":"workflow-1",
+        "name":"Flow",
+        "description":"",
+        "status":"draft",
+        "source":"manual",
+        "nodes":[],
+        "edges":[],
+        "created_at":"2026-06-10T00:00:00Z",
+        "updated_at":"2026-06-10T00:00:00Z"
+      },
+      "nodes":[\(nodes)],
+      "events":[],
+      "created_at":"\(createdAt)"
+    }
+    """.data(using: .utf8)!
+
+    return try JSONDecoder.lazyTool.decode(WorkflowRun.self, from: json)
+}
+
+private func workflowRunFixtureWithSnapshotNode(nodeID: String, config: [String: String]) throws -> WorkflowRun {
+    let configJSON = config
+        .map { #""\#($0.key)":"\#($0.value)""# }
+        .sorted()
+        .joined(separator: ",")
+    let json = """
+    {
+      "id":"run-1",
+      "workflow_id":"workflow-1",
+      "status":"succeeded",
+      "trigger":"manual",
+      "workflow_snapshot":{
+        "id":"workflow-1",
+        "name":"Flow",
+        "description":"",
+        "status":"draft",
+        "source":"manual",
+        "nodes":[{
+          "id":"\(nodeID)",
+          "type":"agent.step",
+          "title":"Snapshot Agent",
+          "summary":"",
+          "position":{"x":120,"y":180},
+          "status":"ready",
+          "config":{\(configJSON)}
+        }],
+        "edges":[],
+        "created_at":"2026-06-10T00:00:00Z",
+        "updated_at":"2026-06-10T00:00:00Z"
+      },
+      "nodes":[{
+        "run_id":"run-1",
+        "node_id":"\(nodeID)",
+        "title":"Snapshot Agent",
+        "type":"agent.step",
+        "status":"succeeded"
+      }],
+      "events":[],
+      "created_at":"2026-06-10T00:00:00Z"
+    }
+    """.data(using: .utf8)!
+
+    return try JSONDecoder.lazyTool.decode(WorkflowRun.self, from: json)
 }
 
 private func workflowMockSession(recorder: WorkflowMockURLProtocol.Recorder) -> URLSession {

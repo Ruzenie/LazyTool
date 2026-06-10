@@ -4,11 +4,21 @@ public struct WorkflowNodeView: View {
     public let node: WorkflowNode
     public let isSelected: Bool
     public let previewState: WorkflowNodePreviewState?
+    public let runStatus: WorkflowRunNodeStatus?
+    public let outputSummary: String
 
-    public init(node: WorkflowNode, isSelected: Bool, previewState: WorkflowNodePreviewState? = nil) {
+    public init(
+        node: WorkflowNode,
+        isSelected: Bool,
+        previewState: WorkflowNodePreviewState? = nil,
+        runStatus: WorkflowRunNodeStatus? = nil,
+        outputSummary: String = ""
+    ) {
         self.node = node
         self.isSelected = isSelected
         self.previewState = previewState
+        self.runStatus = runStatus
+        self.outputSummary = outputSummary
     }
 
     public var body: some View {
@@ -44,11 +54,21 @@ public struct WorkflowNodeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !outputSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(outputSummary)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+
             HStack(spacing: 6) {
                 StatusPill(statusLabel, color: statusColor, icon: statusIcon)
                 if let previewState {
                     StatusPill(previewLabel(previewState), color: previewColor(previewState), icon: previewIcon(previewState))
                         .help(previewHelp(previewState))
+                }
+                if let runStatus {
+                    StatusPill(runStatus.label, color: runStatus.color, icon: runStatus.icon)
                 }
             }
         }

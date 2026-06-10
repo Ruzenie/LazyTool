@@ -4,15 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
 
 var workflowIDCounter uint64
+var workflowRunCancelTokenCounter uint64
+
+type workflowRunCancelEntry struct {
+	cancel  context.CancelFunc
+	token   uint64
+	restart bool
+	done    bool
+}
 
 func (s *Server) ListWorkflows(ctx context.Context) ([]workflow.Workflow, error) {
 	if err := workflowContextErr(ctx); err != nil {
@@ -120,6 +130,420 @@ func (s *Server) PreviewWorkflow(ctx context.Context, id string) (workflow.Previ
 	return workflow.BuildPreviewPlan(wf), true, nil
 }
 
+func (s *Server) workflowRunStore() *workflow.RunStore {
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		log.Printf("[workflow] load run store failed: %v", err)
+		return workflow.NewRunStore()
+	}
+	return store
+}
+
+func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
+	s.workflowRunsMu.Lock()
+	defer s.workflowRunsMu.Unlock()
+	if s.workflowRuns == nil {
+		var initialRuns []workflow.Run
+		if s.store != nil {
+			records, err := s.store.ListAllWorkflowRunRecords()
+			if err != nil {
+				return nil, err
+			}
+			initialRuns = make([]workflow.Run, 0, len(records))
+			for _, record := range records {
+				run, err := workflowRunFromRecord(record)
+				if err != nil {
+					log.Printf("[workflow] skip persisted run %q: %v", record.ID, err)
+					continue
+				}
+				initialRuns = append(initialRuns, run)
+			}
+		}
+		var onChange func(workflow.Run)
+		if s.store != nil {
+			store := s.store
+			onChange = func(run workflow.Run) {
+				if err := store.SaveWorkflowRunRecord(workflowRunRecordFromRun(run)); err != nil {
+					log.Printf("[workflow] save run %q failed: %v", run.ID, err)
+				}
+			}
+		}
+		s.workflowRuns = workflow.NewRunStore(workflow.RunStoreOptions{
+			InitialRuns: initialRuns,
+			OnChange:    onChange,
+		})
+	}
+	return s.workflowRuns, nil
+}
+
+func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (workflow.Run, bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return workflow.Run{}, false, err
+	}
+	wf, ok, err := s.GetWorkflow(ctx, workflowID)
+	if err != nil || !ok {
+		return workflow.Run{}, ok, err
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return workflow.Run{}, false, err
+	}
+	run := store.CreateRun(workflow.CreateRunRequest{
+		Workflow: wf,
+		Trigger:  workflow.RunTriggerManual,
+	})
+	store.AppendEvent(run.ID, workflow.RunEvent{
+		Type: workflow.RunEventRunQueued,
+		Payload: map[string]any{
+			"workflow_id": workflowID,
+		},
+	})
+	s.startWorkflowRunAsync(run.ID)
+	if snapshot, ok := store.GetRun(run.ID); ok {
+		return snapshot, true, nil
+	}
+	return run, true, nil
+}
+
+func (s *Server) ExecuteWorkflowRun(ctx context.Context, runID string) error {
+	if err := workflowContextErr(ctx); err != nil {
+		return err
+	}
+	if strings.TrimSpace(runID) == "" {
+		return errString("workflow run id is required")
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return err
+	}
+	engine := workflow.NewRunEngine(store, s.workflowExecutorRegistry())
+	return engine.Run(ctx, runID)
+}
+
+func (s *Server) CancelWorkflowRun(ctx context.Context, runID string) (bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return false, err
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false, errString("workflow run id is required")
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return false, err
+	}
+	run, ok := store.GetRun(runID)
+	if !ok {
+		return false, nil
+	}
+	if isTerminalWorkflowRunStatus(run.Status) {
+		return true, errString("workflow run cannot be cancelled in its current status")
+	}
+	s.cancelWorkflowRunContext(runID)
+	completedAt := time.Now().UTC()
+	cancelled := false
+	if _, ok := store.UpdateRun(runID, func(run *workflow.Run) {
+		if isTerminalWorkflowRunStatus(run.Status) {
+			return
+		}
+		run.Status = workflow.RunStatusCancelled
+		run.Error = ""
+		run.CompletedAt = &completedAt
+		cancelled = true
+	}); !ok {
+		return false, nil
+	}
+	if !cancelled {
+		return true, errString("workflow run cannot be cancelled in its current status")
+	}
+	store.AppendEvent(runID, workflow.RunEvent{
+		Type: workflow.RunEventRunCancelled,
+		Payload: map[string]any{
+			"status": string(workflow.RunStatusCancelled),
+		},
+	})
+	return true, nil
+}
+
+func (s *Server) ResumeWorkflowRunNode(ctx context.Context, runID, nodeID string, req workflow.ResumeNodeRequest) (workflow.Run, bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return workflow.Run{}, false, err
+	}
+	runID = strings.TrimSpace(runID)
+	nodeID = strings.TrimSpace(nodeID)
+	if runID == "" || nodeID == "" {
+		return workflow.Run{}, false, errString("workflow run id and node id are required")
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return workflow.Run{}, false, err
+	}
+	run, ok := store.GetRun(runID)
+	if !ok {
+		return workflow.Run{}, false, nil
+	}
+	if run.Status != workflow.RunStatusWaiting {
+		return workflow.Run{}, true, errString("workflow run is not waiting")
+	}
+	node, ok := workflowRunNodeByID(run, nodeID)
+	if !ok {
+		return workflow.Run{}, false, nil
+	}
+	if node.Status != workflow.RunNodeStatusWaiting {
+		return workflow.Run{}, true, errString("workflow run node is not waiting")
+	}
+
+	claimedAt := time.Now().UTC()
+	claimedNode, ok := store.ClaimWaitingNode(runID, nodeID, claimedAt)
+	if !ok {
+		return workflow.Run{}, true, errString("workflow run node is already claimed or not waiting")
+	}
+
+	output := copyWorkflowRunNodeOutput(claimedNode.Output)
+	output["approved"] = req.Approved
+	if comment := strings.TrimSpace(req.Comment); comment != "" {
+		output["comment"] = comment
+	} else {
+		delete(output, "comment")
+	}
+	confirmedAt := time.Now().UTC()
+	output["confirmed_at"] = confirmedAt.Format(time.RFC3339Nano)
+
+	if previewID, hasPreview := workflowOutputString(output["preview_id"]); hasPreview {
+		if req.Approved {
+			receipt, toolErr, err := s.RunAutomation(ctx, automation.ExecuteRequest{PreviewID: previewID, Confirmed: true})
+			if toolErr != nil {
+				store.RestoreClaimedNodeWaiting(runID, nodeID, claimedNode.Output, toolErr.Error())
+				return workflow.Run{}, true, toolErr
+			}
+			if err != nil {
+				store.RestoreClaimedNodeWaiting(runID, nodeID, claimedNode.Output, err.Error())
+				return workflow.Run{}, true, err
+			}
+			output["executed"] = receipt.Status == "success"
+			output["receipt_id"] = receipt.ID
+			output["result_message"] = receipt.Summary
+			output["error"] = receipt.Error
+		} else {
+			output["executed"] = false
+			output["error"] = "automation action rejected"
+		}
+	}
+
+	_, completedNode, ok := store.CompleteClaimedNode(runID, nodeID, output, confirmedAt)
+	if !ok {
+		store.RestoreClaimedNodeWaiting(runID, nodeID, claimedNode.Output, "workflow run node is no longer resumable")
+		return workflow.Run{}, true, errString("workflow run node is no longer resumable")
+	}
+	store.AppendEvent(runID, workflow.RunEvent{
+		Type:    workflow.RunEventNodeOutput,
+		NodeID:  nodeID,
+		Payload: output,
+	})
+	store.AppendEvent(runID, workflow.RunEvent{
+		Type:   workflow.RunEventNodeSucceeded,
+		NodeID: nodeID,
+		Payload: map[string]any{
+			"duration_ms": completedNode.DurationMS,
+		},
+	})
+	s.startWorkflowRunAsync(runID)
+	snapshot, ok := store.GetRun(runID)
+	return snapshot, ok, nil
+}
+
+func (s *Server) RetryWorkflowRunNode(ctx context.Context, runID, nodeID string) (workflow.Run, bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return workflow.Run{}, false, err
+	}
+	runID = strings.TrimSpace(runID)
+	nodeID = strings.TrimSpace(nodeID)
+	if runID == "" || nodeID == "" {
+		return workflow.Run{}, false, errString("workflow run id and node id are required")
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return workflow.Run{}, false, err
+	}
+	run, ok := store.GetRun(runID)
+	if !ok {
+		return workflow.Run{}, false, nil
+	}
+	if run.Status == workflow.RunStatusRunning || run.Status == workflow.RunStatusCancelled {
+		return workflow.Run{}, true, errString("workflow run cannot be retried in its current status")
+	}
+	if _, ok := workflowRunNodeByID(run, nodeID); !ok {
+		return workflow.Run{}, false, nil
+	}
+	if _, ok := store.ResetNodeAndDownstream(runID, nodeID); !ok {
+		return workflow.Run{}, false, nil
+	}
+	store.AppendEvent(runID, workflow.RunEvent{
+		Type:   workflow.RunEventNodePending,
+		NodeID: nodeID,
+		Payload: map[string]any{
+			"retry": true,
+		},
+	})
+	s.startWorkflowRunAsync(runID)
+	snapshot, ok := store.GetRun(runID)
+	return snapshot, ok, nil
+}
+
+func (s *Server) startWorkflowRunAsync(runID string) {
+	if s == nil || s.disableWorkflowRunAsync {
+		return
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		log.Printf("[workflow] start run %q failed to load run store: %v", runID, err)
+		return
+	}
+	run, runOK := store.GetRun(runID)
+	s.workflowRunCancelMu.Lock()
+	if s.workflowRunCancels == nil {
+		s.workflowRunCancels = map[string]workflowRunCancelEntry{}
+	}
+	if existing, exists := s.workflowRunCancels[runID]; exists {
+		if runOK && run.Status == workflow.RunStatusQueued {
+			if existing.done {
+				// Replace an entry left behind by a goroutine that has already exited.
+			} else {
+				existing.restart = true
+				s.workflowRunCancels[runID] = existing
+				s.workflowRunCancelMu.Unlock()
+				return
+			}
+		} else {
+			s.workflowRunCancelMu.Unlock()
+			return
+		}
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	token := atomic.AddUint64(&workflowRunCancelTokenCounter, 1)
+	s.workflowRunCancels[runID] = workflowRunCancelEntry{cancel: cancel, token: token}
+	s.workflowRunCancelMu.Unlock()
+
+	go func() {
+		defer func() {
+			var restart bool
+			s.workflowRunCancelMu.Lock()
+			if current, ok := s.workflowRunCancels[runID]; ok && current.token == token {
+				restart = current.restart
+				delete(s.workflowRunCancels, runID)
+			}
+			s.workflowRunCancelMu.Unlock()
+			if restart {
+				if snapshot, ok := store.GetRun(runID); ok && snapshot.Status == workflow.RunStatusQueued {
+					s.startWorkflowRunAsync(runID)
+				}
+			}
+		}()
+		_ = s.ExecuteWorkflowRun(runCtx, runID)
+	}()
+}
+
+func (s *Server) cancelWorkflowRunContext(runID string) {
+	if s == nil {
+		return
+	}
+	s.workflowRunCancelMu.Lock()
+	entry := s.workflowRunCancels[runID]
+	delete(s.workflowRunCancels, runID)
+	s.workflowRunCancelMu.Unlock()
+	if entry.cancel != nil {
+		entry.cancel()
+	}
+}
+
+func (s *Server) GetWorkflowRun(ctx context.Context, runID string) (workflow.Run, bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return workflow.Run{}, false, err
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return workflow.Run{}, false, err
+	}
+	run, ok := store.GetRun(runID)
+	return run, ok, nil
+}
+
+func (s *Server) ListWorkflowRuns(ctx context.Context, workflowID string) ([]workflow.Run, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return nil, err
+	}
+	if s.store != nil {
+		records, err := s.store.ListWorkflowRunRecords(workflowID)
+		if err != nil {
+			return nil, err
+		}
+		runs := make([]workflow.Run, 0, len(records))
+		for _, record := range records {
+			run, err := workflowRunFromRecord(record)
+			if err != nil {
+				return nil, err
+			}
+			runs = append(runs, run)
+		}
+		return runs, nil
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return nil, err
+	}
+	return store.ListRunsForWorkflow(workflowID), nil
+}
+
+func (s *Server) WorkflowRunEvents(ctx context.Context, runID string, after uint64) ([]workflow.RunEvent, bool, error) {
+	if err := workflowContextErr(ctx); err != nil {
+		return nil, false, err
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return nil, false, err
+	}
+	events, ok := store.EventsAfter(runID, after)
+	return events, ok, nil
+}
+
+func workflowRunNodeByID(run workflow.Run, nodeID string) (workflow.RunNode, bool) {
+	for _, node := range run.Nodes {
+		if node.NodeID == nodeID {
+			return node, true
+		}
+	}
+	return workflow.RunNode{}, false
+}
+
+func isTerminalWorkflowRunStatus(status workflow.RunStatus) bool {
+	switch status {
+	case workflow.RunStatusSucceeded, workflow.RunStatusFailed, workflow.RunStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func copyWorkflowRunNodeOutput(output map[string]any) map[string]any {
+	copied := map[string]any{}
+	for key, value := range output {
+		copied[key] = value
+	}
+	return copied
+}
+
+func workflowOutputString(value any) (string, bool) {
+	text, ok := value.(string)
+	if !ok {
+		return "", false
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
 func newWorkflowID() string {
 	n := atomic.AddUint64(&workflowIDCounter, 1)
 	return fmt.Sprintf("workflow-%s-%d", time.Now().UTC().Format("20060102150405.000000000"), n)
@@ -144,6 +568,43 @@ func workflowRecordFromWorkflow(wf workflow.Workflow) core.WorkflowRecord {
 	}
 }
 
+func workflowRunRecordFromRun(run workflow.Run) core.WorkflowRunRecord {
+	payload, _ := json.Marshal(run)
+	updatedAt := workflowRunUpdatedAt(run)
+	return core.WorkflowRunRecord{
+		ID:         run.ID,
+		WorkflowID: run.WorkflowID,
+		Status:     string(run.Status),
+		Payload:    string(payload),
+		CreatedAt:  run.CreatedAt,
+		UpdatedAt:  updatedAt,
+	}
+}
+
+func workflowRunUpdatedAt(run workflow.Run) time.Time {
+	updatedAt := run.CreatedAt
+	if run.StartedAt != nil && run.StartedAt.After(updatedAt) {
+		updatedAt = *run.StartedAt
+	}
+	if run.CompletedAt != nil && run.CompletedAt.After(updatedAt) {
+		updatedAt = *run.CompletedAt
+	}
+	for _, node := range run.Nodes {
+		if node.StartedAt != nil && node.StartedAt.After(updatedAt) {
+			updatedAt = *node.StartedAt
+		}
+		if node.CompletedAt != nil && node.CompletedAt.After(updatedAt) {
+			updatedAt = *node.CompletedAt
+		}
+	}
+	for _, event := range run.Events {
+		if event.CreatedAt.After(updatedAt) {
+			updatedAt = event.CreatedAt
+		}
+	}
+	return updatedAt
+}
+
 func workflowFromRecord(record core.WorkflowRecord) (workflow.Workflow, error) {
 	var wf workflow.Workflow
 	if err := json.Unmarshal([]byte(record.Payload), &wf); err != nil {
@@ -165,4 +626,18 @@ func workflowFromRecord(record core.WorkflowRecord) (workflow.Workflow, error) {
 		wf.UpdatedAt = record.UpdatedAt
 	}
 	return workflow.Normalize(wf), nil
+}
+
+func workflowRunFromRecord(record core.WorkflowRunRecord) (workflow.Run, error) {
+	var run workflow.Run
+	if err := json.Unmarshal([]byte(record.Payload), &run); err != nil {
+		return workflow.Run{}, err
+	}
+	if run.ID == "" {
+		run.ID = record.ID
+	}
+	run.WorkflowID = record.WorkflowID
+	run.Status = workflow.RunStatus(record.Status)
+	run.CreatedAt = record.CreatedAt
+	return run, nil
 }

@@ -9,21 +9,47 @@ public enum WorkflowNodePreviewState: Equatable {
 public final class WorkflowViewModel {
     public var workflows: [Workflow] = []
     public var selectedWorkflowID: String?
+    public var selectedRunID: String?
     public var selectedNodeID: String?
     public var previewPlan: WorkflowPreviewPlan?
+    public var runsByWorkflowID: [String: [WorkflowRun]] = [:]
+    public var runSnapshots: [String: WorkflowRun] = [:]
     public var isLoading = false
     public var isSaving = false
+    public var isStartingRun = false
     public var errorMessage: String?
 
     private let apiClient: APIClient
+    private var workflowRunWatchTasks: [String: Task<Void, Never>] = [:]
+    private var workflowRunWatchTokens: [String: UUID] = [:]
+    private static let workflowRunWatchPollIntervalNanoseconds: UInt64 = 750_000_000
 
     public init(apiClient: APIClient) {
         self.apiClient = apiClient
     }
 
+    deinit {
+        for task in workflowRunWatchTasks.values {
+            task.cancel()
+        }
+    }
+
     public var selectedWorkflow: Workflow? {
         guard let selectedWorkflowID else { return nil }
         return workflows.first { $0.id == selectedWorkflowID }
+    }
+
+    public var selectedRun: WorkflowRun? {
+        guard let selectedRunID,
+              let selectedWorkflowID,
+              let run = runSnapshots[selectedRunID],
+              run.workflowID == selectedWorkflowID else { return nil }
+        return run
+    }
+
+    public var selectedWorkflowRuns: [WorkflowRun] {
+        guard let selectedWorkflowID else { return [] }
+        return runsByWorkflowID[selectedWorkflowID] ?? []
     }
 
     public var selectedNode: WorkflowNode? {
@@ -41,6 +67,7 @@ public final class WorkflowViewModel {
             if selectedWorkflowID == nil || !workflows.contains(where: { $0.id == selectedWorkflowID }) {
                 selectedWorkflowID = workflows.first?.id
             }
+            syncSelectedRunWithSelectedWorkflow()
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
@@ -71,6 +98,7 @@ public final class WorkflowViewModel {
             workflows.removeAll { $0.id == created.id }
             workflows.insert(created, at: 0)
             selectedWorkflowID = created.id
+            selectedRunID = nil
             selectedNodeID = created.nodes.first?.id
             previewPlan = nil
             errorMessage = nil
@@ -112,6 +140,7 @@ public final class WorkflowViewModel {
         defer { isSaving = false }
         do {
             try await apiClient.deleteWorkflow(id: id)
+            deleteRunState(forWorkflowID: id)
             workflows.remove(at: deletingIndex)
             if selectedWorkflowID == id {
                 if workflows.isEmpty {
@@ -123,6 +152,7 @@ public final class WorkflowViewModel {
                     selectedNodeID = workflows[nextIndex].nodes.first?.id
                 }
             }
+            syncSelectedRunWithSelectedWorkflow()
             previewPlan = nil
             errorMessage = nil
         } catch {
@@ -133,7 +163,29 @@ public final class WorkflowViewModel {
     public func selectWorkflow(_ id: String) {
         selectedWorkflowID = id
         selectedNodeID = selectedWorkflow?.nodes.first?.id
+        syncSelectedRunWithSelectedWorkflow()
         previewPlan = nil
+    }
+
+    public func selectWorkflowRun(_ runID: String) {
+        guard let selectedWorkflowID else {
+            selectedRunID = nil
+            return
+        }
+        if let run = runSnapshots[runID], run.workflowID == selectedWorkflowID {
+            selectedRunID = runID
+            return
+        }
+        if let run = runsByWorkflowID[selectedWorkflowID]?.first(where: { $0.id == runID }) {
+            runSnapshots[run.id] = run
+            selectedRunID = runID
+            return
+        }
+        selectedRunID = nil
+    }
+
+    public func clearSelectedWorkflowRun() {
+        selectedRunID = nil
     }
 
     public func selectNode(_ id: String?) {
@@ -288,8 +340,130 @@ public final class WorkflowViewModel {
         workflow.updatedAt = workflow.createdAt
         workflows.insert(workflow, at: 0)
         selectedWorkflowID = workflow.id
+        selectedRunID = nil
         selectedNodeID = workflow.nodes.first?.id
         previewPlan = nil
+    }
+
+    @MainActor
+    public func startSelectedWorkflowRun() async {
+        guard let selectedWorkflowID, !isStartingRun else { return }
+        isStartingRun = true
+        defer { isStartingRun = false }
+        do {
+            let run = try await apiClient.createWorkflowRun(id: selectedWorkflowID)
+            storeRunSnapshot(run)
+            watchWorkflowRun(run.id)
+            if self.selectedWorkflowID == run.workflowID {
+                selectedRunID = run.id
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func cancelSelectedWorkflowRun() async {
+        guard let runID = selectedRunID else { return }
+        do {
+            try await apiClient.cancelWorkflowRun(id: runID)
+            let run = try await apiClient.fetchWorkflowRun(id: runID)
+            storeRunSnapshot(run)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func resumeSelectedRunNode(nodeID: String, approved: Bool, comment: String = "") async {
+        guard let runID = selectedRunID else { return }
+        do {
+            let run = try await apiClient.resumeWorkflowRunNode(runID: runID, nodeID: nodeID, approved: approved, comment: comment)
+            storeRunSnapshot(run)
+            if !Self.isTerminalWorkflowRunStatus(run.status) {
+                watchWorkflowRun(run.id)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func retrySelectedRunNode(nodeID: String) async {
+        guard let runID = selectedRunID else { return }
+        do {
+            let run = try await apiClient.retryWorkflowRunNode(runID: runID, nodeID: nodeID)
+            storeRunSnapshot(run)
+            if !Self.isTerminalWorkflowRunStatus(run.status) {
+                watchWorkflowRun(run.id)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func watchWorkflowRun(_ runID: String) {
+        workflowRunWatchTasks[runID]?.cancel()
+        let token = UUID()
+        workflowRunWatchTokens[runID] = token
+        let apiClient = self.apiClient
+
+        let task = Task { @MainActor [weak self] in
+            var after: UInt64 = 0
+            var shouldContinue = true
+
+            defer {
+                if self?.workflowRunWatchTokens[runID] == token {
+                    self?.workflowRunWatchTasks[runID] = nil
+                    self?.workflowRunWatchTokens[runID] = nil
+                }
+            }
+
+            while !Task.isCancelled && shouldContinue {
+                if self?.workflowRunWatchTokens[runID] != token {
+                    break
+                }
+                var receivedEvent = false
+                do {
+                    try await apiClient.streamWorkflowRunEvents(runID: runID, after: after) { [weak self] event in
+                        receivedEvent = true
+                        after = max(after, event.sequence)
+                        await self?.applyWorkflowRunEvent(event)
+                        if Self.isTerminalWorkflowRunEvent(event) {
+                            shouldContinue = false
+                        }
+                    }
+                } catch is CancellationError {
+                    break
+                } catch {
+                    if !Task.isCancelled, self?.workflowRunWatchTokens[runID] == token {
+                        self?.errorMessage = error.localizedDescription
+                    }
+                    break
+                }
+
+                if !receivedEvent && shouldContinue && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: Self.workflowRunWatchPollIntervalNanoseconds)
+                }
+            }
+        }
+        workflowRunWatchTasks[runID] = task
+    }
+
+    @MainActor
+    public func applyWorkflowRunEvent(_ event: WorkflowRunEvent) async {
+        do {
+            let run = try await apiClient.fetchWorkflowRun(id: event.runID)
+            storeRunSnapshot(run)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     @MainActor
@@ -329,6 +503,52 @@ public final class WorkflowViewModel {
         }
     }
 
+    private func storeRunSnapshot(_ run: WorkflowRun) {
+        runSnapshots[run.id] = run
+        upsertRun(run, forWorkflowID: run.workflowID)
+    }
+
+    private func upsertRun(_ run: WorkflowRun, forWorkflowID workflowID: String) {
+        var runs = runsByWorkflowID[workflowID] ?? []
+        runs.removeAll { $0.id == run.id }
+        runs.insert(run, at: 0)
+        runsByWorkflowID[workflowID] = runs
+    }
+
+    private func deleteRunState(forWorkflowID workflowID: String) {
+        let selectedRunBelongsToWorkflow = selectedRunID.map { runID in
+            runSnapshots[runID]?.workflowID == workflowID ||
+                runsByWorkflowID[workflowID]?.contains(where: { $0.id == runID }) == true
+        } ?? false
+        let runIDs = Set((runsByWorkflowID[workflowID] ?? []).map(\.id))
+            .union(runSnapshots.compactMap { $0.value.workflowID == workflowID ? $0.key : nil })
+        for runID in runIDs {
+            workflowRunWatchTasks[runID]?.cancel()
+            workflowRunWatchTasks[runID] = nil
+            workflowRunWatchTokens[runID] = nil
+        }
+        runsByWorkflowID[workflowID] = nil
+        runSnapshots = runSnapshots.filter { $0.value.workflowID != workflowID }
+        if selectedRunBelongsToWorkflow || selectedWorkflowID == workflowID {
+            selectedRunID = nil
+        }
+    }
+
+    private func syncSelectedRunWithSelectedWorkflow() {
+        guard let selectedWorkflowID else {
+            selectedRunID = nil
+            return
+        }
+        guard let selectedRunID else { return }
+        if runSnapshots[selectedRunID]?.workflowID == selectedWorkflowID {
+            return
+        }
+        if runsByWorkflowID[selectedWorkflowID]?.contains(where: { $0.id == selectedRunID }) == true {
+            return
+        }
+        self.selectedRunID = nil
+    }
+
     private func updateNode(nodeID: String, mutate: (inout WorkflowNode) -> Void) {
         guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }),
               let nodeIndex = workflows[workflowIndex].nodes.firstIndex(where: { $0.id == nodeID }) else { return }
@@ -341,6 +561,21 @@ public final class WorkflowViewModel {
             return WorkflowPosition(x: 120, y: 180)
         }
         return WorkflowPosition(x: node.position.x + 240, y: node.position.y)
+    }
+
+    private static func isTerminalWorkflowRunEvent(_ event: WorkflowRunEvent) -> Bool {
+        event.type == "run.completed" ||
+            event.type == "run.failed" ||
+            event.type == "run.cancelled"
+    }
+
+    private static func isTerminalWorkflowRunStatus(_ status: WorkflowRunStatus) -> Bool {
+        switch status {
+        case .succeeded, .failed, .cancelled:
+            return true
+        case .queued, .running, .waiting, .blocked:
+            return false
+        }
     }
 
     private static func nodeTemplate(type: WorkflowNodeType, position: WorkflowPosition) -> WorkflowNode {

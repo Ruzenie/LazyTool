@@ -4,7 +4,7 @@ public struct WorkflowCanvasView: View {
     @Bindable public var viewModel: WorkflowViewModel
     @State private var canvasState = WorkflowCanvasState()
     @State private var isInspectorVisible = false
-    private let inspectorToolbarAvoidance: CGFloat = 312
+    private let inspectorToolbarAvoidance: CGFloat = 374
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
     public let onRunWorkflowActions: ([AppAgentAction]) -> Void
@@ -74,10 +74,13 @@ public struct WorkflowCanvasView: View {
 
                     ForEach(workflow.nodes) { node in
                         let point = canvasState.screenPoint(for: node.position)
+                        let runNode = selectedRunNode(for: node.id)
                         WorkflowNodeView(
                             node: node,
                             isSelected: node.id == viewModel.selectedNodeID,
-                            previewState: viewModel.previewState(for: node.id)
+                            previewState: viewModel.previewState(for: node.id),
+                            runStatus: runNode?.status,
+                            outputSummary: runNode?.outputSummary ?? ""
                         )
                             .scaleEffect(canvasState.zoomScale)
                             .position(x: point.x, y: point.y)
@@ -168,16 +171,11 @@ public struct WorkflowCanvasView: View {
             .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
 
             Button {
-                Task {
-                    let actions = await viewModel.runSelectedWorkflowPreview()
-                    if !actions.isEmpty {
-                        onRunWorkflowActions(actions)
-                    }
-                }
+                Task { await viewModel.startSelectedWorkflowRun() }
             } label: {
                 Label("运行", systemImage: "play.fill")
             }
-            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
+            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving || viewModel.isStartingRun)
 
             Button {
                 Task { await viewModel.saveSelectedWorkflow() }
@@ -185,6 +183,14 @@ public struct WorkflowCanvasView: View {
                 Label("保存", systemImage: "square.and.arrow.down")
             }
             .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
+
+            WorkflowRunToolbarView(
+                runs: viewModel.selectedWorkflowRuns,
+                selectedRunID: viewModel.selectedRunID,
+                onSelectRun: { viewModel.selectWorkflowRun($0) },
+                onClearRun: { viewModel.clearSelectedWorkflowRun() },
+                onCancelRun: { Task { await viewModel.cancelSelectedWorkflowRun() } }
+            )
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
@@ -215,35 +221,60 @@ public struct WorkflowCanvasView: View {
         .frame(maxWidth: 460, alignment: .leading)
     }
 
+    @ViewBuilder
     private var inspector: some View {
-        WorkflowInspectorView(
-            workflow: viewModel.selectedWorkflow,
-            node: viewModel.selectedNode,
-            onUpdateWorkflowName: { name in
-                viewModel.updateSelectedWorkflowName(name)
-            },
-            onUpdateWorkflowDescription: { description in
-                viewModel.updateSelectedWorkflowDescription(description)
-            },
-            onUpdateNodeTitle: { title in
-                guard let nodeID = viewModel.selectedNodeID else { return }
-                viewModel.updateNodeTitle(nodeID: nodeID, title: title)
-            },
-            onUpdateNodeSummary: { summary in
-                guard let nodeID = viewModel.selectedNodeID else { return }
-                viewModel.updateNodeSummary(nodeID: nodeID, summary: summary)
-            },
-            canDeleteNode: viewModel.canDeleteSelectedNode,
-            onDeleteNode: {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    viewModel.deleteSelectedNode()
-                    isInspectorVisible = viewModel.selectedNodeID != nil
+        if let selectedNode = viewModel.selectedNode,
+           let runNode = selectedRunNode(for: selectedNode.id) {
+            WorkflowRunInspectorView(
+                workflowNode: workflowNodeForRunInspector(liveNode: selectedNode, run: viewModel.selectedRun),
+                runNode: runNode,
+                onResume: { approved, comment in
+                    Task {
+                        await viewModel.resumeSelectedRunNode(
+                            nodeID: selectedNode.id,
+                            approved: approved,
+                            comment: comment
+                        )
+                    }
+                },
+                onRetry: {
+                    Task { await viewModel.retrySelectedRunNode(nodeID: selectedNode.id) }
                 }
+            )
+        } else {
+            WorkflowInspectorView(
+                workflow: viewModel.selectedWorkflow,
+                node: viewModel.selectedNode,
+                onUpdateWorkflowName: { name in
+                    viewModel.updateSelectedWorkflowName(name)
+                },
+                onUpdateWorkflowDescription: { description in
+                    viewModel.updateSelectedWorkflowDescription(description)
+                },
+                onUpdateNodeTitle: { title in
+                    guard let nodeID = viewModel.selectedNodeID else { return }
+                    viewModel.updateNodeTitle(nodeID: nodeID, title: title)
+                },
+                onUpdateNodeSummary: { summary in
+                    guard let nodeID = viewModel.selectedNodeID else { return }
+                    viewModel.updateNodeSummary(nodeID: nodeID, summary: summary)
+                },
+                canDeleteNode: viewModel.canDeleteSelectedNode,
+                onDeleteNode: {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        viewModel.deleteSelectedNode()
+                        isInspectorVisible = viewModel.selectedNodeID != nil
+                    }
+                }
+            ) { key, value in
+                guard let nodeID = viewModel.selectedNodeID else { return }
+                viewModel.updateNodeConfig(nodeID: nodeID, key: key, value: value)
             }
-        ) { key, value in
-            guard let nodeID = viewModel.selectedNodeID else { return }
-            viewModel.updateNodeConfig(nodeID: nodeID, key: key, value: value)
         }
+    }
+
+    private func selectedRunNode(for nodeID: String) -> WorkflowRunNode? {
+        viewModel.selectedRun?.nodes.first { $0.nodeID == nodeID }
     }
 
     private func dragGesture(for node: WorkflowNode, canvasSize: CGSize) -> some Gesture {
@@ -372,4 +403,8 @@ private extension WorkflowNodePreviewState {
         }
         return false
     }
+}
+
+func workflowNodeForRunInspector(liveNode: WorkflowNode, run: WorkflowRun?) -> WorkflowNode {
+    run?.workflowSnapshot.nodes.first { $0.id == liveNode.id } ?? liveNode
 }

@@ -2221,6 +2221,11 @@ public final class APIClient {
     public let baseURL: String
     private let session: URLSession
     private let decoder: JSONDecoder
+    private static let pathSegmentAllowed: CharacterSet = {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        return allowed
+    }()
 
     public init(baseURL: String = "http://localhost:8080", session: URLSession = .shared) {
         self.baseURL = baseURL
@@ -2276,6 +2281,81 @@ public final class APIClient {
     public func previewWorkflow(id: String) async throws -> WorkflowPreviewPlan {
         let encodedID = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
         return try await post("/api/workflows/\(encodedID)/preview", body: [:])
+    }
+
+    public func createWorkflowRun(id: String) async throws -> WorkflowRun {
+        let encodedID = Self.encodePathSegment(id)
+        return try await post("/api/workflows/\(encodedID)/runs", body: [:])
+    }
+
+    public func fetchWorkflowRun(id: String) async throws -> WorkflowRun {
+        let encodedID = Self.encodePathSegment(id)
+        return try await get("/api/workflow-runs/\(encodedID)")
+    }
+
+    public func fetchWorkflowRuns(workflowID: String) async throws -> [WorkflowRun] {
+        let encodedID = Self.encodePathSegment(workflowID)
+        return try await get("/api/workflows/\(encodedID)/runs")
+    }
+
+    public func streamWorkflowRunEvents(
+        runID: String,
+        after: UInt64 = 0,
+        onEvent: @escaping @MainActor (WorkflowRunEvent) async -> Void
+    ) async throws {
+        let encodedID = Self.encodePathSegment(runID)
+        let url = URL(string: baseURL + "/api/workflow-runs/\(encodedID)/events?after=\(after)")!
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "GET"
+        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw APIClientError.invalidResponse
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            var message = ""
+            for try await line in bytes.lines {
+                if !message.isEmpty {
+                    message += "\n"
+                }
+                message += line
+                if message.count >= 4096 {
+                    break
+                }
+            }
+            throw APIClientError.httpStatus(httpResponse.statusCode, message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        for try await line in bytes.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            do {
+                let event = try decoder.decode(WorkflowRunEvent.self, from: Data(trimmed.utf8))
+                await onEvent(event)
+            } catch {
+                throw APIClientError.decoding("workflow run event decode failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func cancelWorkflowRun(id: String) async throws {
+        let encodedID = Self.encodePathSegment(id)
+        let _: EmptyResponse = try await post("/api/workflow-runs/\(encodedID)/cancel", body: [:])
+    }
+
+    public func resumeWorkflowRunNode(runID: String, nodeID: String, approved: Bool, comment: String = "") async throws -> WorkflowRun {
+        let encodedRunID = Self.encodePathSegment(runID)
+        let encodedNodeID = Self.encodePathSegment(nodeID)
+        return try await post("/api/workflow-runs/\(encodedRunID)/nodes/\(encodedNodeID)/resume", body: [
+            "approved": approved,
+            "comment": comment
+        ])
+    }
+
+    public func retryWorkflowRunNode(runID: String, nodeID: String) async throws -> WorkflowRun {
+        let encodedRunID = Self.encodePathSegment(runID)
+        let encodedNodeID = Self.encodePathSegment(nodeID)
+        return try await post("/api/workflow-runs/\(encodedRunID)/nodes/\(encodedNodeID)/retry", body: [:])
     }
 
     public func fetchAgentSessions() async throws -> [HostedAgentSession] {
@@ -2926,6 +3006,10 @@ public final class APIClient {
         let (data, response) = try await session.data(from: url)
         try validate(response: response, data: data)
         return try decode(T.self, from: data, context: path)
+    }
+
+    private static func encodePathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
     }
 
     private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
