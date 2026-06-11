@@ -75,7 +75,7 @@ func TestDeleteTaskRouteRemovesSearchDocument(t *testing.T) {
 		ContentHash: "hash-indexed",
 		ModifiedAt:  time.Now(),
 	}
-	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+	if err := searchStore.ReplaceDocument(context.Background(), document, []search.Chunk{{
 		ID:         "chunk-indexed",
 		DocumentID: document.ID,
 		Text:       "冒烟测试任务",

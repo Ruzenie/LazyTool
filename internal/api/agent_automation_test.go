@@ -225,7 +225,7 @@ func TestAgentSearchResponseUsesSearchStoreHits(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := search.Document{ID: "doc1", SourceID: source.ID, URI: "file:///tmp/search.md", Title: "search.md", ContentHash: "h1", ModifiedAt: time.Now()}
-	if err := store.ReplaceDocument(document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "FTS5 支持本地搜索引用"}}); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "FTS5 支持本地搜索引用"}}); err != nil {
 		t.Fatal(err)
 	}
 	server := &Server{searchStore: store}
@@ -254,7 +254,7 @@ func TestAgentChatUsesSearchPipelineWithoutExplicitSearchWord(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := search.Document{ID: "doc1", SourceID: source.ID, URI: "file:///tmp/experiment.md", Title: "实验一说明", ContentHash: "h1", ModifiedAt: time.Now()}
-	if err := store.ReplaceDocument(document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "实验一文件在 /Users/ruzenie/Documents/实验一.md"}}); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, []search.Chunk{{ID: "chunk1", DocumentID: document.ID, Text: "实验一文件在 /Users/ruzenie/Documents/实验一.md"}}); err != nil {
 		t.Fatal(err)
 	}
 	coreStore, err := core.NewStore(":memory:")
@@ -563,7 +563,7 @@ func TestAgentChatSearchPlannerUsesBodyFallbackOnlyWhenDeepSearchEnabled(t *test
 			"extension":"md"
 		}`,
 	}
-	if err := store.ReplaceDocument(document, []search.Chunk{
+	if err := store.ReplaceDocument(context.Background(), document, []search.Chunk{
 		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nnotes.md"},
 		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "body", Text: "uniquedeepcontenttoken"},
 	}); err != nil {

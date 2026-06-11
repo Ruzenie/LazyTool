@@ -573,7 +573,7 @@ func newAgentTurnSearchStore(t *testing.T, sourceType search.SourceType, sourceI
 		ModifiedAt:  time.Now(),
 	}
 	chunks := []search.Chunk{{ID: sourceID + "-chunk", DocumentID: document.ID, Ordinal: 0, Heading: "title", Text: text}}
-	if err := searchStore.ReplaceDocument(document, chunks); err != nil {
+	if err := searchStore.ReplaceDocument(context.Background(), document, chunks); err != nil {
 		searchStore.Close()
 		t.Fatal(err)
 	}

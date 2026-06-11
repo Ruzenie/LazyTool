@@ -177,7 +177,7 @@ func TestAgentSearchStreamSearchIntentEmitsSteps(t *testing.T) {
 	if err := server.searchStore.UpsertSource(source); err != nil {
 		t.Fatal(err)
 	}
-	if err := server.searchStore.ReplaceDocument(search.Document{
+	if err := server.searchStore.ReplaceDocument(context.Background(), search.Document{
 		ID:          "doc-search",
 		SourceID:    source.ID,
 		URI:         "lazytool://knowledge/search-engine",

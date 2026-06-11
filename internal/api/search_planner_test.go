@@ -37,7 +37,7 @@ func TestQuerySearchPlannedDoesNotDeriveBodyContentFromDeepSearch(t *testing.T) 
 			"extension":"md"
 		}`,
 	}
-	if err := searchStore.ReplaceDocument(document, []search.Chunk{
+	if err := searchStore.ReplaceDocument(context.Background(), document, []search.Chunk{
 		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nnotes.md"},
 		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "body", Text: "uniquedeepcontenttoken lives in file content"},
 	}); err != nil {

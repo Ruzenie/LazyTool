@@ -54,7 +54,7 @@ func (i *FolderIndexer) Index(ctx context.Context, source Source) (IndexResult, 
 			if err != nil {
 				return err
 			}
-			indexed, skipped, chunks, err := i.indexPathDocument(source, root, path, info, "folder", nil)
+			indexed, skipped, chunks, err := i.indexPathDocument(ctx, source, root, path, info, "folder", nil)
 			if err != nil {
 				return err
 			}
@@ -71,6 +71,17 @@ func (i *FolderIndexer) Index(ctx context.Context, source Source) (IndexResult, 
 		if err != nil {
 			return err
 		}
+		// Incremental skip: if a text-like file is unchanged (same mtime+size and
+		// current metadata version), avoid reading its contents entirely. Falls
+		// through to a full read+reindex only when something actually changed.
+		if isTextLikePath(path) {
+			if skipped, err := i.skipUnchangedFile(source, root, path, info); err != nil {
+				return err
+			} else if skipped {
+				result.SkippedDocuments++
+				return nil
+			}
+		}
 		var data []byte
 		if isTextLikePath(path) {
 			data, err = os.ReadFile(path)
@@ -78,7 +89,7 @@ func (i *FolderIndexer) Index(ctx context.Context, source Source) (IndexResult, 
 				return err
 			}
 		}
-		indexed, skipped, chunks, err := i.indexPathDocument(source, root, path, info, "file", data)
+		indexed, skipped, chunks, err := i.indexPathDocument(ctx, source, root, path, info, "file", data)
 		if err != nil {
 			return err
 		}
@@ -93,7 +104,7 @@ func (i *FolderIndexer) Index(ctx context.Context, source Source) (IndexResult, 
 	if err != nil {
 		return result, err
 	}
-	if _, err := i.store.DeleteDocumentsExcept(source.ID, seenURIs); err != nil {
+	if _, err := i.store.DeleteDocumentsExcept(ctx, source.ID, seenURIs); err != nil {
 		return result, err
 	}
 	now := time.Now()
@@ -105,7 +116,7 @@ func (i *FolderIndexer) Index(ctx context.Context, source Source) (IndexResult, 
 	return result, nil
 }
 
-func (i *FolderIndexer) indexPathDocument(source Source, root, path string, info fs.FileInfo, kind string, data []byte) (bool, bool, int, error) {
+func (i *FolderIndexer) indexPathDocument(ctx context.Context, source Source, root, path string, info fs.FileInfo, kind string, data []byte) (bool, bool, int, error) {
 	relativePath, _ := filepath.Rel(root, path)
 	relativePath = filepath.ToSlash(relativePath)
 	parentPath := filepath.ToSlash(filepath.Dir(relativePath))
@@ -140,10 +151,47 @@ func (i *FolderIndexer) indexPathDocument(source Source, root, path string, info
 		Metadata:    string(metadataJSON),
 	}
 	chunks := pathDocumentChunks(documentID, metadata, string(data))
-	if err := i.store.ReplaceDocument(document, chunks); err != nil {
+	if err := i.store.ReplaceDocument(ctx, document, chunks); err != nil {
 		return false, false, 0, err
 	}
 	return true, false, len(chunks), nil
+}
+
+// folderFileMetadata builds the metadata a "file" document would carry, derived
+// solely from path + FileInfo (no file contents). Used both by the incremental
+// skip check and as the canonical metadata for reindexing.
+func folderFileMetadata(root, path string, info fs.FileInfo) folderDocumentMetadata {
+	relativePath, _ := filepath.Rel(root, path)
+	relativePath = filepath.ToSlash(relativePath)
+	parentPath := filepath.ToSlash(filepath.Dir(relativePath))
+	if parentPath == "." {
+		parentPath = ""
+	}
+	return folderDocumentMetadata{
+		Kind:         "file",
+		IndexVersion: folderPathIndexVersion,
+		RelativePath: relativePath,
+		ParentPath:   parentPath,
+		FileName:     filepath.Base(path),
+		Extension:    strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), "."),
+		Size:         info.Size(),
+	}
+}
+
+// skipUnchangedFile reports whether an already-indexed file is unchanged based
+// on mtime + size + current metadata version, so its contents need not be read.
+func (i *FolderIndexer) skipUnchangedFile(source Source, root, path string, info fs.FileInfo) (bool, error) {
+	existing, ok, err := i.store.DocumentBySourceURI(source.ID, fileURI(path))
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	if !existing.ModifiedAt.Equal(info.ModTime()) {
+		return false, nil
+	}
+	return hasCurrentFolderMetadata(existing.Metadata, folderFileMetadata(root, path, info)), nil
 }
 
 func hasCurrentFolderMetadata(raw string, expected folderDocumentMetadata) bool {

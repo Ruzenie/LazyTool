@@ -40,12 +40,21 @@ func (s *Server) workflowExecutorRegistry() workflow.ExecutorRegistry {
 	}
 }
 
-func (s *Server) executeWorkflowAutomationNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
+// ensureExecutorReady is the common precondition for workflow node executors:
+// the run context must be live and the server wired up.
+func (s *Server) ensureExecutorReady(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if s == nil {
-		return nil, errString("server is not configured")
+		return errString("server is not configured")
+	}
+	return nil
+}
+
+func (s *Server) executeWorkflowAutomationNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
+	if err := s.ensureExecutorReady(ctx); err != nil {
+		return nil, err
 	}
 
 	capability := firstNonEmpty(workflowNodeConfigString(req, "capability"), workflowNodeConfigString(req, "internal_action"))
@@ -102,11 +111,8 @@ func (s *Server) executeWorkflowAutomationNode(ctx context.Context, req workflow
 }
 
 func (s *Server) executeWorkflowSearchNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ensureExecutorReady(ctx); err != nil {
 		return nil, err
-	}
-	if s == nil {
-		return nil, errString("server is not configured")
 	}
 	capability := workflowNodeConfigString(req, "capability")
 	if capability != "search.web" {
@@ -240,11 +246,8 @@ func workflowResearchProgressMessage(event researchrun.Event) string {
 }
 
 func (s *Server) executeWorkflowAgentNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ensureExecutorReady(ctx); err != nil {
 		return nil, err
-	}
-	if s == nil {
-		return nil, errString("server is not configured")
 	}
 	if s.agentSessions == nil {
 		return nil, errString("agent session manager is not configured")
@@ -368,11 +371,8 @@ func (s *Server) executeWorkflowLLMNode(ctx context.Context, req workflow.NodeEx
 }
 
 func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ensureExecutorReady(ctx); err != nil {
 		return nil, err
-	}
-	if s == nil {
-		return nil, errString("server is not configured")
 	}
 	targetWorkflowID := workflowNodeConfigString(req, "workflow_id")
 	if targetWorkflowID == "" {
@@ -430,11 +430,8 @@ func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeE
 // sequentially by default, or concurrently (bounded by max_parallel) when
 // parallel is enabled.
 func (s *Server) executeWorkflowForEachNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.ensureExecutorReady(ctx); err != nil {
 		return nil, err
-	}
-	if s == nil {
-		return nil, errString("server is not configured")
 	}
 	items, err := workflow.NormalizeForEachItems(req.Input["items"])
 	if err != nil {

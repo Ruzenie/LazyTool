@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -99,14 +100,21 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	automationDir := userAutomationDirectory()
 	discussionStore, err := discussion.NewPersistentSessionStore(filepath.Join(automationDir, "discussion_sessions.json"))
 	if err != nil {
+		log.Printf("[server] discussion sessions will not persist (in-memory fallback): %v", err)
 		discussionStore = discussion.NewSessionStore()
 	}
 	var searchStore *search.Store
 	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
-		searchStore, _ = search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db"))
+		if store, err := search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db")); err != nil {
+			log.Printf("[server] search index unavailable (search.NewStore failed): %v", err)
+		} else {
+			searchStore = store
+		}
 		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
 			researchRuns = store
+		} else {
+			log.Printf("[server] research runs will not persist (in-memory fallback): %v", err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -154,7 +162,9 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		LocalSearch: serverLocalSearchProvider{s: s},
 		WebResearch: serverWebResearchProvider{s: s},
 	}); err != nil {
-		panic(err)
+		// Degrade rather than crash the whole server: tools that did register stay
+		// usable, and the failure is surfaced in logs instead of taking down the app.
+		log.Printf("[server] tool registration incomplete, continuing with partial tool set: %v", err)
 	}
 	s.toolService = tools.NewService(toolRegistry, automationStore, permissionChecker)
 	s.agentSessions = agenthost.NewManager(agenthost.Options{

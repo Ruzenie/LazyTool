@@ -335,7 +335,7 @@ func TestSearchQueryUsesAIUnderstandingWhenEnabled(t *testing.T) {
 			"extension":"go"
 		}`,
 	}
-	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+	if err := searchStore.ReplaceDocument(context.Background(), document, []search.Chunk{{
 		ID:         "chunk-search",
 		DocumentID: document.ID,
 		Ordinal:    0,
@@ -921,7 +921,7 @@ func TestAgentSearchResponseKeepsOperationalNoiseOutOfFolderLookup(t *testing.T)
 	if err := searchStore.UpsertSource(source); err != nil {
 		t.Fatal(err)
 	}
-	if err := searchStore.ReplaceDocument(search.Document{
+	if err := searchStore.ReplaceDocument(context.Background(), search.Document{
 		ID:          "experiment-report",
 		SourceID:    source.ID,
 		URI:         "file:///tmp/experiments/实验报告.md",

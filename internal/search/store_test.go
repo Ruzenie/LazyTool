@@ -36,7 +36,7 @@ func TestStandardSearchMatchesPathsNotBody(t *testing.T) {
 		{ID: "c-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nindexer.go\ninternal/search/indexer.go\ninternal/search"},
 		{ID: "c-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "func reticulateSplines() {}"},
 	}
-	if err := store.ReplaceDocument(document, chunks); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, chunks); err != nil {
 		t.Fatal(err)
 	}
 
@@ -89,7 +89,7 @@ func TestStoreIndexesAndQueriesFTSChunks(t *testing.T) {
 		{ID: "chunk-search", DocumentID: document.ID, Ordinal: 0, Heading: "检索", Text: "SQLite FTS5 BM25 混合检索与引用"},
 		{ID: "chunk-other", DocumentID: document.ID, Ordinal: 1, Heading: "部署", Text: "构建 macOS 应用并重启服务"},
 	}
-	if err := store.ReplaceDocument(document, chunks); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, chunks); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,7 +139,7 @@ func TestStoreKeepsDomainTermWithoutHardCodedModuleAliases(t *testing.T) {
 		{ID: "chunk-path", DocumentID: document.ID, Ordinal: 0, Heading: "file", Text: "file\nstore.go\ninternal/search/store.go\ninternal/search"},
 		{ID: "chunk-body", DocumentID: document.ID, Ordinal: 1, Heading: "code", Text: "搜索检索模块入口：func (s *Store) Query(ctx context.Context, req QueryRequest)"},
 	}
-	if err := store.ReplaceDocument(document, chunks); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, chunks); err != nil {
 		t.Fatal(err)
 	}
 
@@ -267,7 +267,7 @@ func TestFolderIndexerReindexesUnchangedFileWhenMetadataIsMissing(t *testing.T) 
 		ContentHash: contentHash(content),
 		ModifiedAt:  info.ModTime(),
 	}
-	if err := store.ReplaceDocument(legacyDocument, ChunkText(legacyDocument.ID, string(content))); err != nil {
+	if err := store.ReplaceDocument(context.Background(), legacyDocument, ChunkText(legacyDocument.ID, string(content))); err != nil {
 		t.Fatal(err)
 	}
 
@@ -436,7 +436,7 @@ func TestFolderIndexerRemovesPreviouslyIndexedRuntimeArtifacts(t *testing.T) {
 		ModifiedAt:  time.Now(),
 		Metadata:    string(raw),
 	}
-	if err := store.ReplaceDocument(staleDocument, pathDocumentChunks(staleDocument.ID, staleMetadata, "")); err != nil {
+	if err := store.ReplaceDocument(context.Background(), staleDocument, pathDocumentChunks(staleDocument.ID, staleMetadata, "")); err != nil {
 		t.Fatal(err)
 	}
 	staleFolder := Document{
@@ -448,7 +448,7 @@ func TestFolderIndexerRemovesPreviouslyIndexedRuntimeArtifacts(t *testing.T) {
 		ModifiedAt:  time.Now(),
 		Metadata:    string(folderRaw),
 	}
-	if err := store.ReplaceDocument(staleFolder, pathDocumentChunks(staleFolder.ID, staleFolderMetadata, "")); err != nil {
+	if err := store.ReplaceDocument(context.Background(), staleFolder, pathDocumentChunks(staleFolder.ID, staleFolderMetadata, "")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -531,7 +531,7 @@ func TestFolderIndexerReindexesWhenPathIndexVersionChanges(t *testing.T) {
 		ModifiedAt:  info.ModTime(),
 		Metadata:    string(raw),
 	}
-	if err := store.ReplaceDocument(document, pathDocumentChunks(document.ID, legacyMetadata, "")); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, pathDocumentChunks(document.ID, legacyMetadata, "")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -665,14 +665,14 @@ func TestDeleteSourceRemovesDocumentsChunksAndFTSRows(t *testing.T) {
 		ContentHash: "hash-delete",
 		ModifiedAt:  time.Now(),
 	}
-	if err := store.ReplaceDocument(document, []Chunk{{
+	if err := store.ReplaceDocument(context.Background(), document, []Chunk{{
 		ID:         "chunk-delete",
 		DocumentID: document.ID,
 		Text:       "删除源后不应该还能搜到这个片段",
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.DeleteSource(source.ID); err != nil {
+	if _, err := store.DeleteSource(context.Background(), source.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := store.DocumentBySourceURI(source.ID, document.URI); err != nil {
@@ -708,7 +708,7 @@ func TestDeleteDocumentBySourceURIRemovesFTSRows(t *testing.T) {
 		ContentHash: "hash-delete-uri",
 		ModifiedAt:  time.Now(),
 	}
-	if err := store.ReplaceDocument(document, []Chunk{{
+	if err := store.ReplaceDocument(context.Background(), document, []Chunk{{
 		ID:         "chunk-delete-uri",
 		DocumentID: document.ID,
 		Text:       "冒烟测试残留不应该还能搜到",
@@ -716,7 +716,7 @@ func TestDeleteDocumentBySourceURIRemovesFTSRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	deleted, err := store.DeleteDocumentBySourceURI(source.ID, document.URI)
+	deleted, err := store.DeleteDocumentBySourceURI(context.Background(), source.ID, document.URI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -775,7 +775,7 @@ func TestStoreQueryExtractsImageAndVideoMediaFromMatchedChunks(t *testing.T) {
 		Ordinal:    0,
 		Text:       "搜索媒体 图片 https://example.com/a.png 视频 data:video/mp4;base64,AAAA",
 	}}
-	if err := store.ReplaceDocument(document, chunks); err != nil {
+	if err := store.ReplaceDocument(context.Background(), document, chunks); err != nil {
 		t.Fatal(err)
 	}
 
@@ -813,7 +813,7 @@ func TestStoreQueryFallsBackToLikeForChinesePhrases(t *testing.T) {
 		ContentHash: "hash-cn",
 		ModifiedAt:  time.Now(),
 	}
-	if err := store.ReplaceDocument(document, []Chunk{{
+	if err := store.ReplaceDocument(context.Background(), document, []Chunk{{
 		ID:         "chunk-cn",
 		DocumentID: document.ID,
 		Text:       "默认内部数据源应该被首页 AI 搜索命中。",

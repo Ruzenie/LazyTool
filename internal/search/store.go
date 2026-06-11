@@ -23,6 +23,52 @@ type Store struct {
 	db *sqlx.DB
 }
 
+// storeTxTimeout bounds how long a write transaction may block on the single
+// SQLite connection before it is abandoned, so a stuck lock can't wedge an
+// indexing run indefinitely.
+const storeTxTimeout = 30 * time.Second
+
+// deleteBatchSize caps how many document IDs go into a single IN (...) clause so
+// large pruning runs stay under SQLite's bound-parameter limit.
+const deleteBatchSize = 400
+
+// storeTxContext derives a write-transaction context with a default timeout,
+// honouring an already-cancelled or already-deadlined parent.
+func storeTxContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, storeTxTimeout)
+}
+
+func chunkStrings(values []string, size int) [][]string {
+	if size <= 0 {
+		size = len(values)
+	}
+	batches := make([][]string, 0, (len(values)+size-1)/size)
+	for start := 0; start < len(values); start += size {
+		end := start + size
+		if end > len(values) {
+			end = len(values)
+		}
+		batches = append(batches, values[start:end])
+	}
+	return batches
+}
+
+func sqlInPlaceholders(values []string) (string, []any) {
+	args := make([]any, len(values))
+	placeholders := strings.Repeat("?,", len(values))
+	placeholders = strings.TrimSuffix(placeholders, ",")
+	for i, v := range values {
+		args[i] = v
+	}
+	return placeholders, args
+}
+
 var searchableTokenPattern = regexp.MustCompile(`[\p{Han}]+|[A-Za-z0-9]+`)
 var latinCompoundObjectPattern = regexp.MustCompile(`([a-z0-9_-]{2,32})\s+(module|feature|service|page|engine|component|system|api|config|setting|settings)`)
 var cjkObjectSuffixes = []string{"模块", "功能", "服务", "页面", "引擎", "组件", "系统", "接口", "配置", "设置"}
@@ -148,8 +194,10 @@ func (s *Store) GetSource(id string) (Source, bool, error) {
 	return source, err == nil, err
 }
 
-func (s *Store) DeleteSource(id string) (bool, error) {
-	tx, err := s.db.BeginTxx(context.Background(), nil)
+func (s *Store) DeleteSource(ctx context.Context, id string) (bool, error) {
+	ctx, cancel := storeTxContext(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
@@ -189,37 +237,62 @@ func (s *Store) DocumentBySourceURI(sourceID, uri string) (Document, bool, error
 	return document, err == nil, err
 }
 
-func (s *Store) DeleteDocumentsExcept(sourceID string, keepURIs map[string]bool) (int, error) {
+func (s *Store) DeleteDocumentsExcept(ctx context.Context, sourceID string, keepURIs map[string]bool) (int, error) {
 	documents := []Document{}
 	if err := s.db.Select(&documents, `SELECT * FROM search_documents WHERE source_id = ?`, sourceID); err != nil {
 		return 0, err
 	}
-	deleted := 0
+	staleIDs := make([]string, 0, len(documents))
 	for _, document := range documents {
 		if keepURIs[document.URI] {
 			continue
 		}
-		if err := s.deleteDocument(document.ID); err != nil {
-			return deleted, err
-		}
-		deleted++
+		staleIDs = append(staleIDs, document.ID)
 	}
-	return deleted, nil
+	if len(staleIDs) == 0 {
+		return 0, nil
+	}
+	ctx, cancel := storeTxContext(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	for _, batch := range chunkStrings(staleIDs, deleteBatchSize) {
+		placeholders, args := sqlInPlaceholders(batch)
+		if _, err := tx.Exec(`DELETE FROM search_chunks_fts WHERE chunk_id IN (
+			SELECT id FROM search_chunks WHERE document_id IN (`+placeholders+`))`, args...); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM search_chunks WHERE document_id IN (`+placeholders+`)`, args...); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`DELETE FROM search_documents WHERE id IN (`+placeholders+`)`, args...); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(staleIDs), nil
 }
 
-func (s *Store) DeleteDocumentBySourceURI(sourceID, uri string) (bool, error) {
+func (s *Store) DeleteDocumentBySourceURI(ctx context.Context, sourceID, uri string) (bool, error) {
 	document, ok, err := s.DocumentBySourceURI(sourceID, uri)
 	if err != nil || !ok {
 		return false, err
 	}
-	if err := s.deleteDocument(document.ID); err != nil {
+	if err := s.deleteDocument(ctx, document.ID); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
-func (s *Store) deleteDocument(documentID string) error {
-	tx, err := s.db.BeginTxx(context.Background(), nil)
+func (s *Store) deleteDocument(ctx context.Context, documentID string) error {
+	ctx, cancel := storeTxContext(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -236,8 +309,10 @@ func (s *Store) deleteDocument(documentID string) error {
 	return tx.Commit()
 }
 
-func (s *Store) ReplaceDocument(document Document, chunks []Chunk) error {
-	tx, err := s.db.BeginTxx(context.Background(), nil)
+func (s *Store) ReplaceDocument(ctx context.Context, document Document, chunks []Chunk) error {
+	ctx, cancel := storeTxContext(ctx)
+	defer cancel()
+	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}

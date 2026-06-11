@@ -114,7 +114,7 @@ func (s *Server) DeleteSearchSourceSnapshot(id string) (bool, error) {
 	if store == nil {
 		return false, errString("search store is not configured")
 	}
-	return store.DeleteSource(id)
+	return store.DeleteSource(context.Background(), id)
 }
 
 func (s *Server) IndexSearchSourceSnapshot(ctx context.Context, sourceID string) (search.IndexResult, error) {
@@ -436,13 +436,13 @@ func (s *Server) indexAppSearchSource(ctx context.Context, store *search.Store, 
 		if len(chunks) == 0 {
 			continue
 		}
-		if err := store.ReplaceDocument(document, chunks); err != nil {
+		if err := store.ReplaceDocument(ctx, document, chunks); err != nil {
 			return result, err
 		}
 		result.IndexedDocuments++
 		result.IndexedChunks += len(chunks)
 	}
-	if _, err := store.DeleteDocumentsExcept(source.ID, seenURIs); err != nil {
+	if _, err := store.DeleteDocumentsExcept(ctx, source.ID, seenURIs); err != nil {
 		return result, err
 	}
 	source.LastIndexedAt = &now
@@ -461,7 +461,7 @@ func (s *Server) deleteSearchDocument(sourceType search.SourceType, uri string) 
 	if err != nil || !ok {
 		return
 	}
-	_, _ = s.searchStore.DeleteDocumentBySourceURI(source.ID, uri)
+	_, _ = s.searchStore.DeleteDocumentBySourceURI(context.Background(), source.ID, uri)
 }
 
 func (s *Server) findSearchSource(sourceType search.SourceType, title, path string) (search.Source, bool, error) {

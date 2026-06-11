@@ -414,7 +414,7 @@ func TestDeleteDiscussionSessionRemovesSearchDocument(t *testing.T) {
 		ContentHash: "hash-discussion-delete",
 		ModifiedAt:  time.Now(),
 	}
-	if err := searchStore.ReplaceDocument(document, []search.Chunk{{
+	if err := searchStore.ReplaceDocument(context.Background(), document, []search.Chunk{{
 		ID:         "chunk-discussion-delete",
 		DocumentID: document.ID,
 		Text:       "冒烟测试讨论内容",
