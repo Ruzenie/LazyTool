@@ -18,6 +18,7 @@ type DefaultExecutors struct {
 	// tool catalog is stable. They are injected by internal/api at wiring time.
 	LocalSearch LocalSearchProvider
 	WebResearch WebResearchProvider
+	AssetPlans  AssetPlanProvider
 }
 
 type AutomationAdapterExecutor struct {

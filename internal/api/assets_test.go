@@ -14,7 +14,12 @@ import (
 
 func TestServerAssetServicePersistsInDataDir(t *testing.T) {
 	dataDir := t.TempDir()
-	s := NewServer(&core.Store{}, core.NewEventBus(), nil, DiscussionCfg{}, &config.Config{Server: config.ServerConfig{DataDir: dataDir}}, "", nil)
+	store, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	s := NewServer(store, core.NewEventBus(), nil, DiscussionCfg{}, &config.Config{Server: config.ServerConfig{DataDir: dataDir}}, "", nil)
 
 	source, err := s.UpsertSource(context.Background(), assets.Source{
 		Type:    assets.SourceTypeWatchedFolder,
@@ -43,7 +48,12 @@ func TestServerAssetServicePersistsInDataDir(t *testing.T) {
 
 func TestRouterRegistersAssetRoutesWhenAssetServiceConfigured(t *testing.T) {
 	dataDir := t.TempDir()
-	router := NewServer(&core.Store{}, core.NewEventBus(), nil, DiscussionCfg{}, &config.Config{Server: config.ServerConfig{DataDir: dataDir}}, "", nil).Router()
+	store, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	router := NewServer(store, core.NewEventBus(), nil, DiscussionCfg{}, &config.Config{Server: config.ServerConfig{DataDir: dataDir}}, "", nil).Router()
 	tests := []struct {
 		method string
 		path   string

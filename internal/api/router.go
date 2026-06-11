@@ -174,6 +174,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		DevTask:     tools.AutomationAdapterExecutor{Adapter: devTaskAdapter},
 		LocalSearch: serverLocalSearchProvider{s: s},
 		WebResearch: serverWebResearchProvider{s: s},
+		AssetPlans:  serverAssetPlanProvider{s: s},
 	}); err != nil {
 		// Degrade rather than crash the whole server: tools that did register stay
 		// usable, and the failure is surfaced in logs instead of taking down the app.

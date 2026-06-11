@@ -57,6 +57,19 @@ type WebResearchResult struct {
 	NetworkMessage string      `json:"network_message,omitempty"`
 }
 
+type AssetPlanRequest struct {
+	AssetIDs  []string `json:"asset_ids"`
+	Operation string   `json:"operation"`
+	TargetDir string   `json:"target_dir,omitempty"`
+	NewName   string   `json:"new_name,omitempty"`
+}
+
+type AssetPlanResult struct {
+	PlanID  string `json:"plan_id"`
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+}
+
 // LocalSearchProvider is implemented in internal/api over the existing local
 // search engine and injected via DefaultExecutors.LocalSearch.
 type LocalSearchProvider interface {
@@ -67,4 +80,8 @@ type LocalSearchProvider interface {
 // pipeline and injected via DefaultExecutors.WebResearch.
 type WebResearchProvider interface {
 	ResearchWeb(ctx context.Context, req WebResearchRequest) (WebResearchResult, error)
+}
+
+type AssetPlanProvider interface {
+	CreateAssetPlan(ctx context.Context, req AssetPlanRequest) (AssetPlanResult, error)
 }

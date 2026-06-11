@@ -35,7 +35,7 @@ func TestSearchBuiltinsRegister(t *testing.T) {
 	if err := RegisterDefaults(reg, DefaultExecutors{}); err != nil {
 		t.Fatalf("register defaults: %v", err)
 	}
-	for _, name := range []string{"search.local", "search.web"} {
+	for _, name := range []string{"search.local", "search.web", "assets.plan_operation"} {
 		if _, ok := reg.Get(name); !ok {
 			t.Fatalf("tool %s not registered", name)
 		}
