@@ -78,6 +78,16 @@ func (b *fakeWorkflowBackend) CreateWorkflowRun(_ context.Context, workflowID st
 	return b.createRun, b.createRunOK, nil
 }
 
+func (b *fakeWorkflowBackend) CreateWorkflowWebhookRun(_ context.Context, workflowID string, _ map[string]any) (workflow.Run, bool, error) {
+	b.createdRunWorkflowID = workflowID
+	return b.createRun, b.createRunOK, nil
+}
+
+func (b *fakeWorkflowBackend) CreateWorkflowCronRun(_ context.Context, workflowID string, _ map[string]any) (workflow.Run, bool, error) {
+	b.createdRunWorkflowID = workflowID
+	return b.createRun, b.createRunOK, nil
+}
+
 func (b *fakeWorkflowBackend) GetWorkflowRun(context.Context, string) (workflow.Run, bool, error) {
 	return b.run, b.runOK, nil
 }

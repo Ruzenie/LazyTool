@@ -193,6 +193,8 @@ public struct WorkflowInspectorView: View {
             llmProviderField(field, node: node)
         } else if node.type == .llmChat, field.key == "model" {
             llmModelField(field, node: node)
+        } else if node.type == .forEach, field.key == "parallel" || field.key == "continue_on_error" {
+            boolConfigField(field.label, key: field.key, node: node)
         } else {
             standardConfigField(field, node: node)
         }
@@ -339,6 +341,21 @@ public struct WorkflowInspectorView: View {
         }
     }
 
+    private func boolConfigField(_ label: String, key: String, node: WorkflowNode) -> some View {
+        let binding = Binding(
+            get: { workflowBoolValue(node.config[key]) },
+            set: { onUpdateConfig(key, .bool($0)) }
+        )
+        return Toggle(isOn: binding) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.mini)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func numberConfigField(_ label: String, key: String, node: WorkflowNode, prompt: String) -> some View {
         let binding = Binding(
             get: { workflowJSONDisplayString(node.config[key]) },
@@ -447,6 +464,24 @@ public struct WorkflowInspectorView: View {
         case .needsConfig: return Theme.warning
         case .unsupported: return Theme.textTertiary
         }
+    }
+}
+
+func workflowBoolValue(_ value: JSONValue?) -> Bool {
+    switch value {
+    case let .bool(flag):
+        return flag
+    case let .string(text):
+        switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "true", "1", "yes", "y":
+            return true
+        default:
+            return false
+        }
+    case let .number(number):
+        return number != 0
+    default:
+        return false
     }
 }
 

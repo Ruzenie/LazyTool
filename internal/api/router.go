@@ -28,41 +28,42 @@ import (
 )
 
 type Server struct {
-	store                    *core.Store
-	bus                      *core.EventBus
-	execMgr                  *executors.Manager
-	hub                      *WSHub
-	discussionCfg            DiscussionCfg
-	discussionSessions       *discussion.SessionStore
-	llmClient                discussion.LLMClient
-	cfg                      *config.Config
-	cfgPath                  string
-	cfgMu                    sync.RWMutex
-	automationBridge         *automation.Bridge
-	toolService              *tools.Service
-	agentSessions            *agenthost.Manager
-	agentCatalog             *agentcatalog.Store
-	searchStore              *search.Store
-	researchRuns             *ResearchRunStore
-	researchCache            *ResearchTTLCache
-	researchCacheMu          sync.Mutex
-	openAIWebSearchCache     *openAIWebSearchCapabilityCache
-	openAIWebSearchCacheMu   sync.Mutex
-	deepSeekWebSearchCache   *openAIWebSearchCapabilityCache
-	deepSeekWebSearchCacheMu sync.Mutex
-	researchRunner           func(context.Context, string, researchrun.CreateRequest)
-	researchProvider         webSearchProvider
-	researchFetcher          webFetcherClient
-	researchRenderer         browserRenderClient
-	localFileSearchProvider  search.LocalFileSearchProvider
-	workflowRunsMu           sync.Mutex
-	workflowRuns             *workflow.RunStore
-	workflowRunCancelMu      sync.Mutex
-	workflowRunCancels       map[string]workflowRunCancelEntry
-	workflowCronMu           sync.Mutex
-	workflowCronLastFire     map[string]string
-	disableWorkflowRunAsync  bool
-	cancel                   context.CancelFunc
+	store                        *core.Store
+	bus                          *core.EventBus
+	execMgr                      *executors.Manager
+	hub                          *WSHub
+	discussionCfg                DiscussionCfg
+	discussionSessions           *discussion.SessionStore
+	llmClient                    discussion.LLMClient
+	cfg                          *config.Config
+	cfgPath                      string
+	cfgMu                        sync.RWMutex
+	automationBridge             *automation.Bridge
+	toolService                  *tools.Service
+	agentSessions                *agenthost.Manager
+	agentCatalog                 *agentcatalog.Store
+	searchStore                  *search.Store
+	researchRuns                 *ResearchRunStore
+	researchCache                *ResearchTTLCache
+	researchCacheMu              sync.Mutex
+	openAIWebSearchCache         *openAIWebSearchCapabilityCache
+	openAIWebSearchCacheMu       sync.Mutex
+	deepSeekWebSearchCache       *openAIWebSearchCapabilityCache
+	deepSeekWebSearchCacheMu     sync.Mutex
+	researchRunner               func(context.Context, string, researchrun.CreateRequest)
+	researchProvider             webSearchProvider
+	researchFetcher              webFetcherClient
+	researchRenderer             browserRenderClient
+	localFileSearchProvider      search.LocalFileSearchProvider
+	workflowRunsMu               sync.Mutex
+	workflowRuns                 *workflow.RunStore
+	workflowRunCancelMu          sync.Mutex
+	workflowRunCancels           map[string]workflowRunCancelEntry
+	workflowCronMu               sync.Mutex
+	workflowCronLastFire         map[string]string
+	disableWorkflowRunAsync      bool
+	disableWorkflowCronScheduler bool
+	cancel                       context.CancelFunc
 
 	// runCancels maps an active discussion runID to its cancel func so pause can
 	// actually stop the in-flight background run (and its LLM calls).
@@ -167,6 +168,9 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		s.cfgMu.Unlock()
 	}
 	go s.forwardEvents(ctx)
+	if !s.disableWorkflowCronScheduler {
+		go s.runWorkflowCronScheduler(ctx)
+	}
 	return s
 }
 

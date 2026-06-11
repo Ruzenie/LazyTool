@@ -92,6 +92,30 @@ struct WorkflowCanvasStateTests {
         #expect(point == CGPoint(x: 60, y: 40))
     }
 
+    @Test("minimap viewport stays inside the thumbnail with padding")
+    func minimapViewportStaysInsideThumbnail() {
+        let rect = WorkflowCanvasState.minimapViewportRect(
+            canvasSize: CGSize(width: 900, height: 600),
+            panOffset: .zero,
+            zoomScale: 1,
+            transform: (scale: 0.2, offset: CGPoint(x: 10, y: 12)),
+            minimapSize: CGSize(width: 132, height: 88),
+            margin: 6
+        )
+
+        #expect(rect == CGRect(x: 10, y: 12, width: 116, height: 70))
+    }
+
+    @Test("minimap node markers stay compact at large transform scales")
+    func minimapNodeMarkersStayCompact() {
+        let size = WorkflowCanvasState.minimapNodeMarkerSize(scale: 0.5)
+
+        #expect(size.width <= 18)
+        #expect(size.height <= 11)
+        #expect(size.width >= 5)
+        #expect(size.height >= 4)
+    }
+
     @Test("zoom is clamped to supported canvas range")
     func zoomClamps() {
         var state = WorkflowCanvasState()

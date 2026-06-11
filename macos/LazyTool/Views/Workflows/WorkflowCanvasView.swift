@@ -428,14 +428,17 @@ public struct WorkflowCanvasView: View {
     }
 
     private func minimap(workflow: Workflow, canvasSize: CGSize) -> some View {
-        let size = CGSize(width: 150, height: 104)
+        let size = CGSize(width: 132, height: 88)
         let bounds = WorkflowCanvasState.nodesBounds(workflow.nodes)
-        let transform = WorkflowCanvasState.minimapTransform(bounds: bounds, size: size)
+        let transform = WorkflowCanvasState.minimapTransform(bounds: bounds, size: size, padding: 10)
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(.thinMaterial.opacity(0.76))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Theme.workspace.opacity(0.24))
+                .padding(4)
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.separator.opacity(0.5), lineWidth: Theme.hairline)
+                .stroke(Theme.separator.opacity(0.36), lineWidth: Theme.hairline)
             ForEach(workflow.edges) { edge in
                 if let source = workflow.nodes.first(where: { $0.id == edge.sourceNodeID }),
                    let target = workflow.nodes.first(where: { $0.id == edge.targetNodeID }) {
@@ -443,29 +446,53 @@ public struct WorkflowCanvasView: View {
                         path.move(to: WorkflowCanvasState.minimapPoint(for: source.position, scale: transform.scale, offset: transform.offset))
                         path.addLine(to: WorkflowCanvasState.minimapPoint(for: target.position, scale: transform.scale, offset: transform.offset))
                     }
-                    .stroke(Theme.textTertiary.opacity(0.35), lineWidth: 1)
+                    .stroke(Theme.textTertiary.opacity(0.24), lineWidth: 0.7)
                 }
             }
             ForEach(workflow.nodes) { node in
                 let point = WorkflowCanvasState.minimapPoint(for: node.position, scale: transform.scale, offset: transform.offset)
+                let markerSize = WorkflowCanvasState.minimapNodeMarkerSize(scale: transform.scale)
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(node.id == viewModel.selectedNodeID ? Theme.primary : Theme.textSecondary.opacity(0.65))
-                    .frame(width: max(6, WorkflowCanvasState.nodeSize.width * transform.scale), height: max(4, WorkflowCanvasState.nodeSize.height * transform.scale))
+                    .fill(minimapNodeColor(node))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .stroke(Color.white.opacity(node.id == viewModel.selectedNodeID ? 0.75 : 0.38), lineWidth: 0.5)
+                    }
+                    .frame(width: markerSize.width, height: markerSize.height)
                     .position(point)
             }
-            let viewport = CGRect(
-                x: (-canvasState.panOffset.width / canvasState.zoomScale) * transform.scale + transform.offset.x,
-                y: (-canvasState.panOffset.height / canvasState.zoomScale) * transform.scale + transform.offset.y,
-                width: (canvasSize.width / canvasState.zoomScale) * transform.scale,
-                height: (canvasSize.height / canvasState.zoomScale) * transform.scale
+            let viewport = WorkflowCanvasState.minimapViewportRect(
+                canvasSize: canvasSize,
+                panOffset: canvasState.panOffset,
+                zoomScale: canvasState.zoomScale,
+                transform: transform,
+                minimapSize: size
             )
-            Rectangle()
-                .stroke(Theme.primary.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                .frame(width: max(8, viewport.width), height: max(8, viewport.height))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(Theme.primary.opacity(0.34), style: StrokeStyle(lineWidth: 0.8, dash: [3, 4]))
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Theme.primary.opacity(0.025))
+                )
+                .frame(width: max(6, viewport.width), height: max(6, viewport.height))
                 .position(x: viewport.midX, y: viewport.midY)
         }
         .frame(width: size.width, height: size.height)
         .opacity(workflow.nodes.isEmpty ? 0 : 1)
+    }
+
+    private func minimapNodeColor(_ node: WorkflowNode) -> Color {
+        if node.id == viewModel.selectedNodeID {
+            return Theme.primary.opacity(0.86)
+        }
+        switch node.status {
+        case .ready:
+            return Theme.textSecondary.opacity(0.46)
+        case .needsConfig:
+            return Theme.warning.opacity(0.55)
+        case .unsupported:
+            return Theme.textTertiary.opacity(0.34)
+        }
     }
 
     private var canvasPanGesture: some Gesture {

@@ -198,6 +198,13 @@ func (ForEachExecutor) Execute(ctx context.Context, req NodeExecuteRequest, _ No
 	}, nil
 }
 
+// NormalizeForEachItems exposes for-each item normalization so executors that
+// run a subgraph per item (e.g. the API-level ForEach executor) can reuse the
+// exact same array/JSON/comma-list parsing as the pure ForEachExecutor.
+func NormalizeForEachItems(value any) ([]any, error) {
+	return normalizeForEachItems(value)
+}
+
 func normalizeForEachItems(value any) ([]any, error) {
 	switch typed := value.(type) {
 	case []any:

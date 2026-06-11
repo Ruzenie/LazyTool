@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
@@ -35,6 +36,7 @@ func (s *Server) workflowExecutorRegistry() workflow.ExecutorRegistry {
 		workflow.NodeHTTPRequest:      workflow.NewHTTPRequestExecutor(nil),
 		workflow.NodeLLM:              workflow.NodeExecutorFunc(s.executeWorkflowLLMNode),
 		workflow.NodeWorkflowCall:     workflow.NodeExecutorFunc(s.executeWorkflowCallNode),
+		workflow.NodeForEach:          workflow.NodeExecutorFunc(s.executeWorkflowForEachNode),
 	}
 }
 
@@ -400,7 +402,7 @@ func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeE
 		"parent_node_id": req.Node.ID,
 	}})
 	emitNodeLog(emit, "created child workflow run "+childRun.ID, map[string]any{"child_run_id": childRun.ID})
-	engine := workflow.NewRunEngine(store, s.workflowExecutorRegistry())
+	engine := s.newWorkflowRunEngine(store)
 	if err := engine.Run(ctx, childRun.ID); err != nil {
 		if snapshot, ok := store.GetRun(childRun.ID); ok {
 			return nil, fmt.Errorf("child workflow %q failed with status %q: %s", targetWorkflowID, snapshot.Status, firstNonEmpty(snapshot.Error, err.Error()))
@@ -419,6 +421,214 @@ func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeE
 		"summary":      snapshot.Summary,
 		"nodes":        workflowCallNodeOutputs(snapshot),
 	}, nil
+}
+
+// executeWorkflowForEachNode runs a real subgraph (a child workflow) once per
+// item in the normalized items array, binding the current item/index into the
+// child run input. When no workflow_id is configured it falls back to the pure
+// normalization behavior so existing for-each nodes keep working. Iterations run
+// sequentially by default, or concurrently (bounded by max_parallel) when
+// parallel is enabled.
+func (s *Server) executeWorkflowForEachNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, errString("server is not configured")
+	}
+	items, err := workflow.NormalizeForEachItems(req.Input["items"])
+	if err != nil {
+		return nil, err
+	}
+
+	targetWorkflowID := workflowNodeConfigString(req, "workflow_id")
+	if targetWorkflowID == "" {
+		// Backward-compatible data-expansion mode: no subgraph to run.
+		indexed := make([]map[string]any, len(items))
+		for i, item := range items {
+			indexed[i] = map[string]any{"index": i, "value": item}
+		}
+		return workflow.NodeOutput{
+			"count":         len(items),
+			"items":         items,
+			"indexed_items": indexed,
+		}, nil
+	}
+
+	currentWorkflowID := workflowContextString(req.Context, "workflow.id")
+	callStack := workflowCallStack(req.Context, currentWorkflowID)
+	if workflowCallStackContains(callStack, targetWorkflowID) {
+		return nil, fmt.Errorf("workflow call cycle detected: %s -> %s", strings.Join(callStack, " -> "), targetWorkflowID)
+	}
+	wf, ok, err := s.GetWorkflow(ctx, targetWorkflowID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("workflow %q not found", targetWorkflowID)
+	}
+	store, err := s.workflowRunStoreWithError()
+	if err != nil {
+		return nil, err
+	}
+	engine := s.newWorkflowRunEngine(store)
+	childStack := append(callStack, targetWorkflowID)
+	continueOnError := workflowNodeConfigBool(req, "continue_on_error")
+
+	results := make([]map[string]any, len(items))
+	runChild := func(index int, item any) error {
+		childInput := workflowCallChildInput(req.Context, childStack)
+		childInput["item"] = item
+		childInput["value"] = item
+		childInput["index"] = index
+		childRun := store.CreateRun(workflow.CreateRunRequest{Workflow: wf, Trigger: workflow.RunTriggerSubWorkflow, Input: childInput})
+		store.AppendEvent(childRun.ID, workflow.RunEvent{Type: workflow.RunEventRunQueued, Payload: map[string]any{
+			"workflow_id":    targetWorkflowID,
+			"parent_run_id":  req.RunID,
+			"parent_node_id": req.Node.ID,
+			"foreach_index":  index,
+		}})
+		emitNodeLog(emit, fmt.Sprintf("for-each item %d → child run %s", index, childRun.ID), map[string]any{
+			"child_run_id":  childRun.ID,
+			"foreach_index": index,
+		})
+		runErr := engine.Run(ctx, childRun.ID)
+		snapshot, snapOK := store.GetRun(childRun.ID)
+		result := map[string]any{
+			"index":        index,
+			"item":         item,
+			"child_run_id": childRun.ID,
+		}
+		if snapOK {
+			result["status"] = string(snapshot.Status)
+			result["succeeded"] = snapshot.Status == workflow.RunStatusSucceeded
+			result["summary"] = snapshot.Summary
+			result["nodes"] = workflowCallNodeOutputs(snapshot)
+		}
+		results[index] = result
+		if runErr != nil {
+			result["error"] = runErr.Error()
+			if snapOK {
+				return fmt.Errorf("for-each item %d (child %q) failed with status %q: %s", index, childRun.ID, snapshot.Status, firstNonEmpty(snapshot.Error, runErr.Error()))
+			}
+			return fmt.Errorf("for-each item %d (child %q) failed: %w", index, childRun.ID, runErr)
+		}
+		return nil
+	}
+
+	maxParallel := forEachConcurrency(req, len(items))
+	var runErr error
+	if maxParallel > 1 {
+		runErr = runForEachParallel(ctx, items, maxParallel, continueOnError, runChild)
+	} else {
+		runErr = runForEachSequential(ctx, items, continueOnError, runChild)
+	}
+	if runErr != nil {
+		return nil, runErr
+	}
+
+	succeeded := 0
+	failed := 0
+	for _, result := range results {
+		if result == nil {
+			continue
+		}
+		if ok, _ := result["succeeded"].(bool); ok {
+			succeeded++
+		} else {
+			failed++
+		}
+	}
+	return workflow.NodeOutput{
+		"count":     len(items),
+		"items":     items,
+		"results":   results,
+		"succeeded": succeeded,
+		"failed":    failed,
+	}, nil
+}
+
+// forEachConcurrency resolves the worker count for a for-each node. Parallel
+// execution is opt-in via the parallel flag; max_parallel caps the worker pool
+// (default 4) and is clamped to the item count.
+func forEachConcurrency(req workflow.NodeExecuteRequest, itemCount int) int {
+	if itemCount <= 1 || !workflowNodeConfigBool(req, "parallel") {
+		return 1
+	}
+	maxParallel := workflowNodeConfigInt(req, "max_parallel")
+	if maxParallel <= 0 {
+		maxParallel = 4
+	}
+	if maxParallel > itemCount {
+		maxParallel = itemCount
+	}
+	return maxParallel
+}
+
+func runForEachSequential(ctx context.Context, items []any, continueOnError bool, runChild func(int, any) error) error {
+	var firstErr error
+	for index, item := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := runChild(index, item); err != nil {
+			if !continueOnError {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
+func runForEachParallel(ctx context.Context, items []any, maxParallel int, continueOnError bool, runChild func(int, any) error) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	semaphore := make(chan struct{}, maxParallel)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+
+	for index, item := range items {
+		if runCtx.Err() != nil {
+			break
+		}
+		index, item := index, item
+		semaphore <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-semaphore }()
+			if runCtx.Err() != nil {
+				return
+			}
+			if err := runChild(index, item); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				if !continueOnError {
+					cancel()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if continueOnError {
+		// Surface a failure only if the context wasn't externally cancelled.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return firstErr
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
 }
 
 func workflowContextString(ctx map[string]any, path string) string {
@@ -567,6 +777,30 @@ func workflowNodeConfigInt(req workflow.NodeExecuteRequest, key string) int {
 		return 0
 	}
 	return n
+}
+
+func workflowNodeConfigBool(req workflow.NodeExecuteRequest, key string) bool {
+	if req.Input != nil {
+		if value, ok := req.Input[key]; ok {
+			switch typed := value.(type) {
+			case bool:
+				return typed
+			case string:
+				parsed, _ := strconv.ParseBool(strings.TrimSpace(typed))
+				return parsed
+			}
+		}
+	}
+	if value, ok := req.Node.Config[key]; ok {
+		switch typed := value.(type) {
+		case bool:
+			return typed
+		case string:
+			parsed, _ := strconv.ParseBool(strings.TrimSpace(typed))
+			return parsed
+		}
+	}
+	return false
 }
 
 func workflowAutomationParameters(input map[string]any) map[string]string {

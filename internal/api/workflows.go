@@ -266,6 +266,37 @@ func (s *Server) ScanAndTriggerScheduledWorkflows(ctx context.Context, now time.
 	return created, nil
 }
 
+// runWorkflowCronScheduler is the resident background ticker that drives
+// cron-triggered workflows. It is started from NewServer and stops when the
+// server context is cancelled. Cron resolution is one minute and
+// ScanAndTriggerScheduledWorkflows de-dupes per minute, so a minute-aligned
+// cadence is sufficient and never double-fires.
+func (s *Server) runWorkflowCronScheduler(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	next := time.Now().Truncate(time.Minute).Add(time.Minute)
+	timer := time.NewTimer(time.Until(next))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			if _, err := s.ScanAndTriggerScheduledWorkflows(ctx, time.Now()); err != nil {
+				log.Printf("[workflow] cron scan failed: %v", err)
+			}
+			// Advance to the next future minute boundary, accounting for any
+			// drift or process suspension that pushed us past several minutes.
+			next = next.Add(time.Minute)
+			for !next.After(time.Now()) {
+				next = next.Add(time.Minute)
+			}
+			timer.Reset(time.Until(next))
+		}
+	}
+}
+
 func (s *Server) markWorkflowCronFire(key, minuteKey string) bool {
 	s.workflowCronMu.Lock()
 	defer s.workflowCronMu.Unlock()
@@ -290,8 +321,22 @@ func (s *Server) ExecuteWorkflowRun(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	engine := workflow.NewRunEngine(store, s.workflowExecutorRegistry())
+	engine := s.newWorkflowRunEngine(store)
 	return engine.Run(ctx, runID)
+}
+
+// workflowRunMaxParallel bounds how many workflow nodes execute concurrently for
+// a single run. Independent DAG branches run in parallel up to this limit while
+// dependent nodes still respect their ordering.
+const workflowRunMaxParallel = 8
+
+// newWorkflowRunEngine builds a run engine wired with the server's executors and
+// the parallel scheduler enabled, used for top-level, sub-workflow, and for-each
+// child runs alike.
+func (s *Server) newWorkflowRunEngine(store *workflow.RunStore) *workflow.RunEngine {
+	return workflow.NewRunEngineWithOptions(store, s.workflowExecutorRegistry(), workflow.RunEngineOptions{
+		MaxParallel: workflowRunMaxParallel,
+	})
 }
 
 func (s *Server) CancelWorkflowRun(ctx context.Context, runID string) (bool, error) {

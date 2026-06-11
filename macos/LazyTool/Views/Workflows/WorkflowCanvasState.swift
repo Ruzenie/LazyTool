@@ -163,6 +163,43 @@ public struct WorkflowCanvasState: Equatable {
         CGPoint(x: position.x * scale + offset.x, y: position.y * scale + offset.y)
     }
 
+    public static func minimapNodeMarkerSize(
+        scale: Double,
+        nodeSize: CGSize = nodeSize,
+        minSize: CGSize = CGSize(width: 5, height: 4),
+        maxSize: CGSize = CGSize(width: 18, height: 11)
+    ) -> CGSize {
+        CGSize(
+            width: min(max(minSize.width, nodeSize.width * scale * 0.22), maxSize.width),
+            height: min(max(minSize.height, nodeSize.height * scale * 0.22), maxSize.height)
+        )
+    }
+
+    public static func minimapViewportRect(
+        canvasSize: CGSize,
+        panOffset: CGSize,
+        zoomScale: Double,
+        transform: (scale: Double, offset: CGPoint),
+        minimapSize: CGSize,
+        margin: Double = 6
+    ) -> CGRect {
+        let zoom = max(zoomScale, minZoom)
+        let rawRect = CGRect(
+            x: (-panOffset.width / zoom) * transform.scale + transform.offset.x,
+            y: (-panOffset.height / zoom) * transform.scale + transform.offset.y,
+            width: (canvasSize.width / zoom) * transform.scale,
+            height: (canvasSize.height / zoom) * transform.scale
+        )
+        let bounds = CGRect(origin: .zero, size: minimapSize).insetBy(dx: margin, dy: margin)
+        let clipped = rawRect.intersection(bounds)
+        if clipped.isNull || clipped.isEmpty {
+            let centerX = Self.clamp(rawRect.midX, lower: bounds.minX, upper: bounds.maxX)
+            let centerY = Self.clamp(rawRect.midY, lower: bounds.minY, upper: bounds.maxY)
+            return CGRect(x: centerX - 3, y: centerY - 3, width: 6, height: 6).intersection(bounds)
+        }
+        return clipped
+    }
+
     private static func clamp(_ value: Double, lower: Double, upper: Double) -> Double {
         guard lower <= upper else {
             return (lower + upper) / 2

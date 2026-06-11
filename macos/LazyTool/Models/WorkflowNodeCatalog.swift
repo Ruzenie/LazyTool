@@ -201,10 +201,16 @@ public enum WorkflowNodeCatalog {
                 categoryID: "control",
                 nodeType: .forEach,
                 title: "For Each",
-                summary: "展开数组供下游处理",
+                summary: "逐项执行子工作流，可并行",
                 icon: "repeat",
                 defaults: ["items": .string("")],
-                fields: [field("items", "数组/列表", "{{nodes.search.output.items}} 或 [\"a\",\"b\"]", kind: .multiline, required: true)],
+                fields: [
+                    field("items", "数组/列表", "{{nodes.search.output.items}} 或 [\"a\",\"b\"]", kind: .multiline, required: true),
+                    field("workflow_id", "子工作流 ID", "留空则仅展开数组", kind: .text, required: false),
+                    field("parallel", "并行执行", "true / false", kind: .text, required: false),
+                    field("max_parallel", "并行上限", "4", kind: .number, required: false),
+                    field("continue_on_error", "出错继续", "true / false", kind: .text, required: false)
+                ],
                 required: ["items"]
             )
         ]),

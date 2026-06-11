@@ -5,24 +5,49 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
 type RunEngine struct {
 	store     *RunStore
 	executors ExecutorRegistry
+	// maxParallel bounds how many nodes may execute concurrently. A value <= 1
+	// keeps the original deterministic sequential traversal; values > 1 enable the
+	// concurrent scheduler that runs independent ready nodes in parallel.
+	maxParallel int
+	// ctxMu guards reads/writes of the shared workflow execution context so the
+	// concurrent scheduler can snapshot it for executors and merge node outputs
+	// back without data races. It is uncontended (and therefore cheap) in the
+	// sequential path.
+	ctxMu sync.Mutex
 }
 
 func NewRunEngine(store *RunStore, executors ExecutorRegistry) *RunEngine {
+	return NewRunEngineWithOptions(store, executors, RunEngineOptions{})
+}
+
+// RunEngineOptions tunes engine behavior. MaxParallel <= 1 preserves the
+// sequential scheduler; higher values cap concurrent node execution.
+type RunEngineOptions struct {
+	MaxParallel int
+}
+
+func NewRunEngineWithOptions(store *RunStore, executors ExecutorRegistry, opts RunEngineOptions) *RunEngine {
 	registry := defaultExecutorRegistry()
 	for nodeType, executor := range executors {
 		if executor != nil {
 			registry[nodeType] = executor
 		}
 	}
+	maxParallel := opts.MaxParallel
+	if maxParallel < 1 {
+		maxParallel = 1
+	}
 	return &RunEngine{
-		store:     store,
-		executors: registry,
+		store:       store,
+		executors:   registry,
+		maxParallel: maxParallel,
 	}
 }
 
@@ -93,43 +118,53 @@ func (e *RunEngine) Run(ctx context.Context, runID string) error {
 		e.failRun(runID, err)
 		return err
 	}
-	for _, node := range runExecutionOrder(workflow) {
-		if status, ok := e.currentNodeStatus(runID, node.ID); ok && status == RunNodeStatusWaiting {
-			e.waitRun(runID, node.ID)
-			return nil
-		}
-		if status, ok := e.currentNodeStatus(runID, node.ID); ok && shouldSkipNodeExecution(status) {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			e.cancelRun(runID, err)
+	if e.maxParallel > 1 {
+		paused, err := e.runNodesParallel(ctx, runID, workflow, workflowContext)
+		if err != nil {
 			return err
 		}
-
-		output, err := e.executeNode(ctx, runID, node, workflowContext)
-		if err != nil {
-			if _, ok := waitErrorFrom(err); ok {
+		if paused {
+			return nil
+		}
+	} else {
+		for _, node := range runExecutionOrder(workflow) {
+			if status, ok := e.currentNodeStatus(runID, node.ID); ok && status == RunNodeStatusWaiting {
 				e.waitRun(runID, node.ID)
 				return nil
 			}
-			if isContextCancelled(err) {
+			if status, ok := e.currentNodeStatus(runID, node.ID); ok && shouldSkipNodeExecution(status) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
 				e.cancelRun(runID, err)
 				return err
 			}
-			e.failNode(runID, node.ID, err, workflowContext)
-			e.markDownstreamSkipped(runID, workflow, node.ID, "upstream failed", workflowContext)
-			e.failRun(runID, err)
-			return err
-		}
 
-		if node.Type == NodeConditionIf {
-			if matched, ok := outputMatched(output); ok {
-				e.skipUnselectedConditionBranches(runID, workflow, node.ID, matched, workflowContext)
+			output, err := e.executeNode(ctx, runID, node, workflowContext)
+			if err != nil {
+				if _, ok := waitErrorFrom(err); ok {
+					e.waitRun(runID, node.ID)
+					return nil
+				}
+				if isContextCancelled(err) {
+					e.cancelRun(runID, err)
+					return err
+				}
+				e.failNode(runID, node.ID, err, workflowContext)
+				e.markDownstreamSkipped(runID, workflow, node.ID, "upstream failed", workflowContext)
+				e.failRun(runID, err)
+				return err
 			}
-		}
-		if node.Type == NodeSwitch {
-			if selected, ok := switchSelectedCase(output); ok {
-				e.skipUnselectedSwitchBranches(runID, workflow, node.ID, selected, workflowContext)
+
+			if node.Type == NodeConditionIf {
+				if matched, ok := outputMatched(output); ok {
+					e.skipUnselectedConditionBranches(runID, workflow, node.ID, matched, workflowContext)
+				}
+			}
+			if node.Type == NodeSwitch {
+				if selected, ok := switchSelectedCase(output); ok {
+					e.skipUnselectedSwitchBranches(runID, workflow, node.ID, selected, workflowContext)
+				}
 			}
 		}
 	}
@@ -162,6 +197,187 @@ func (e *RunEngine) Run(ctx context.Context, runID string) error {
 		},
 	})
 	return nil
+}
+
+// snapshotContext returns a deep copy of the shared execution context under lock
+// so a node executor reads a stable view of upstream outputs even while sibling
+// nodes mutate the shared context concurrently.
+func (e *RunEngine) snapshotContext(workflowContext map[string]any) map[string]any {
+	e.ctxMu.Lock()
+	defer e.ctxMu.Unlock()
+	return copyAnyMap(workflowContext)
+}
+
+// writeNodeContext merges a node's status/output into the shared context under
+// lock so concurrent completions never race on the context map.
+func (e *RunEngine) writeNodeContext(workflowContext map[string]any, nodeID string, status RunNodeStatus, output map[string]any) {
+	e.ctxMu.Lock()
+	defer e.ctxMu.Unlock()
+	setNodeContext(workflowContext, nodeID, status, output)
+}
+
+type parallelNodeResult struct {
+	node   Node
+	output NodeOutput
+	err    error
+}
+
+// runNodesParallel executes the workflow DAG with up to maxParallel nodes running
+// concurrently. A single scheduler goroutine owns all graph mutation (readiness
+// accounting, branch skipping, failure/wait handling) while worker goroutines run
+// only executeNode, which is itself context-safe. It mirrors the sequential
+// scheduler's semantics: successors unlock when a node succeeds or is skipped, a
+// wait pauses the run, and the first real failure cancels the rest. The bool
+// return reports whether the run paused on a waiting node.
+func (e *RunEngine) runNodesParallel(ctx context.Context, runID string, wf Workflow, workflowContext map[string]any) (bool, error) {
+	order := runExecutionOrder(wf)
+	if len(order) == 0 {
+		return false, nil
+	}
+	nodesByID := make(map[string]Node, len(order))
+	inOrder := make(map[string]bool, len(order))
+	for _, node := range order {
+		nodesByID[node.ID] = node
+		inOrder[node.ID] = true
+	}
+	remaining := make(map[string]int, len(order))
+	outgoing := make(map[string][]string, len(order))
+	for _, node := range order {
+		remaining[node.ID] = 0
+	}
+	for _, edge := range wf.Edges {
+		if !inOrder[edge.SourceNodeID] || !inOrder[edge.TargetNodeID] {
+			continue
+		}
+		outgoing[edge.SourceNodeID] = append(outgoing[edge.SourceNodeID], edge.TargetNodeID)
+		remaining[edge.TargetNodeID]++
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, e.maxParallel)
+	results := make(chan parallelNodeResult)
+	dispatched := make(map[string]bool, len(order))
+	readyQueue := make([]string, 0, len(order))
+	for _, node := range order {
+		if remaining[node.ID] == 0 {
+			readyQueue = append(readyQueue, node.ID)
+		}
+	}
+
+	inFlight := 0
+	paused := false
+	failed := false
+	var runErr error
+	waitingNodeID := ""
+
+	unlockSuccessors := func(nodeID string) {
+		for _, target := range outgoing[nodeID] {
+			remaining[target]--
+			if remaining[target] == 0 {
+				readyQueue = append(readyQueue, target)
+			}
+		}
+	}
+
+	// drain dispatches every currently-ready node, either inline (already-terminal
+	// nodes such as branch-skipped ones) or to a worker goroutine.
+	drain := func() {
+		for len(readyQueue) > 0 {
+			if paused || failed || runErr != nil {
+				readyQueue = readyQueue[:0]
+				return
+			}
+			nodeID := readyQueue[0]
+			readyQueue = readyQueue[1:]
+			if dispatched[nodeID] {
+				continue
+			}
+			dispatched[nodeID] = true
+
+			if status, ok := e.currentNodeStatus(runID, nodeID); ok {
+				if status == RunNodeStatusWaiting {
+					paused = true
+					if waitingNodeID == "" {
+						waitingNodeID = nodeID
+					}
+					continue
+				}
+				if shouldSkipNodeExecution(status) {
+					unlockSuccessors(nodeID)
+					continue
+				}
+			}
+
+			node := nodesByID[nodeID]
+			inFlight++
+			go func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				output, err := e.executeNode(runCtx, runID, node, workflowContext)
+				results <- parallelNodeResult{node: node, output: output, err: err}
+			}()
+		}
+	}
+
+	drain()
+	for inFlight > 0 {
+		res := <-results
+		inFlight--
+
+		if res.err != nil {
+			if _, ok := waitErrorFrom(res.err); ok {
+				paused = true
+				if waitingNodeID == "" {
+					waitingNodeID = res.node.ID
+				}
+				continue
+			}
+			if isContextCancelled(res.err) {
+				if runErr == nil {
+					runErr = res.err
+					cancel()
+				}
+				continue
+			}
+			if !failed {
+				failed = true
+				runErr = res.err
+				e.failNode(runID, res.node.ID, res.err, workflowContext)
+				e.markDownstreamSkipped(runID, wf, res.node.ID, "upstream failed", workflowContext)
+				cancel()
+			}
+			continue
+		}
+
+		if res.node.Type == NodeConditionIf {
+			if matched, ok := outputMatched(res.output); ok {
+				e.skipUnselectedConditionBranches(runID, wf, res.node.ID, matched, workflowContext)
+			}
+		}
+		if res.node.Type == NodeSwitch {
+			if selected, ok := switchSelectedCase(res.output); ok {
+				e.skipUnselectedSwitchBranches(runID, wf, res.node.ID, selected, workflowContext)
+			}
+		}
+		unlockSuccessors(res.node.ID)
+		drain()
+	}
+
+	if runErr != nil {
+		if failed {
+			e.failRun(runID, runErr)
+			return false, runErr
+		}
+		e.cancelRun(runID, runErr)
+		return false, runErr
+	}
+	if paused {
+		e.waitRun(runID, waitingNodeID)
+		return true, nil
+	}
+	return false, nil
 }
 
 func runExecutionOrder(wf Workflow) []Node {
@@ -315,7 +531,11 @@ func (e *RunEngine) runStatusIs(runID string, status RunStatus) bool {
 }
 
 func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, workflowContext map[string]any) (NodeOutput, error) {
-	input := renderNodeInput(node, workflowContext)
+	// Snapshot the shared context so the executor reads a stable view of upstream
+	// outputs even while sibling nodes execute concurrently, then render inputs
+	// from that snapshot.
+	execContext := e.snapshotContext(workflowContext)
+	input := renderNodeInput(node, execContext)
 	startedAt := time.Now().UTC()
 	e.store.UpdateNode(runID, node.ID, func(runNode *RunNode) {
 		runNode.Status = RunNodeStatusRunning
@@ -327,7 +547,7 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 		runNode.CompletedAt = nil
 		runNode.DurationMS = 0
 	})
-	setNodeContext(workflowContext, node.ID, RunNodeStatusRunning, nil)
+	e.writeNodeContext(workflowContext, node.ID, RunNodeStatusRunning, nil)
 	e.store.AppendEvent(runID, RunEvent{
 		Type:   RunEventNodeStarted,
 		NodeID: node.ID,
@@ -377,7 +597,7 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 		output, err = executor.Execute(ctx, NodeExecuteRequest{
 			RunID:   runID,
 			Node:    node,
-			Context: workflowContext,
+			Context: execContext,
 			Input:   input,
 		}, sink)
 		if err == nil {
@@ -451,7 +671,7 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 			"duration_ms": durationMS,
 		},
 	})
-	setNodeContext(workflowContext, node.ID, RunNodeStatusSucceeded, outputMap)
+	e.writeNodeContext(workflowContext, node.ID, RunNodeStatusSucceeded, outputMap)
 	return output, nil
 }
 
@@ -631,7 +851,7 @@ func (e *RunEngine) failNode(runID, nodeID string, err error, workflowContext ma
 			"error": err.Error(),
 		},
 	})
-	setNodeContext(workflowContext, nodeID, RunNodeStatusFailed, output)
+	e.writeNodeContext(workflowContext, nodeID, RunNodeStatusFailed, output)
 }
 
 func (e *RunEngine) markNodeWaiting(runID, nodeID string, waitErr WaitError, startedAt time.Time, workflowContext map[string]any) {
@@ -658,7 +878,7 @@ func (e *RunEngine) markNodeWaiting(runID, nodeID string, waitErr WaitError, sta
 			"output":  copyAnyMap(outputMap),
 		},
 	})
-	setNodeContext(workflowContext, nodeID, RunNodeStatusWaiting, outputMap)
+	e.writeNodeContext(workflowContext, nodeID, RunNodeStatusWaiting, outputMap)
 }
 
 func (e *RunEngine) markNodeSkipped(runID, nodeID, reason string, workflowContext map[string]any) {
@@ -686,7 +906,7 @@ func (e *RunEngine) markNodeSkipped(runID, nodeID, reason string, workflowContex
 			"reason": reason,
 		},
 	})
-	setNodeContext(workflowContext, nodeID, RunNodeStatusSkipped, output)
+	e.writeNodeContext(workflowContext, nodeID, RunNodeStatusSkipped, output)
 }
 
 func (e *RunEngine) markDownstreamSkipped(runID string, wf Workflow, nodeID string, reason string, workflowContext map[string]any) {
