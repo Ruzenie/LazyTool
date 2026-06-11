@@ -1,6 +1,16 @@
 package assets
 
-import "time"
+import (
+	"database/sql"
+	"errors"
+	"time"
+)
+
+var ErrAssetNotFound = sql.ErrNoRows
+
+func IsAssetNotFound(err error) bool {
+	return errors.Is(err, ErrAssetNotFound)
+}
 
 type SourceType string
 
