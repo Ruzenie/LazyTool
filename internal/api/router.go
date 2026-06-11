@@ -16,6 +16,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime"
 	"github.com/ruzenie/lazy-tool/internal/appserver/httpapi"
+	"github.com/ruzenie/lazy-tool/internal/assets"
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/config"
 	"github.com/ruzenie/lazy-tool/internal/core"
@@ -43,6 +44,8 @@ type Server struct {
 	toolService                  *tools.Service
 	agentSessions                *agenthost.Manager
 	agentCatalog                 *agentcatalog.Store
+	assetStore                   *assets.Store
+	assetService                 *assets.Service
 	searchStore                  *search.Store
 	researchRuns                 *ResearchRunStore
 	researchCache                *ResearchTTLCache
@@ -104,12 +107,20 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		discussionStore = discussion.NewSessionStore()
 	}
 	var searchStore *search.Store
+	var assetStore *assets.Store
+	var assetService *assets.Service
 	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
 		if store, err := search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db")); err != nil {
 			log.Printf("[server] search index unavailable (search.NewStore failed): %v", err)
 		} else {
 			searchStore = store
+		}
+		if store, err := assets.NewStore(filepath.Join(cfg.Server.DataDir, "assets.db")); err != nil {
+			log.Printf("[server] asset store unavailable (assets.NewStore failed): %v", err)
+		} else {
+			assetStore = store
+			assetService = assets.NewService(store, assets.Options{DataDir: cfg.Server.DataDir})
 		}
 		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
 			researchRuns = store
@@ -129,6 +140,8 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		llmClient:              llm,
 		cancel:                 cancel,
 		discussionSessions:     discussionStore,
+		assetStore:             assetStore,
+		assetService:           assetService,
 		searchStore:            searchStore,
 		researchRuns:           researchRuns,
 		researchCache:          NewResearchTTLCache(5 * time.Minute),
