@@ -118,10 +118,72 @@ public final class AssetViewModel {
 
     public func clearFilters() {
         filters = AssetFilters()
+        selectFirstVisibleAssetIfNeeded()
     }
 
     public func clearPendingPlan() {
         pendingPlan = nil
+    }
+
+    public func selectFirstVisibleAssetIfNeeded() {
+        let visibleAssets = filteredAssets
+        if selectedAssetID == nil || !visibleAssets.contains(where: { $0.id == selectedAssetID }) {
+            selectedAssetID = visibleAssets.first?.id
+            selectedAssetDetail = nil
+        }
+    }
+
+    @MainActor
+    public func createSource(
+        title: String,
+        path: String,
+        type: AssetSourceType = .watchedFolder,
+        enabled: Bool = true
+    ) async {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, !trimmedPath.isEmpty else { return }
+        do {
+            let now = Date()
+            let source = AssetSource(
+                id: "",
+                type: type,
+                title: trimmedTitle,
+                path: trimmedPath,
+                enabled: enabled,
+                lastScannedAt: nil,
+                status: .idle,
+                error: "",
+                createdAt: now,
+                updatedAt: now
+            )
+            let created = try await apiClient.createAssetSource(source)
+            upsertSource(created)
+            await loadSources()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    public func deleteSource(id: String) async {
+        do {
+            try await apiClient.deleteAssetSource(id: id)
+            let shouldClearSelection = selectedAsset?.sourceID == id
+            sources.removeAll { $0.id == id }
+            if filters.sourceID == id {
+                filters.sourceID = ""
+            }
+            assets.removeAll { $0.sourceID == id }
+            if shouldClearSelection {
+                selectedAssetID = assets.first?.id
+                selectedAssetDetail = nil
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     @MainActor
@@ -182,10 +244,28 @@ public final class AssetViewModel {
         defer { isExecutingOperation = false }
         do {
             pendingPlan = try await apiClient.executeAssetOperationPlan(id: planID)
-            await loadAssets()
+            await refreshAssetsPreservingCurrentError()
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func upsertSource(_ source: AssetSource) {
+        if let index = sources.firstIndex(where: { $0.id == source.id }) {
+            sources[index] = source
+        } else {
+            sources.insert(source, at: 0)
+        }
+    }
+
+    @MainActor
+    private func refreshAssetsPreservingCurrentError() async {
+        guard let response = try? await apiClient.fetchAssets(filters: filters) else { return }
+        assets = response.assets
+        if selectedAssetID == nil || !assets.contains(where: { $0.id == selectedAssetID }) {
+            selectedAssetID = assets.first?.id
+            selectedAssetDetail = nil
         }
     }
 

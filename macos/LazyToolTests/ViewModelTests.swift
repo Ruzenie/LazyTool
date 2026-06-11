@@ -1745,6 +1745,13 @@ struct WorkflowNavigationTests {
     func rulesNavigationSlotIsLabeledWorkflow() {
         #expect(NavigationPage.rules.rawValue == "工作流")
     }
+
+    @Test("assets navigation slot is available")
+    func assetsNavigationSlotIsAvailable() {
+        #expect(NavigationPage.assets.rawValue == "资产中心")
+        #expect(NavigationPage.assets.icon == "shippingbox")
+        #expect(NavigationPage.allCases.contains(.assets))
+    }
 }
 
 @Suite("AppAgentViewModel Tests")

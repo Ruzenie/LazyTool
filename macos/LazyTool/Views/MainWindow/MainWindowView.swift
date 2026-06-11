@@ -340,6 +340,33 @@ public struct MainWindowView: View {
                         .padding(.vertical, 10)
                     }
                 }
+            case .assets:
+                if filteredAssets.isEmpty && !appState.isListCollapsed {
+                    ListColumnEmptyState(
+                        icon: "shippingbox",
+                        title: "暂无资产",
+                        message: "添加来源或生成文件后会显示在这里。"
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 12)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredAssets) { asset in
+                                AssetListItem(
+                                    asset: asset,
+                                    isSelected: appState.assetVM.selectedAssetID == asset.id,
+                                    isCollapsed: appState.isListCollapsed
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.assetVM.selectAsset(asset.id)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                }
             case .rules:
                 VStack(spacing: 8) {
                     workflowCreateButton
@@ -549,6 +576,8 @@ public struct MainWindowView: View {
             filteredAgentSessions.count
         case .devices:
             filteredDevices.count
+        case .assets:
+            filteredAssets.count
         case .rules:
             filteredWorkflows.count
         case .discussion:
@@ -573,6 +602,20 @@ public struct MainWindowView: View {
             let appValues = device.apps.flatMap { [$0.name, $0.bundleID, "\($0.pid)"] }
             let processValues = device.processes.flatMap { [$0.name, $0.command, $0.args, "\($0.pid)"] }
             return matches([device.name, device.platform] + appValues + processValues)
+        }
+    }
+
+    private var filteredAssets: [AssetSummary] {
+        appState.assetVM.filteredAssets.filter { asset in
+            matches([
+                asset.title,
+                asset.originalPath,
+                asset.managedPath,
+                asset.sourceTitle,
+                asset.kind.rawValue,
+                asset.status.rawValue,
+                asset.extensionName
+            ] + asset.tags.map(\.name))
         }
     }
 
@@ -734,6 +777,9 @@ public struct MainWindowView: View {
                     message: "在左侧选择设备后查看实时指标、运行中的应用和进程操作。"
                 )
             }
+        case .assets:
+            AssetCenterView(viewModel: appState.assetVM)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .rules:
             WorkflowCanvasView(
                 viewModel: appState.workflowVM,

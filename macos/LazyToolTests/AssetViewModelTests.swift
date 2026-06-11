@@ -34,6 +34,21 @@ struct AssetViewModelTests {
     }
 
     @MainActor
+    @Test("selectFirstVisibleAssetIfNeeded keeps selection aligned with filters")
+    func selectFirstVisibleAssetIfNeededKeepsSelectionAlignedWithFilters() throws {
+        let vm = AssetViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.assets = try JSONDecoder.lazyTool.decode(AssetListResponse.self, from: assetListJSON()).assets
+        vm.selectedAssetID = "asset-poster"
+        vm.selectedAssetDetail = try JSONDecoder.lazyTool.decode(AssetDetail.self, from: assetDetailJSON())
+
+        vm.filters = AssetFilters(kind: .document)
+        vm.selectFirstVisibleAssetIfNeeded()
+
+        #expect(vm.selectedAssetID == "asset-report")
+        #expect(vm.selectedAssetDetail == nil)
+    }
+
+    @MainActor
     @Test("operation planning uses selected assets and pending plan can be confirmed and executed")
     func operationPlanningConfirmingAndExecutingUsesPendingPlan() async throws {
         let recorder = AssetViewModelMockURLProtocol.Recorder()
@@ -63,6 +78,34 @@ struct AssetViewModelTests {
         #expect(vm.pendingPlan?.status == .completed)
         #expect(vm.errorMessage == nil)
     }
+
+    @MainActor
+    @Test("source management creates, scans, and deletes sources")
+    func sourceManagementCreatesScansAndDeletesSources() async throws {
+        let recorder = AssetViewModelMockURLProtocol.Recorder()
+        recorder.responses["/api/asset-sources"] = assetSourcesJSON()
+        recorder.responses["/api/asset-sources/source-new/scan"] = """
+        {"indexed_assets":2,"skipped_assets":1,"missing_assets":0}
+        """.data(using: .utf8)!
+        recorder.responses["/api/assets"] = assetListJSON()
+        recorder.postResponses["/api/asset-sources"] = assetSourceJSON(id: "source-new", title: "Downloads", path: "/home/user/Downloads")
+        recorder.deleteResponses["/api/asset-sources/source-new"] = "{}".data(using: .utf8)!
+        let vm = AssetViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: assetViewModelMockSession(recorder: recorder)))
+
+        await vm.createSource(title: "Downloads", path: "/home/user/Downloads", type: .watchedFolder)
+
+        #expect(vm.sources.map(\.title) == ["Documents", "Design"])
+        let createRequest = try #require(recorder.requests["/api/asset-sources"])
+        #expect(createRequest["title"] as? String == "Downloads")
+        #expect(createRequest["path"] as? String == "/home/user/Downloads")
+        #expect(createRequest["type"] as? String == "watched_folder")
+
+        await vm.scanSource(id: "source-new")
+        await vm.deleteSource(id: "source-new")
+
+        #expect(recorder.requestedPaths.contains("/api/asset-sources/source-new/scan"))
+        #expect(recorder.deletedPaths.contains("/api/asset-sources/source-new"))
+    }
 }
 
 private func assetViewModelMockSession(recorder: AssetViewModelMockURLProtocol.Recorder) -> URLSession {
@@ -77,8 +120,11 @@ private final class AssetViewModelMockURLProtocol: URLProtocol {
     final class Recorder: @unchecked Sendable {
         let id = UUID().uuidString
         var responses: [String: Data] = [:]
+        var postResponses: [String: Data] = [:]
+        var deleteResponses: [String: Data] = [:]
         var requests: [String: [String: Any]] = [:]
         var requestedPaths: [String] = []
+        var deletedPaths: [String] = []
     }
 
     private static var recorders: [String: Recorder] = [:]
@@ -101,7 +147,18 @@ private final class AssetViewModelMockURLProtocol: URLProtocol {
             recorder.requests[url.path] = json
             recorder.requests[percentEncodedPath] = json
         }
-        let data = recorder.responses[percentEncodedPath] ?? recorder.responses[url.path] ?? Data()
+        if request.httpMethod == "DELETE" {
+            recorder.deletedPaths.append(percentEncodedPath)
+        }
+        let data: Data
+        switch request.httpMethod {
+        case "POST":
+            data = recorder.postResponses[percentEncodedPath] ?? recorder.postResponses[url.path] ?? recorder.responses[percentEncodedPath] ?? recorder.responses[url.path] ?? Data()
+        case "DELETE":
+            data = recorder.deleteResponses[percentEncodedPath] ?? recorder.deleteResponses[url.path] ?? Data()
+        default:
+            data = recorder.responses[percentEncodedPath] ?? recorder.responses[url.path] ?? Data()
+        }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
@@ -203,6 +260,64 @@ private func assetSourcesJSON() -> Data {
         "updated_at": "2026-06-11T08:00:00Z"
       }
     ]
+    """.data(using: .utf8)!
+}
+
+private func assetSourceJSON(id: String, title: String, path: String) -> Data {
+    """
+    {
+      "id": "\(id)",
+      "type": "watched_folder",
+      "title": "\(title)",
+      "path": "\(path)",
+      "enabled": true,
+      "status": "idle",
+      "error": "",
+      "created_at": "2026-06-11T08:00:00Z",
+      "updated_at": "2026-06-11T08:00:00Z"
+    }
+    """.data(using: .utf8)!
+}
+
+private func assetDetailJSON() -> Data {
+    """
+    {
+      "asset": {
+        "id": "asset-poster",
+        "source_id": "source-design",
+        "kind": "image",
+        "title": "Poster.png",
+        "original_path": "/Users/test/Design/Poster.png",
+        "managed_path": "/Users/test/Design/Poster.png",
+        "uri": "file:///Users/test/Design/Poster.png",
+        "mime_type": "image/png",
+        "extension": "png",
+        "size": 4096,
+        "content_hash": "hash-poster",
+        "modified_at": "2026-06-11T09:00:00Z",
+        "created_at": "2026-06-11T09:00:00Z",
+        "origin_type": "media",
+        "origin_ref_id": "media-task-1",
+        "status": "available",
+        "updated_at": "2026-06-11T09:00:00Z"
+      },
+      "source": {
+        "id": "source-design",
+        "type": "lazytool_generated",
+        "title": "Design",
+        "path": "/Users/test/Design",
+        "enabled": true,
+        "status": "idle",
+        "error": "",
+        "created_at": "2026-06-11T08:00:00Z",
+        "updated_at": "2026-06-11T08:00:00Z"
+      },
+      "metadata": {},
+      "tags": [],
+      "collections": [],
+      "versions": [],
+      "audit": []
+    }
     """.data(using: .utf8)!
 }
 

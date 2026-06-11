@@ -3,6 +3,7 @@ import SwiftUI
 public enum NavigationPage: String, CaseIterable {
     case home = "首页"
     case devices = "设备监控"
+    case assets = "资产中心"
     case rules = "工作流"
     case discussion = "讨论室"
     case agents = "Agent 会话"
@@ -13,6 +14,7 @@ public enum NavigationPage: String, CaseIterable {
         switch self {
         case .home: return "sparkles"
         case .devices: return "desktopcomputer"
+        case .assets: return "shippingbox"
         case .rules: return "point.3.connected.trianglepath.dotted"
         case .discussion: return "bubble.left.and.bubble.right"
         case .agents: return "terminal"
@@ -639,6 +641,7 @@ public final class AppState {
         switch target?.lowercased() {
         case .some("home"): return .home
         case .some("devices"): return .devices
+        case .some("assets"), .some("asset-center"), .some("asset_library"), .some("asset-library"): return .assets
         case .some("rules"), .some("workflows"), .some("workflow"): return .rules
         case .some("discussion"): return .discussion
         case .some("agents"), .some("agent-sessions"): return .agents
