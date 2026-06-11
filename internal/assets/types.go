@@ -31,6 +31,16 @@ type Source struct {
 	UpdatedAt     time.Time    `json:"updated_at" db:"updated_at"`
 }
 
+type ScanResult struct {
+	IndexedAssets int `json:"indexed_assets"`
+	SkippedAssets int `json:"skipped_assets"`
+	MissingAssets int `json:"missing_assets"`
+}
+
+type Options struct {
+	DataDir string
+}
+
 type AssetKind string
 
 const (

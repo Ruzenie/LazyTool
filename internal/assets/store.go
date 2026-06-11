@@ -1,6 +1,7 @@
 package assets
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -295,6 +296,29 @@ func (s *Store) GetAsset(id string) (AssetDetail, error) {
 		Versions:    []Version{},
 		Audit:       audit,
 	}, nil
+}
+
+func (s *Store) AssetBySourceURI(ctx context.Context, sourceID, uri string) (Asset, bool, error) {
+	var asset Asset
+	err := s.db.GetContext(ctx, &asset, `SELECT * FROM assets WHERE source_id = ? AND uri = ?`, sourceID, uri)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Asset{}, false, nil
+	}
+	if err != nil {
+		return Asset{}, false, err
+	}
+	return asset, true, nil
+}
+
+func (s *Store) ListAssetsBySource(ctx context.Context, sourceID string) ([]Asset, error) {
+	var assets []Asset
+	err := s.db.SelectContext(ctx, &assets, `SELECT * FROM assets WHERE source_id = ? ORDER BY title COLLATE NOCASE`, sourceID)
+	return assets, err
+}
+
+func (s *Store) MarkAssetStatus(ctx context.Context, assetID string, status AssetStatus) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE assets SET status = ?, updated_at = ? WHERE id = ?`, status, nowUTC(), assetID)
+	return err
 }
 
 func (s *Store) ListAssets(filters AssetFilters) (AssetListResponse, error) {
