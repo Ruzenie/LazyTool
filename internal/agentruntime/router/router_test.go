@@ -46,6 +46,7 @@ func TestHeuristicStrongSignalsAreStructuralOnly(t *testing.T) {
 		"搜索最近讨论里的索引方案",
 		"打开飞书",
 		"帮我讨论这个方案",
+		"帮我生成一个整理日报的工作流",
 		"生成一张小狗的照片",
 	}
 	for _, message := range ordinaryBusinessIntents {
@@ -64,6 +65,7 @@ func TestOrdinaryBusinessIntentsNeedClassifier(t *testing.T) {
 		"找一下我电脑里的 xxx",
 		"打开飞书",
 		"帮我讨论这个方案",
+		"帮我生成一个整理日报的工作流",
 		"生成一张小狗的照片",
 	}
 	r := New(nil)
@@ -134,6 +136,18 @@ func TestClassifierRoutesRegisteredBusinessIntents(t *testing.T) {
 			},
 			wantKind: contract.IntentKindDiscussion,
 			wantName: contract.IntentNameStartDiscussionProposal,
+		},
+		{
+			name:    "workflow",
+			message: "帮我生成一个整理日报的工作流",
+			decision: contract.AgentRoute{
+				Kind:       contract.IntentKindWorkflow,
+				Name:       contract.IntentNameCreateWorkflowDraft,
+				Query:      "整理日报",
+				Confidence: 0.9,
+			},
+			wantKind: contract.IntentKindWorkflow,
+			wantName: contract.IntentNameCreateWorkflowDraft,
 		},
 		{
 			name:    "media",

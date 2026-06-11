@@ -803,6 +803,53 @@ struct AppAgentSearchUITests {
         #expect(action.payload["route_query"] == "Agent 落地方案")
     }
 
+    @Test("agent turn workflow draft exposes edit workflow action")
+    func agentTurnWorkflowDraftExposesEditWorkflowAction() throws {
+        let data = """
+        {
+          "protocol_version":"v2",
+          "event_id":"turn-workflow-1-000006",
+          "turn_id":"turn-workflow-1",
+          "sequence":6,
+          "created_at":"2026-06-04T12:00:06Z",
+          "type":"turn.completed",
+          "payload":{
+            "result":{
+              "protocol_version":"v2",
+              "turn_id":"turn-workflow-1",
+              "message":"我生成了一份工作流草案。",
+              "route":{"kind":"workflow","name":"create_workflow_draft","query":"打开飞书"},
+              "proposals":[{
+                "type":"workflow.draft",
+                "id":"workflow-draft-1",
+                "title":"编辑工作流",
+                "payload":{
+                  "workflow":{
+                    "id":"workflow-draft-1",
+                    "name":"打开飞书",
+                    "description":"打开飞书",
+                    "status":"draft",
+                    "source":"agent_draft",
+                    "nodes":[],
+                    "edges":[],
+                    "created_at":"2026-06-07T00:00:00Z",
+                    "updated_at":"2026-06-07T00:00:00Z"
+                  }
+                }
+              }]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let event = try JSONDecoder.lazyTool.decode(AgentTurnEvent.self, from: data)
+        let action = try #require(event.payload?.result?.workflowDraftActions.first)
+
+        #expect(action.type == "edit_workflow_draft")
+        #expect(action.payload["workflow_id"] == "workflow-draft-1")
+        #expect(action.payload["workflow_json"]?.contains("\"name\":\"打开飞书\"") == true)
+    }
+
     @Test("agent turn event decodes string payload error")
     func agentTurnEventDecodesStringPayloadError() throws {
         let data = """
@@ -1106,26 +1153,597 @@ struct HostedAgentSessionTests {
     }
 }
 
-@Suite("RuleViewModel Tests")
-struct RuleViewModelTests {
-    @Test("startNewRule creates welcome message")
-    func startNewRuleCreatesWelcomeMessage() {
-        let vm = RuleViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
-        vm.startNewRule()
-        #expect(vm.isCreatingNew == true)
-        #expect(vm.chatMessages.count == 1)
-        #expect(vm.chatMessages[0].role == .assistant)
+@Suite("Workflow Model Tests")
+struct WorkflowModelTests {
+    @Test("workflow decodes backend schema")
+    func workflowDecodesBackendSchema() throws {
+        let json = """
+        {
+          "id":"workflow-1",
+          "name":"Morning setup",
+          "description":"Open tools",
+          "status":"draft",
+          "source":"agent_draft",
+          "nodes":[{
+            "id":"node-1",
+            "type":"automation.action",
+            "title":"Open docs",
+            "summary":"Open URL",
+            "position":{"x":120,"y":180},
+            "status":"ready",
+            "config":{"capability":"browser.open_url","url":"https://example.com"}
+          }],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let workflow = try JSONDecoder.lazyTool.decode(Workflow.self, from: json)
+
+        #expect(workflow.id == "workflow-1")
+        #expect(workflow.nodes.first?.type == .automationAction)
+        #expect(workflow.nodes.first?.config["capability"] == .string("browser.open_url"))
     }
 
-    @Test("confirmRule adds to list")
-    func confirmRuleAddsToList() {
-        let vm = RuleViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
-        vm.startNewRule()
-        let rule = Rule(id: "r1", name: "Test Rule", isEnabled: true, triggerSummary: "test", actionSummary: "action", lastTriggered: nil, createdAt: Date())
-        vm.confirmRule(rule)
-        #expect(vm.rules.count == 1)
-        #expect(vm.isCreatingNew == false)
-        #expect(vm.selectedRuleID == "r1")
+    @Test("workflow node counts needs config")
+    func workflowNodeCountsNeedsConfig() {
+        let workflow = Workflow(
+            id: "workflow-1",
+            name: "Draft",
+            description: "",
+            status: .draft,
+            source: .manual,
+            nodes: [
+                WorkflowNode(
+                    id: "node-1",
+                    type: .automationAction,
+                    title: "Open app",
+                    summary: "",
+                    position: WorkflowPosition(x: 0, y: 0),
+                    status: .needsConfig,
+                    config: [:]
+                )
+            ],
+            edges: [],
+            createdAt: Date(),
+            updatedAt: Date()
+        )
+
+        #expect(workflow.needsConfigCount == 1)
+    }
+
+    @Test("workflow decodes omitted optional backend fields")
+    func workflowDecodesOmittedOptionalBackendFields() throws {
+        let json = """
+        {
+          "id":"workflow-1",
+          "name":"Draft",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[{
+            "id":"node-trigger",
+            "type":"trigger.manual",
+            "title":"Start",
+            "position":{"x":120,"y":180},
+            "status":"ready"
+          }],
+          "edges":[{
+            "id":"edge-1",
+            "source_node_id":"node-trigger",
+            "target_node_id":"node-trigger"
+          }],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let workflow = try JSONDecoder.lazyTool.decode(Workflow.self, from: json)
+
+        #expect(workflow.description == "")
+        #expect(workflow.nodes.first?.summary == "")
+        #expect(workflow.nodes.first?.config == [:])
+        #expect(workflow.edges.first?.label == "")
+    }
+}
+
+@Suite("Workflow Run Tests")
+struct WorkflowRunTests {
+    @Test("workflow run decodes node outputs")
+    func workflowRunDecodesNodeOutputs() throws {
+        let json = """
+        {
+          "id":"run-1",
+          "workflow_id":"workflow-1",
+          "status":"succeeded",
+          "trigger":"manual",
+          "workflow_snapshot":{
+            "id":"workflow-1",
+            "name":"Flow",
+            "status":"draft",
+            "source":"manual",
+            "nodes":[],
+            "edges":[],
+            "created_at":"2026-06-10T00:00:00Z",
+            "updated_at":"2026-06-10T00:00:00Z"
+          },
+          "nodes":[{
+            "run_id":"run-1",
+            "node_id":"node-search",
+            "title":"Research",
+            "type":"search.step",
+            "status":"succeeded",
+            "input":{"query":"agent"},
+            "output":{"answer":"result"},
+            "logs":["done"],
+            "duration_ms":42
+          }],
+          "events":[{
+            "run_id":"run-1",
+            "sequence":1,
+            "type":"node.succeeded",
+            "node_id":"node-search",
+            "created_at":"2026-06-10T00:00:01Z"
+          }],
+          "created_at":"2026-06-10T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+
+        let run = try JSONDecoder.lazyTool.decode(WorkflowRun.self, from: json)
+
+        #expect(run.id == "run-1")
+        #expect(run.nodes.first?.output["answer"] == .string("result"))
+        #expect(run.nodes.first?.outputSummary == "result")
+        #expect(run.nodes.first?.durationMS == 42)
+        #expect(run.nodes.first?.logs == ["done"])
+        #expect(run.events.first?.sequence == 1)
+    }
+
+    @Test("workflow run API encodes slash IDs as path segments")
+    func workflowRunAPIEncodesSlashIDsAsPathSegments() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows/workflow%2Fwith%2Fslash/runs"] = workflowRunResponseJSON(
+            id: "run/slash",
+            workflowID: "workflow/with/slash"
+        )
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        let run = try await client.createWorkflowRun(id: "workflow/with/slash")
+
+        #expect(run.workflowID == "workflow/with/slash")
+        #expect(recorder.requestedPaths.contains("/api/workflows/workflow%2Fwith%2Fslash/runs"))
+    }
+
+    @MainActor
+    @Test("workflow run event stream throws decoding error for malformed lines")
+    func workflowRunEventStreamThrowsDecodingErrorForMalformedLines() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflow-runs/run-1/events"] = "not-json\n".data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        do {
+            try await client.streamWorkflowRunEvents(runID: "run-1") { _ in }
+            Issue.record("expected decoding error")
+        } catch APIClientError.decoding(let message) {
+            #expect(message.contains("workflow run event"))
+        } catch {
+            Issue.record("expected decoding error, got \(error)")
+        }
+    }
+
+    @MainActor
+    @Test("workflow run event stream preserves HTTP error status")
+    func workflowRunEventStreamPreservesHTTPErrorStatus() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.statusCodes["/api/workflow-runs/run-1/events"] = 404
+        recorder.responses["/api/workflow-runs/run-1/events"] = "workflow run not found\n".data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder))
+
+        do {
+            try await client.streamWorkflowRunEvents(runID: "run-1") { _ in }
+            Issue.record("expected HTTP status error")
+        } catch APIClientError.httpStatus(let status, let message) {
+            #expect(status == 404)
+            #expect(message.contains("workflow run not found"))
+        } catch {
+            Issue.record("expected HTTP status error, got \(error)")
+        }
+    }
+}
+
+@Suite("WorkflowViewModel Tests")
+struct WorkflowViewModelTests {
+    @MainActor
+    @Test("loadWorkflows selects first workflow")
+    func loadWorkflowsSelectsFirstWorkflow() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows"] = """
+        [{
+          "id":"workflow-1",
+          "name":"Morning setup",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }]
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+
+        await vm.loadWorkflows()
+
+        #expect(vm.workflows.count == 1)
+        #expect(vm.selectedWorkflowID == "workflow-1")
+    }
+
+    @MainActor
+    @Test("startSelectedWorkflowRun stores and selects returned run")
+    func startSelectedWorkflowRunStoresAndSelectsReturnedRun() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows/workflow-1/runs"] = workflowRunResponseJSON(id: "run-1", workflowID: "workflow-1")
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        vm.selectedWorkflowID = "workflow-1"
+
+        await vm.startSelectedWorkflowRun()
+
+        #expect(vm.selectedRunID == "run-1")
+        #expect(vm.selectedRun?.id == "run-1")
+        #expect(vm.runSnapshots["run-1"]?.workflowID == "workflow-1")
+        #expect(vm.runsByWorkflowID["workflow-1"]?.map(\.id) == ["run-1"])
+    }
+
+    @MainActor
+    @Test("startSelectedWorkflowRun does not select stale run after workflow switch")
+    func startSelectedWorkflowRunDoesNotSelectStaleRunAfterWorkflowSwitch() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows/workflow-1/runs"] = workflowRunResponseJSON(id: "run-1", workflowID: "workflow-1")
+        recorder.responseDelay = 0.12
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        vm.selectedWorkflowID = "workflow-1"
+
+        let startTask = Task { await vm.startSelectedWorkflowRun() }
+        let deadline = Date().addingTimeInterval(1)
+        while recorder.requestedPaths.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        #expect(recorder.requestedPaths.contains("/api/workflows/workflow-1/runs"))
+        vm.selectedWorkflowID = "workflow-2"
+        await startTask.value
+
+        #expect(vm.runSnapshots["run-1"]?.workflowID == "workflow-1")
+        #expect(vm.selectedRunID == nil)
+        #expect(vm.selectedRun == nil)
+    }
+
+    @MainActor
+    @Test("selectWorkflowRun ignores runs from another workflow")
+    func selectWorkflowRunIgnoresRunsFromAnotherWorkflow() throws {
+        let run1 = try JSONDecoder.lazyTool.decode(WorkflowRun.self, from: workflowRunResponseJSON(id: "run-1", workflowID: "workflow-1"))
+        let run2 = try JSONDecoder.lazyTool.decode(WorkflowRun.self, from: workflowRunResponseJSON(id: "run-2", workflowID: "workflow-2"))
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.selectedWorkflowID = "workflow-1"
+        vm.runSnapshots = ["run-1": run1, "run-2": run2]
+        vm.runsByWorkflowID = ["workflow-1": [run1], "workflow-2": [run2]]
+
+        vm.selectWorkflowRun("run-2")
+
+        #expect(vm.selectedRunID == nil)
+
+        vm.selectWorkflowRun("run-1")
+
+        #expect(vm.selectedRunID == "run-1")
+        #expect(vm.selectedRun?.workflowID == "workflow-1")
+    }
+
+    @MainActor
+    @Test("applyWorkflowRunEvent upserts background workflow run list")
+    func applyWorkflowRunEventUpsertsBackgroundWorkflowRunList() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflow-runs/run-1"] = workflowRunResponseJSON(id: "run-1", workflowID: "workflow-1")
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        vm.selectedWorkflowID = "workflow-2"
+        let event = try JSONDecoder.lazyTool.decode(WorkflowRunEvent.self, from: workflowRunEventJSON(runID: "run-1", sequence: 1))
+
+        await vm.applyWorkflowRunEvent(event)
+
+        #expect(vm.runSnapshots["run-1"]?.workflowID == "workflow-1")
+        #expect(vm.runsByWorkflowID["workflow-1"]?.map(\.id) == ["run-1"])
+    }
+
+    @MainActor
+    @Test("retry selected run node restarts watcher for running run")
+    func retrySelectedRunNodeRestartsWatcherForRunningRun() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflow-runs/run-1/nodes/node-search/retry"] = workflowRunResponseJSON(
+            id: "run-1",
+            workflowID: "workflow-1",
+            status: "running"
+        )
+        recorder.responses["/api/workflow-runs/run-1/events"] = Data()
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        vm.selectedWorkflowID = "workflow-1"
+        vm.selectedRunID = "run-1"
+
+        await vm.retrySelectedRunNode(nodeID: "node-search")
+        let deadline = Date().addingTimeInterval(1)
+        while !recorder.requestedPaths.contains("/api/workflow-runs/run-1/events") && Date() < deadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        #expect(recorder.requestedPaths.contains("/api/workflow-runs/run-1/events"))
+    }
+
+    @MainActor
+    @Test("updateNodePosition changes selected workflow node")
+    func updateNodePositionChangesSelectedWorkflowNode() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-1",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 0, y: 0),
+                        status: .ready
+                    )
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        vm.updateNodePosition(nodeID: "node-1", position: WorkflowPosition(x: 240, y: 160))
+
+        #expect(vm.selectedWorkflow?.nodes.first?.position == WorkflowPosition(x: 240, y: 160))
+    }
+
+    @MainActor
+    @Test("createManualWorkflow posts starter workflow")
+    func createManualWorkflowPostsStarterWorkflow() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows"] = """
+        {
+          "id":"workflow-created",
+          "name":"手动工作流",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[{
+            "id":"node-trigger",
+            "type":"trigger.manual",
+            "title":"手动开始",
+            "summary":"手动触发或预览这个工作流",
+            "position":{"x":120,"y":180},
+            "status":"ready",
+            "config":{}
+          }],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+
+        await vm.createManualWorkflow()
+
+        #expect(vm.selectedWorkflowID == "workflow-created")
+        #expect(vm.selectedWorkflow?.nodes.first?.type == .triggerManual)
+        #expect(recorder.requests["/api/workflows"]?["source"] as? String == "manual")
+    }
+
+    @MainActor
+    @Test("addNode appends node and edge to selected workflow")
+    func addNodeAppendsNodeAndEdgeToSelectedWorkflow() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-trigger",
+                        type: .triggerManual,
+                        title: "Start",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready
+                    )
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+        vm.selectedNodeID = "node-trigger"
+
+        vm.addNode(type: .agentStep)
+
+        #expect(vm.selectedWorkflow?.nodes.count == 2)
+        #expect(vm.selectedWorkflow?.nodes.last?.type == .agentStep)
+        #expect(vm.selectedWorkflow?.edges.last?.sourceNodeID == "node-trigger")
+    }
+
+    @Test("connectNodes adds an edge and rejects duplicates and self-loops")
+    func connectNodesAddsEdgeRejectsDuplicatesAndSelfLoops() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.connectNodes(from: "node-a", to: "node-b") == true)
+        #expect(vm.selectedWorkflow?.edges.count == 1)
+        // Duplicate edge rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-b") == false)
+        // Self-loop rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-a") == false)
+        // Unknown node rejected.
+        #expect(vm.connectNodes(from: "node-a", to: "node-missing") == false)
+        #expect(vm.selectedWorkflow?.edges.count == 1)
+    }
+
+    @Test("removeEdge deletes a matching edge")
+    func removeEdgeDeletesMatchingEdge() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [WorkflowEdge(id: "edge-a-b", sourceNodeID: "node-a", targetNodeID: "node-b")],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.removeEdge(id: "edge-a-b") == true)
+        #expect(vm.selectedWorkflow?.edges.isEmpty == true)
+        #expect(vm.removeEdge(id: "edge-a-b") == false)
+    }
+
+    @Test("updateEdgeLabel edits a matching edge label")
+    func updateEdgeLabelEditsMatchingEdgeLabel() {
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://localhost:9999"))
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(id: "node-a", type: .triggerManual, title: "A", position: WorkflowPosition(x: 0, y: 0), status: .ready),
+                    WorkflowNode(id: "node-b", type: .outputNotify, title: "B", position: WorkflowPosition(x: 200, y: 0), status: .ready)
+                ],
+                edges: [WorkflowEdge(id: "edge-a-b", sourceNodeID: "node-a", targetNodeID: "node-b")],
+                createdAt: Date(),
+                updatedAt: Date()
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        #expect(vm.updateEdgeLabel(id: "edge-a-b", label: " true ") == true)
+        #expect(vm.selectedWorkflow?.edges.first?.label == "true")
+        #expect(vm.updateEdgeLabel(id: "missing", label: "false") == false)
+    }
+
+    @MainActor
+    @Test("runSelectedWorkflowPreview returns preview actions")
+    func runSelectedWorkflowPreviewReturnsPreviewActions() async throws {
+        let recorder = AgentMessageMockURLProtocol.Recorder()
+        recorder.responses["/api/workflows/workflow-1"] = """
+        {
+          "id":"workflow-1",
+          "name":"Draft",
+          "description":"",
+          "status":"draft",
+          "source":"manual",
+          "nodes":[],
+          "edges":[],
+          "created_at":"2026-06-07T00:00:00Z",
+          "updated_at":"2026-06-07T00:00:00Z"
+        }
+        """.data(using: .utf8)!
+        recorder.responses["/api/workflows/workflow-1/preview"] = """
+        {
+          "nodes":[{
+            "node_id":"node-codex",
+            "title":"Codex",
+            "action":{
+              "type":"run_executor",
+              "target":"codex",
+              "payload":{
+                "executor":"codex",
+                "mode":"headless",
+                "prompt":"Summarize this repo",
+                "workdir":"/tmp/project"
+              }
+            }
+          }],
+          "blocked":[]
+        }
+        """.data(using: .utf8)!
+        let vm = WorkflowViewModel(apiClient: APIClient(baseURL: "http://lazy-tool.test", session: agentMessageMockSession(recorder: recorder)))
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        vm.workflows = [
+            Workflow(
+                id: "workflow-1",
+                name: "Draft",
+                description: "",
+                status: .draft,
+                source: .manual,
+                nodes: [
+                    WorkflowNode(
+                        id: "node-codex",
+                        type: .agentStep,
+                        title: "Codex",
+                        position: WorkflowPosition(x: 120, y: 180),
+                        status: .ready,
+                        config: [
+                            "template_id": .string("agent.codex"),
+                            "executor": .string("codex"),
+                            "mode": .string("headless"),
+                            "prompt": .string("Summarize this repo"),
+                            "workdir": .string("/tmp/project")
+                        ]
+                    )
+                ],
+                edges: [],
+                createdAt: now,
+                updatedAt: now
+            )
+        ]
+        vm.selectedWorkflowID = "workflow-1"
+
+        let actions = await vm.runSelectedWorkflowPreview()
+
+        #expect(actions.count == 1)
+        #expect(actions.first?.type == "run_executor")
+        #expect(actions.first?.payload["mode"] == "headless")
+        #expect(actions.first?.payload["prompt"] == "Summarize this repo")
+        #expect(vm.previewPlan?.nodes.count == 1)
+        #expect(recorder.requests["/api/workflows/workflow-1"]?["id"] as? String == "workflow-1")
+    }
+}
+
+@Suite("Workflow Navigation Tests")
+struct WorkflowNavigationTests {
+    @Test("rules navigation slot is labeled workflow")
+    func rulesNavigationSlotIsLabeledWorkflow() {
+        #expect(NavigationPage.rules.rawValue == "工作流")
     }
 }
 
@@ -2747,6 +3365,52 @@ private func agentMessageMockSession(recorder: AgentMessageMockURLProtocol.Recor
     return URLSession(configuration: configuration)
 }
 
+private func workflowRunResponseJSON(id: String = "run-1", workflowID: String = "workflow-1", status: String = "running") -> Data {
+    """
+    {
+      "id":"\(id)",
+      "workflow_id":"\(workflowID)",
+      "status":"\(status)",
+      "trigger":"manual",
+      "workflow_snapshot":{
+        "id":"\(workflowID)",
+        "name":"Flow",
+        "description":"",
+        "status":"draft",
+        "source":"manual",
+        "nodes":[],
+        "edges":[],
+        "created_at":"2026-06-10T00:00:00Z",
+        "updated_at":"2026-06-10T00:00:00Z"
+      },
+      "nodes":[{
+        "run_id":"\(id)",
+        "node_id":"node-search",
+        "title":"Research",
+        "type":"search.step",
+        "status":"\(status == "succeeded" ? "succeeded" : "running")",
+        "input":{"query":"agent"},
+        "output":{"answer":"result"},
+        "logs":["started"],
+        "duration_ms":12
+      }],
+      "created_at":"2026-06-10T00:00:00Z"
+    }
+    """.data(using: .utf8)!
+}
+
+private func workflowRunEventJSON(runID: String = "run-1", sequence: UInt64 = 1, type: String = "node.succeeded") -> Data {
+    """
+    {
+      "run_id":"\(runID)",
+      "sequence":\(sequence),
+      "type":"\(type)",
+      "node_id":"node-search",
+      "created_at":"2026-06-10T00:00:01Z"
+    }
+    """.data(using: .utf8)!
+}
+
 private func makeIsolatedAppAgentViewModel(apiClient: APIClient = APIClient(baseURL: "http://localhost:9999")) -> AppAgentViewModel {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("LazyTool-AppAgentViewModelTests-\(UUID().uuidString)", isDirectory: true)
@@ -2788,6 +3452,7 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
         var responses: [String: Data] = [:]
         var statusCodes: [String: Int] = [:]
         var requests: [String: [String: Any]] = [:]
+        var requestedPaths: [String] = []
         var responseDelay: TimeInterval = 0
     }
 
@@ -2811,9 +3476,12 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: APIClientError.invalidResponse)
             return
         }
+        let percentEncodedPath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? url.path
+        recorder.requestedPaths.append(percentEncodedPath)
         if let body = request.httpBody,
            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             recorder.requests[url.path] = json
+            recorder.requests[percentEncodedPath] = json
         }
         if recorder.responseDelay > 0 {
             let deadline = Date().addingTimeInterval(recorder.responseDelay)
@@ -2823,8 +3491,8 @@ private final class AgentMessageMockURLProtocol: URLProtocol {
             }
         }
         if hasStoppedLoading { return }
-        let data = recorder.responses[url.path] ?? Data()
-        let statusCode = recorder.statusCodes[url.path] ?? 200
+        let data = recorder.responses[percentEncodedPath] ?? recorder.responses[url.path] ?? Data()
+        let statusCode = recorder.statusCodes[percentEncodedPath] ?? recorder.statusCodes[url.path] ?? 200
         let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)

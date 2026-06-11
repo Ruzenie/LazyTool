@@ -7,6 +7,8 @@ public struct MainWindowView: View {
     @State private var listSearchText = ""
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
+    @State private var pendingWorkflowDeletion: Workflow?
+    @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
 
     public init(appState: AppState) {
@@ -14,7 +16,7 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             HStack(spacing: 8) {
                 NavigationSidebar(appState: appState)
                 listColumn
@@ -25,6 +27,9 @@ public struct MainWindowView: View {
             .padding(.leading, 14)
             .padding(.top, 14)
             .padding(.bottom, 14)
+            WindowDragRegion()
+                .frame(maxWidth: .infinity)
+                .frame(height: Theme.titlebarInsetHeight)
             customTrafficLights
             if isNotificationPanelVisible {
                 notificationDismissOverlay
@@ -66,6 +71,40 @@ public struct MainWindowView: View {
         } message: { discussion in
             Text("将删除“\(discussion.topic)”及其中的全部讨论记录和方案总结。")
         }
+        .confirmationDialog(
+            "删除工作流？",
+            isPresented: workflowDeletionConfirmation,
+            presenting: pendingWorkflowDeletion
+        ) { workflow in
+            Button("删除", role: .destructive) {
+                Task {
+                    await appState.workflowVM.deleteWorkflow(id: workflow.id)
+                    pendingWorkflowDeletion = nil
+                }
+            }
+            Button("取消", role: .cancel) {
+                pendingWorkflowDeletion = nil
+            }
+        } message: { workflow in
+            Text("将删除“\(workflow.name)”及其中的全部节点配置。")
+        }
+        .sheet(item: $workflowBeingEdited) { workflow in
+            WorkflowEditSheet(
+                workflow: workflow,
+                onSave: { name, description in
+                    appState.workflowVM.selectWorkflow(workflow.id)
+                    appState.workflowVM.updateSelectedWorkflowName(name)
+                    appState.workflowVM.updateSelectedWorkflowDescription(description)
+                    workflowBeingEdited = nil
+                    Task {
+                        await appState.workflowVM.saveSelectedWorkflow()
+                    }
+                },
+                onCancel: {
+                    workflowBeingEdited = nil
+                }
+            )
+        }
     }
 
     private var agentSessionDeletionConfirmation: Binding<Bool> {
@@ -85,6 +124,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingDiscussionDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var workflowDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingWorkflowDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingWorkflowDeletion = nil
                 }
             }
         )
@@ -291,22 +341,31 @@ public struct MainWindowView: View {
                     }
                 }
             case .rules:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredRules) { rule in
-                            RuleListItem(
-                                rule: rule,
-                                isSelected: appState.ruleVM.selectedRuleID == rule.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                appState.ruleVM.selectedRuleID = rule.id
-                                appState.ruleVM.isCreatingNew = false
+                VStack(spacing: 8) {
+                    workflowCreateButton
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredWorkflows) { workflow in
+                                WorkflowListItem(
+                                    workflow: workflow,
+                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
+                                    isCollapsed: appState.isListCollapsed,
+                                    onEdit: {
+                                        appState.workflowVM.selectWorkflow(workflow.id)
+                                        workflowBeingEdited = workflow
+                                    },
+                                    onDelete: {
+                                        pendingWorkflowDeletion = workflow
+                                    }
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.workflowVM.selectWorkflow(workflow.id)
+                                }
                             }
                         }
+                        .padding(.vertical, 10)
                     }
-                    .padding(.vertical, 10)
                 }
             case .discussion:
                 VStack(spacing: 8) {
@@ -444,6 +503,39 @@ public struct MainWindowView: View {
         .help("新建讨论")
     }
 
+    private var workflowCreateButton: some View {
+        Button {
+            Task { await appState.workflowVM.createManualWorkflow() }
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.primarySoft)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建工作流")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.primary)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(appState.workflowVM.isSaving)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .padding(.top, 8)
+        .help("新建工作流")
+    }
+
     private var currentListTitle: String {
         if appState.currentPage == .home {
             return "会话"
@@ -458,7 +550,7 @@ public struct MainWindowView: View {
         case .devices:
             filteredDevices.count
         case .rules:
-            filteredRules.count
+            filteredWorkflows.count
         case .discussion:
             filteredDiscussions.count
         case .agents:
@@ -484,9 +576,10 @@ public struct MainWindowView: View {
         }
     }
 
-    private var filteredRules: [Rule] {
-        appState.ruleVM.rules.filter { rule in
-            matches([rule.name, rule.triggerSummary, rule.actionSummary])
+    private var filteredWorkflows: [Workflow] {
+        appState.workflowVM.workflows.filter { workflow in
+            let nodeValues = workflow.nodes.flatMap { [$0.title, $0.summary, $0.type.rawValue, $0.status.rawValue] }
+            return matches([workflow.name, workflow.description, workflow.status.rawValue, workflow.source.rawValue] + nodeValues)
         }
     }
 
@@ -642,20 +735,18 @@ public struct MainWindowView: View {
                 )
             }
         case .rules:
-            if appState.ruleVM.isCreatingNew {
-                RuleChatView(viewModel: appState.ruleVM)
-            } else if appState.ruleVM.selectedRule != nil {
-                RuleChatView(viewModel: appState.ruleVM)
-            } else {
-                EmptyStateView(
-                    icon: "bolt.fill",
-                    title: "还没有规则",
-                    message: "用自然语言描述自动化任务，系统会帮你生成可确认的规则。",
-                    actionTitle: "创建第一条规则"
-                ) {
-                    appState.ruleVM.startNewRule()
+            WorkflowCanvasView(
+                viewModel: appState.workflowVM,
+                onDeleteWorkflow: { workflow in
+                    pendingWorkflowDeletion = workflow
+                },
+                onRunWorkflowActions: { actions in
+                    appState.applyAgentActions(actions)
                 }
-            }
+            )
+                .task {
+                    await appState.workflowVM.loadWorkflows()
+                }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
                 NewDiscussionView(

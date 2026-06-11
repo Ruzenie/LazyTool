@@ -16,6 +16,7 @@ const (
 	AgentIntentResearch   AgentPipelineIntent = "research"
 	AgentIntentAction     AgentPipelineIntent = "action"
 	AgentIntentDiscussion AgentPipelineIntent = "discussion"
+	AgentIntentWorkflow   AgentPipelineIntent = "workflow"
 	AgentIntentMedia      AgentPipelineIntent = "media"
 )
 

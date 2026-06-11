@@ -13,6 +13,7 @@ const (
 	ControlStartDiscussion        = "start_discussion"
 	ControlRetryPipeline          = "retry_pipeline"
 	ControlSelectSearchTarget     = "select_search_target"
+	ControlCreateWorkflowDraft    = "create_workflow_draft"
 )
 
 const (

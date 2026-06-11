@@ -116,6 +116,145 @@ func TestStore_DeleteTaskResult(t *testing.T) {
 	}
 }
 
+func TestStore_SaveListGetDeleteWorkflowRecord(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	older := WorkflowRecord{
+		ID:        "workflow-older",
+		Name:      "Older Workflow",
+		Status:    "draft",
+		Payload:   `{"id":"workflow-older","name":"Older Workflow"}`,
+		CreatedAt: time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC),
+		UpdatedAt: time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC),
+	}
+	newer := WorkflowRecord{
+		ID:        "workflow-newer",
+		Name:      "Newer Workflow",
+		Status:    "enabled",
+		Payload:   `{"id":"workflow-newer","name":"Newer Workflow"}`,
+		CreatedAt: time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC),
+		UpdatedAt: time.Date(2026, 6, 1, 3, 0, 0, 0, time.UTC),
+	}
+	if err := store.SaveWorkflowRecord(older); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveWorkflowRecord(newer); err != nil {
+		t.Fatal(err)
+	}
+
+	records, err := store.ListWorkflowRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("expected 2 workflow records, got %d", len(records))
+	}
+	if records[0].ID != "workflow-newer" || records[1].ID != "workflow-older" {
+		t.Fatalf("records not ordered by updated_at desc: %#v", records)
+	}
+
+	got, ok, err := store.GetWorkflowRecord("workflow-older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("expected workflow record to be found")
+	}
+	if got.Name != older.Name || got.Payload != older.Payload {
+		t.Fatalf("unexpected workflow record: %#v", got)
+	}
+
+	deleted, err := store.DeleteWorkflowRecord("workflow-older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !deleted {
+		t.Fatal("expected workflow record to be deleted")
+	}
+	_, ok, err = store.GetWorkflowRecord("workflow-older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("expected deleted workflow to be missing")
+	}
+	deleted, err = store.DeleteWorkflowRecord("workflow-missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted {
+		t.Fatal("expected deleted=false for missing workflow")
+	}
+}
+
+func TestStore_SaveListGetWorkflowRunRecord(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	older := WorkflowRunRecord{
+		ID:         "run-older",
+		WorkflowID: "workflow-1",
+		Status:     "queued",
+		Payload:    `{"id":"run-older","workflow_id":"workflow-1","status":"queued"}`,
+		CreatedAt:  time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC),
+		UpdatedAt:  time.Date(2026, 6, 1, 1, 0, 0, 0, time.UTC),
+	}
+	newer := WorkflowRunRecord{
+		ID:         "run-newer",
+		WorkflowID: "workflow-1",
+		Status:     "succeeded",
+		Payload:    `{"id":"run-newer","workflow_id":"workflow-1","status":"succeeded"}`,
+		CreatedAt:  time.Date(2026, 6, 1, 2, 0, 0, 0, time.UTC),
+		UpdatedAt:  time.Date(2026, 6, 1, 3, 0, 0, 0, time.UTC),
+	}
+	otherWorkflow := WorkflowRunRecord{
+		ID:         "run-other-workflow",
+		WorkflowID: "workflow-2",
+		Status:     "failed",
+		Payload:    `{"id":"run-other-workflow","workflow_id":"workflow-2","status":"failed"}`,
+		CreatedAt:  time.Date(2026, 6, 1, 4, 0, 0, 0, time.UTC),
+		UpdatedAt:  time.Date(2026, 6, 1, 4, 0, 0, 0, time.UTC),
+	}
+	if err := store.SaveWorkflowRunRecord(older); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveWorkflowRunRecord(newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveWorkflowRunRecord(otherWorkflow); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok, err := store.GetWorkflowRunRecord("run-older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatal("expected workflow run record to be found")
+	}
+	if got.WorkflowID != older.WorkflowID || got.Status != older.Status || got.Payload != older.Payload {
+		t.Fatalf("unexpected workflow run record: %#v", got)
+	}
+
+	records, err := store.ListWorkflowRunRecords("workflow-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("expected 2 workflow run records, got %d", len(records))
+	}
+	if records[0].ID != "run-newer" || records[1].ID != "run-older" {
+		t.Fatalf("records not ordered by updated_at desc: %#v", records)
+	}
+}
+
 func TestStoreOpensAbsolutePathWithSpaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Application Support", "LazyTool", "lazy-tool.db")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

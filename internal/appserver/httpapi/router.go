@@ -12,6 +12,7 @@ type Handlers interface {
 	ProcessBackend
 	TasksBackend
 	ToolsBackend
+	WorkflowBackend
 
 	AgentConfigBackend
 	AgentBackend
@@ -74,6 +75,21 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Get("/api/tasks", ListTasksHandler(h))
 	r.Post("/api/tasks", CreateTaskHandler(h))
 	r.Delete("/api/tasks/{id}", DeleteTaskHandler(h))
+	r.Get("/api/workflows", ListWorkflowsHandler(h))
+	r.Post("/api/workflows", CreateWorkflowHandler(h))
+	r.Post("/api/workflows/{id}/runs", CreateWorkflowRunHandler(h))
+	r.Post("/api/workflows/{id}/webhook", CreateWorkflowWebhookRunHandler(h))
+	r.Post("/api/workflows/{id}/cron", CreateWorkflowCronRunHandler(h))
+	r.Get("/api/workflows/{id}/runs", ListWorkflowRunsHandler(h))
+	r.Get("/api/workflows/{id}", GetWorkflowHandler(h))
+	r.Put("/api/workflows/{id}", UpdateWorkflowHandler(h))
+	r.Delete("/api/workflows/{id}", DeleteWorkflowHandler(h))
+	r.Post("/api/workflows/{id}/preview", PreviewWorkflowHandler(h))
+	r.Get("/api/workflow-runs/{runID}", GetWorkflowRunHandler(h))
+	r.Get("/api/workflow-runs/{runID}/events", StreamWorkflowRunEventsHandler(h))
+	r.Post("/api/workflow-runs/{runID}/cancel", CancelWorkflowRunHandler(h))
+	r.Post("/api/workflow-runs/{runID}/nodes/{nodeID}/resume", ResumeWorkflowRunNodeHandler(h))
+	r.Post("/api/workflow-runs/{runID}/nodes/{nodeID}/retry", RetryWorkflowRunNodeHandler(h))
 	r.Post("/api/automation/preview", CreateAutomationPreviewHandler(h))
 	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
 	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))

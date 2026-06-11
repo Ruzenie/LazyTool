@@ -21,14 +21,18 @@ public struct InitializationView: View {
     }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             Theme.workspace.ignoresSafeArea()
+            WindowDragRegion()
+                .frame(maxWidth: .infinity)
+                .frame(height: Theme.titlebarInsetHeight)
             trafficLights
             VStack(spacing: 18) {
                 header
                 content
             }
             .frame(width: 680)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
             applyPreset(selectedPreset)

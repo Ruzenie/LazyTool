@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"net/http"
@@ -108,6 +109,33 @@ func TestHeuristicAgentResponseForOpenURL(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("missing browser automation action: %#v", resp.Actions)
+	}
+}
+
+func TestAgentWorkflowPipelineReturnsDraftJSONAction(t *testing.T) {
+	server := &Server{}
+	resp := server.runAgentWorkflowPipeline(context.Background(), AgentRoute{
+		Intent: AgentIntentWorkflow,
+		Query:  "打开飞书再总结待办",
+	}, agentapi.ChatRequest{Message: "帮我生成一个打开飞书再总结待办的工作流"})
+	if resp.Pipeline != string(AgentIntentWorkflow) {
+		t.Fatalf("pipeline = %q, want workflow", resp.Pipeline)
+	}
+	var action *agentapi.Action
+	for index := range resp.Actions {
+		if resp.Actions[index].Type == "edit_workflow_draft" {
+			action = &resp.Actions[index]
+			break
+		}
+	}
+	if action == nil {
+		t.Fatalf("missing workflow draft action: %#v", resp.Actions)
+	}
+	if action.Payload["workflow_json"] == "" {
+		t.Fatalf("workflow_json missing from payload: %#v", action.Payload)
+	}
+	if !strings.Contains(action.Payload["workflow_json"], `"nodes"`) {
+		t.Fatalf("workflow_json does not look like workflow: %s", action.Payload["workflow_json"])
 	}
 }
 

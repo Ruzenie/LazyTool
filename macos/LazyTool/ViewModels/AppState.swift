@@ -3,7 +3,7 @@ import SwiftUI
 public enum NavigationPage: String, CaseIterable {
     case home = "首页"
     case devices = "设备监控"
-    case rules = "规则管理"
+    case rules = "工作流"
     case discussion = "讨论室"
     case agents = "Agent 会话"
     case tasks = "任务历史"
@@ -13,7 +13,7 @@ public enum NavigationPage: String, CaseIterable {
         switch self {
         case .home: return "sparkles"
         case .devices: return "desktopcomputer"
-        case .rules: return "list.bullet.rectangle"
+        case .rules: return "point.3.connected.trianglepath.dotted"
         case .discussion: return "bubble.left.and.bubble.right"
         case .agents: return "terminal"
         case .tasks: return "clock.arrow.circlepath"
@@ -133,7 +133,7 @@ public final class AppState {
     public let apiClient: APIClient
     public let wsClient: WebSocketClient
     public let deviceVM: DeviceViewModel
-    public let ruleVM: RuleViewModel
+    public let workflowVM: WorkflowViewModel
     public let discussionVM: DiscussionViewModel
     public let hostedAgentVM: HostedAgentSessionViewModel
     public let taskVM: TaskViewModel
@@ -183,7 +183,7 @@ public final class AppState {
         apiClient = APIClient()
         wsClient = WebSocketClient()
         deviceVM = DeviceViewModel(apiClient: apiClient)
-        ruleVM = RuleViewModel(apiClient: apiClient)
+        workflowVM = WorkflowViewModel(apiClient: apiClient)
         discussionVM = DiscussionViewModel(apiClient: apiClient)
         hostedAgentVM = HostedAgentSessionViewModel(apiClient: apiClient)
         taskVM = TaskViewModel(apiClient: apiClient)
@@ -273,6 +273,7 @@ public final class AppState {
     private func loadWorkspaceData() async {
         await deviceVM.loadDevices()
         await taskVM.loadTasks()
+        await workflowVM.loadWorkflows()
         await discussionVM.loadSessions()
         await hostedAgentVM.loadSessions()
     }
@@ -361,8 +362,16 @@ public final class AppState {
                 }
             case "start_rule":
                 currentPage = .rules
-                ruleVM.startNewRule()
-                executed.append("进入规则创建")
+                Task { await workflowVM.loadWorkflows() }
+                executed.append("进入工作流")
+            case "edit_workflow_draft":
+                if let workflow = Self.decodeWorkflowDraft(action.payload["workflow_json"]) {
+                    currentPage = .rules
+                    Task {
+                        await workflowVM.createWorkflow(from: workflow)
+                    }
+                    executed.append("打开工作流草案")
+                }
             case "start_discussion":
                 currentPage = .discussion
                 let topic = action.payload["topic"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -413,13 +422,15 @@ public final class AppState {
                 let executor = action.payload["executor"] ?? "codex"
                 let prompt = action.payload["prompt"] ?? ""
                 let workdir = action.payload["workdir"] ?? ""
+                let mode = action.payload["mode"] ?? "terminal"
                 if !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Task {
                         do {
                             let session = try await apiClient.startAgentSession(
                                 executor: executor,
                                 workdir: workdir,
-                                prompt: prompt
+                                prompt: prompt,
+                                mode: mode
                             )
                             hostedAgentVM.select(session)
                             currentPage = .agents
@@ -439,6 +450,19 @@ public final class AppState {
                         }
                     }
                     executed.append("启动 \(executor) 托管会话")
+                }
+            case "notify":
+                let rawTitle = action.payload["title"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawMessage = action.payload["message"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = rawTitle.isEmpty ? "工作流通知" : rawTitle
+                if !rawMessage.isEmpty {
+                    addNotification(
+                        title: title,
+                        message: rawMessage,
+                        level: Self.notificationLevel(from: action.payload["level"]),
+                        page: currentPage
+                    )
+                    executed.append(title)
                 }
             case "refresh":
                 refreshAgentTarget(action.target)
@@ -613,7 +637,7 @@ public final class AppState {
         switch target?.lowercased() {
         case .some("home"): return .home
         case .some("devices"): return .devices
-        case .some("rules"): return .rules
+        case .some("rules"), .some("workflows"), .some("workflow"): return .rules
         case .some("discussion"): return .discussion
         case .some("agents"), .some("agent-sessions"): return .agents
         case .some("tasks"): return .tasks
@@ -652,6 +676,20 @@ public final class AppState {
             return defaultValue
         }
         return Swift.max(min, Swift.min(max, parsed))
+    }
+
+    private static func notificationLevel(from value: String?) -> AppNotificationLevel {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case .some("success"): return .success
+        case .some("warning"), .some("warn"): return .warning
+        case .some("error"), .some("danger"): return .error
+        default: return .info
+        }
+    }
+
+    private static func decodeWorkflowDraft(_ json: String?) -> Workflow? {
+        guard let json, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder.lazyTool.decode(Workflow.self, from: data)
     }
 
     public func shutdown() {

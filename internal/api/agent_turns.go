@@ -28,6 +28,7 @@ func (s *Server) agentTurnRuntime() *agentruntime.Runtime {
 		reg.Register(contract.IntentKindDiscussion, handlers.NewDiscussionHandler(s))
 		reg.Register(contract.IntentKindMedia, agentTurnMediaHandler{s: s})
 		reg.Register(contract.IntentKindSkill, handlers.NewSkillHandler(s))
+		reg.Register(contract.IntentKindWorkflow, handlers.NewWorkflowHandler(s))
 		rt := agentruntime.New(agentruntime.RuntimeOptions{
 			Router:   agrouter.New(newAgentTurnClassifier(s)),
 			Registry: reg,
