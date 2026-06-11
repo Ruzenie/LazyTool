@@ -220,31 +220,16 @@ public struct WorkflowInspectorView: View {
 
             switch field.kind {
             case .picker:
-                Picker(field.label, selection: binding) {
-                    ForEach(field.options) { option in
-                        Text(option.label).tag(option.value)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                LTDropdown(
+                    field.label,
+                    selection: binding,
+                    options: field.options.map { LTDropdownOption($0.value, title: $0.label) },
+                    width: 190
+                )
             case .multiline:
-                TextEditor(text: binding)
-                    .font(.system(size: 12))
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 74)
-                    .padding(5)
-                    .background(Theme.workspace.opacity(0.7))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(Theme.separator.opacity(0.8), lineWidth: Theme.hairline)
-                    }
+                LTTextArea(field.prompt, text: binding, height: 74)
             case .number, .text:
-                TextField(field.prompt, text: binding)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
+                LTTextInput(field.prompt, text: binding)
             case .keyValue:
                 KeyValueEditor(value: node.config[field.key]) { object in
                     onUpdateConfig(field.key, .object(object))
@@ -262,24 +247,14 @@ public struct WorkflowInspectorView: View {
         VStack(alignment: .leading, spacing: 5) {
             configFieldLabel(field)
             if llmProviders.isEmpty {
-                TextField(field.prompt, text: providerBinding(field, node: node))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
+                LTTextInput(field.prompt, text: providerBinding(field, node: node))
             } else {
-                Picker(field.label, selection: providerBinding(field, node: node)) {
-                    Text("默认 Agent 服务").tag("")
-                    ForEach(llmProviders) { provider in
-                        Text(provider.available ? provider.name : "\(provider.name)(未配置)")
-                            .tag(provider.name)
-                    }
-                    if !current.isEmpty && !llmProviders.contains(where: { $0.name == current }) {
-                        Text(current).tag(current)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                LTDropdown(
+                    field.label,
+                    selection: providerBinding(field, node: node),
+                    options: providerOptions(current: current),
+                    width: 220
+                )
             }
         }
     }
@@ -292,25 +267,36 @@ public struct WorkflowInspectorView: View {
         VStack(alignment: .leading, spacing: 5) {
             configFieldLabel(field)
             if models.isEmpty {
-                TextField(field.prompt, text: modelBinding(field, node: node))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
+                LTTextInput(field.prompt, text: modelBinding(field, node: node))
             } else {
-                Picker(field.label, selection: modelBinding(field, node: node)) {
-                    Text("默认模型").tag("")
-                    ForEach(models, id: \.self) { model in
-                        Text(model).tag(model)
-                    }
-                    if !current.isEmpty && !models.contains(current) {
-                        Text(current).tag(current)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                LTDropdown(
+                    field.label,
+                    selection: modelBinding(field, node: node),
+                    options: modelOptions(models: models, current: current),
+                    width: 220
+                )
             }
         }
+    }
+
+    private func providerOptions(current: String) -> [LTDropdownOption<String>] {
+        var options = [LTDropdownOption("", title: "默认 Agent 服务")]
+        options += llmProviders.map {
+            LTDropdownOption($0.name, title: $0.available ? $0.name : "\($0.name)(未配置)")
+        }
+        if !current.isEmpty && !llmProviders.contains(where: { $0.name == current }) {
+            options.append(LTDropdownOption(current, title: current))
+        }
+        return options
+    }
+
+    private func modelOptions(models: [String], current: String) -> [LTDropdownOption<String>] {
+        var options = [LTDropdownOption("", title: "默认模型")]
+        options += models.map { LTDropdownOption($0, title: $0) }
+        if !current.isEmpty && !models.contains(current) {
+            options.append(LTDropdownOption(current, title: current))
+        }
+        return options
     }
 
     private func providerBinding(_ field: WorkflowConfigField, node: WorkflowNode) -> Binding<String> {
@@ -346,14 +332,8 @@ public struct WorkflowInspectorView: View {
             get: { workflowBoolValue(node.config[key]) },
             set: { onUpdateConfig(key, .bool($0)) }
         )
-        return Toggle(isOn: binding) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-        }
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        return LTToggle(label, isOn: binding)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func numberConfigField(_ label: String, key: String, node: WorkflowNode, prompt: String) -> some View {
@@ -365,9 +345,7 @@ public struct WorkflowInspectorView: View {
             Text(label)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.textTertiary)
-            TextField(prompt, text: binding)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
+            LTTextInput(prompt, text: binding)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -381,9 +359,7 @@ public struct WorkflowInspectorView: View {
             Text(key)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.textTertiary)
-            TextField(prompt, text: binding)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
+            LTTextInput(prompt, text: binding)
         }
     }
 
@@ -396,9 +372,7 @@ public struct WorkflowInspectorView: View {
             Text(label)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Theme.textTertiary)
-            TextField(prompt, text: binding)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
+            LTTextInput(prompt, text: binding)
         }
     }
 
@@ -529,11 +503,9 @@ private struct KeyValueEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach($rows) { $row in
                 HStack(spacing: 6) {
-                    TextField("Key", text: $row.key)
-                        .textFieldStyle(.roundedBorder)
+                    LTTextInput("Key", text: $row.key)
                         .onChange(of: row.key) { emit() }
-                    TextField("Value", text: $row.value)
-                        .textFieldStyle(.roundedBorder)
+                    LTTextInput("Value", text: $row.value)
                         .onChange(of: row.value) { emit() }
                     Button {
                         rows.removeAll { $0.id == row.id }

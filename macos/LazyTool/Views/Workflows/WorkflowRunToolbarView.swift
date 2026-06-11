@@ -23,22 +23,18 @@ public struct WorkflowRunToolbarView: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            Menu {
-                if runs.isEmpty {
-                    Text("暂无运行记录")
-                } else {
-                    ForEach(runs) { run in
-                        Button {
+            LTActionMenu(
+                selectedRun.map { Self.menuLabel(for: $0) } ?? "运行记录",
+                icon: "clock.arrow.circlepath",
+                width: 220,
+                actions: runs.isEmpty
+                    ? [LTMenuAction("暂无运行记录", isEnabled: false) {}]
+                    : runs.map { run in
+                        LTMenuAction(Self.menuLabel(for: run), icon: run.status.icon) {
                             onSelectRun(run.id)
-                        } label: {
-                            Label(Self.menuLabel(for: run), systemImage: run.status.icon)
                         }
                     }
-                }
-            } label: {
-                Label(selectedRun.map { Self.menuLabel(for: $0) } ?? "运行记录", systemImage: "clock.arrow.circlepath")
-            }
-            .disabled(runs.isEmpty)
+            )
 
             if let selectedRun {
                 StatusPill(selectedRun.status.label, color: selectedRun.status.color, icon: selectedRun.status.icon)

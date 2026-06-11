@@ -236,12 +236,15 @@ private struct AppRow: View {
             }
             .buttonStyle(.plain)
             .disabled(killing)
-            .confirmationDialog("确定要终止 \(app.name)？", isPresented: $showConfirm) {
-                Button("终止 (SIGTERM)", role: .destructive) { killApp(force: false) }
-                Button("强制终止 (SIGKILL)", role: .destructive) { killApp(force: true) }
-                Button("取消", role: .cancel) {}
-            }
         }
+        .ltConfirmationDialog(
+            "确定要终止 \(app.name)？",
+            isPresented: $showConfirm,
+            actions: [
+                LTDialogAction("终止 (SIGTERM)", role: .destructive) { killApp(force: false) },
+                LTDialogAction("强制终止 (SIGKILL)", role: .destructive) { killApp(force: true) }
+            ]
+        )
         .padding(.horizontal, 12)
         .frame(minHeight: 48)
         .background(Theme.raisedBackground)
@@ -327,14 +330,6 @@ private struct ProcessRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("在 LazyTool 启动新的托管会话")
-                .confirmationDialog("在 LazyTool 重新托管？", isPresented: $showHostPrompt) {
-                    Button("启动托管会话") {
-                        onHostAgentProcess?(process)
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("这会用同一项目目录启动新的托管会话，不会迁移或接管当前外部进程。")
-                }
             }
             Button {
                 showConfirm = true
@@ -346,12 +341,25 @@ private struct ProcessRow: View {
             }
             .buttonStyle(.plain)
             .disabled(killing)
-            .confirmationDialog("确定要终止 \(process.name)？", isPresented: $showConfirm) {
-                Button("终止 (SIGTERM)", role: .destructive) { killProcess(force: false) }
-                Button("强制终止 (SIGKILL)", role: .destructive) { killProcess(force: true) }
-                Button("取消", role: .cancel) {}
-            }
         }
+        .ltConfirmationDialog(
+            "在 LazyTool 重新托管？",
+            isPresented: $showHostPrompt,
+            message: "这会用同一项目目录启动新的托管会话，不会迁移或接管当前外部进程。",
+            actions: [
+                LTDialogAction("启动托管会话") {
+                    onHostAgentProcess?(process)
+                }
+            ]
+        )
+        .ltConfirmationDialog(
+            "确定要终止 \(process.name)？",
+            isPresented: $showConfirm,
+            actions: [
+                LTDialogAction("终止 (SIGTERM)", role: .destructive) { killProcess(force: false) },
+                LTDialogAction("强制终止 (SIGKILL)", role: .destructive) { killProcess(force: true) }
+            ]
+        )
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Theme.raisedBackground)

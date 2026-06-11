@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 
 struct AgentLibrarySettingsView: View {
     let apiClient: APIClient
@@ -37,23 +36,22 @@ struct AgentLibrarySettingsView: View {
         .task {
             await loadAgents()
         }
-        .confirmationDialog(
+        .ltConfirmationDialog(
             "删除自定义 Agent？",
             isPresented: Binding(
                 get: { pendingDelete != nil },
                 set: { if !$0 { pendingDelete = nil } }
             ),
-            presenting: pendingDelete
-        ) { agent in
-            Button("删除", role: .destructive) {
-                Task { await delete(agent) }
-            }
-            Button("取消", role: .cancel) {
-                pendingDelete = nil
-            }
-        } message: { agent in
-            Text("将删除“\(agent.name)”。已有讨论记录不会受影响。")
-        }
+            message: pendingDelete.map { "将删除“\($0.name)”。已有讨论记录不会受影响。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let agent = pendingDelete {
+                        Task { await delete(agent) }
+                    }
+                    pendingDelete = nil
+                }
+            ]
+        )
     }
 
     private var listPage: some View {
@@ -82,18 +80,7 @@ struct AgentLibrarySettingsView: View {
             statusMessages
 
             HStack(spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.textTertiary)
-                    TextField("搜索名称、职责、能力", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 32)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                LTSearchInput("搜索名称、职责、能力", text: $searchText)
                 .overlay {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Theme.separator, lineWidth: Theme.hairline)
@@ -170,12 +157,10 @@ struct AgentLibrarySettingsView: View {
                         .lineLimit(2)
                 }
                 Spacer()
-                Toggle("", isOn: Binding(
+                LTToggle(isOn: Binding(
                     get: { agent.enabled },
                     set: { enabled in Task { await setEnabled(agent, enabled: enabled) } }
                 ))
-                .labelsHidden()
-                .toggleStyle(.switch)
                 if agent.editable {
                     AgentLibraryButton(title: "编辑", icon: "pencil", style: .secondary) {
                         draft = AgentDraft(agent: agent)
@@ -455,12 +440,7 @@ struct AgentLibrarySettingsView: View {
     }
 
     private func selectAvatarImage() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        panel.allowedContentTypes = [.png, .jpeg]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = LTFilePanel.chooseImage() else { return }
         guard let image = NSImage(contentsOf: url),
               let dataURL = Self.avatarDataURL(from: image) else {
             errorMessage = "头像图片读取失败"
@@ -647,9 +627,7 @@ private struct AgentLibraryCard: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                Toggle("", isOn: Binding(get: { agent.enabled }, set: onToggle))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
+                LTToggle(isOn: Binding(get: { agent.enabled }, set: onToggle))
             }
 
             if !agent.capabilities.isEmpty {
@@ -786,18 +764,7 @@ private struct AgentLibraryTextField: View {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 12)
-                .frame(width: width, height: 34)
-                .frame(maxWidth: width == nil ? .infinity : nil)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput(placeholder, text: $text, width: width, height: 34)
         }
         .frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
     }
@@ -814,22 +781,7 @@ private struct AgentLibraryTextArea: View {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 11)
-                }
-                TextEditor(text: $text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-            }
-            .frame(minHeight: minHeight)
-            .background(Theme.raisedBackground)
+            LTTextArea(placeholder, text: $text, height: minHeight)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -843,30 +795,16 @@ private struct AgentLibraryFilterMenu: View {
     @Binding var selection: AgentLibraryFilter
 
     var body: some View {
-        Menu {
-            ForEach(AgentLibraryFilter.allCases) { filter in
-                Button(filter.rawValue) {
+        LTActionMenu(
+            selection.rawValue,
+            icon: "line.3.horizontal.decrease.circle",
+            width: 150,
+            actions: AgentLibraryFilter.allCases.map { filter in
+                LTMenuAction(filter.rawValue) {
                     selection = filter
                 }
             }
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 12, weight: .medium))
-                Text(selection.rawValue)
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .background(Theme.raisedBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.separator, lineWidth: Theme.hairline)
-            }
-        }
-        .menuStyle(.borderlessButton)
+        )
         .fixedSize()
     }
 }

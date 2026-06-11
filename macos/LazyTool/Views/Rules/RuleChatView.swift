@@ -47,10 +47,7 @@ public struct RuleChatView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            TextField("描述你想自动化的任务...", text: $viewModel.inputText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .onSubmit { viewModel.sendMessage() }
+            LTTextInput("描述你想自动化的任务...", text: $viewModel.inputText, onSubmit: { viewModel.sendMessage() })
             Button { viewModel.sendMessage() } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 22))

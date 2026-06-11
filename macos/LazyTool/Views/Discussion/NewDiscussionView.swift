@@ -418,28 +418,26 @@ public struct NewDiscussionView: View {
         let draft = agentModelDraft(for: agent)
         let models = modelChoices(for: draft.provider)
         return HStack(spacing: 8) {
-            DiscussionCompactMenu(
-                title: "Provider",
-                value: draft.provider.isEmpty ? "未配置" : providerDisplayName(draft.provider),
-                icon: "network"
-            ) {
-                ForEach(configuredProviders) { provider in
-                    Button(providerDisplayName(provider.name)) {
+            LTActionMenu(
+                draft.provider.isEmpty ? "Provider: 未配置" : "Provider: \(providerDisplayName(draft.provider))",
+                icon: "network",
+                width: 180,
+                actions: configuredProviders.map { provider in
+                    LTMenuAction(providerDisplayName(provider.name)) {
                         selectAgentProvider(agentID: agent.id, provider: provider)
                     }
                 }
-            }
-            DiscussionCompactMenu(
-                title: "模型",
-                value: draft.model.isEmpty ? "未配置" : draft.model,
-                icon: "cpu"
-            ) {
-                ForEach(models, id: \.self) { model in
-                    Button(model) {
+            )
+            LTActionMenu(
+                draft.model.isEmpty ? "模型: 未配置" : "模型: \(draft.model)",
+                icon: "cpu",
+                width: 200,
+                actions: models.map { model in
+                    LTMenuAction(model) {
                         updateAgentModel(agentID: agent.id, model: model)
                     }
                 }
-            }
+            )
             .disabled(draft.provider.isEmpty || models.isEmpty)
             DiscussionIconButton(icon: "antenna.radiowaves.left.and.right", help: "拉取模型") {
                 Task { await loadModels(for: draft.provider) }
@@ -722,17 +720,7 @@ public struct NewDiscussionView: View {
 
     private var roundInput: some View {
         HStack(spacing: 6) {
-            TextField("自定义", text: $maxRoundsText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .multilineTextAlignment(.center)
-                .frame(width: 54, height: 30)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(isCustomRound ? Theme.primary.opacity(0.24) : Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput("自定义", text: $maxRoundsText, width: 54, height: 30, alignment: .center)
                 .onSubmit(normalizeRoundInput)
                 .onChange(of: maxRoundsText) { _, newValue in
                     let filtered = newValue.filter(\.isNumber)
@@ -745,9 +733,7 @@ public struct NewDiscussionView: View {
                     }
                 }
                 .help("自定义轮次，范围 2-8")
-            Stepper("", value: $maxRounds, in: DiscussionRoundSelection.minimum...DiscussionRoundSelection.maximum)
-                .labelsHidden()
-                .frame(width: 48)
+            LTStepper(value: $maxRounds, in: DiscussionRoundSelection.minimum...DiscussionRoundSelection.maximum, width: 48)
                 .onChange(of: maxRounds) { _, newValue in
                     maxRoundsText = "\(DiscussionRoundSelection.normalized(newValue))"
                 }
@@ -936,18 +922,7 @@ private struct DiscussionTextField: View {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            TextField(placeholder, text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 12)
-                .frame(width: width, height: 34)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput(placeholder, text: $text, width: width, height: 34)
         }
     }
 }
@@ -963,27 +938,7 @@ private struct DiscussionTextArea: View {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(placeholder)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 11)
-                }
-                TextEditor(text: $text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-            }
-            .frame(minHeight: minHeight)
-            .background(Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.separator, lineWidth: Theme.hairline)
-            }
+            LTTextArea(placeholder, text: $text, height: minHeight)
         }
     }
 }
@@ -1018,53 +973,6 @@ private struct DiscussionProviderButton: View {
             }
         }
         .buttonStyle(.plain)
-    }
-}
-
-private struct DiscussionCompactMenu<Content: View>: View {
-    let title: String
-    let value: String
-    let icon: String
-    let content: () -> Content
-
-    init(title: String, value: String, icon: String, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.value = value
-        self.icon = icon
-        self.content = content
-    }
-
-    var body: some View {
-        Menu {
-            content()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textTertiary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(Theme.textTertiary)
-                    Text(value)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 38)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Theme.separator, lineWidth: Theme.hairline)
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .frame(minWidth: 110)
     }
 }
 

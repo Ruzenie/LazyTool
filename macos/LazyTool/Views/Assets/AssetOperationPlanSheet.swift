@@ -50,29 +50,21 @@ public struct AssetOperationPlanSheet: View {
                 .help("关闭")
             }
 
-            Picker("操作", selection: $operationType) {
-                Text("重命名").tag(AssetOperationType.rename)
-                Text("移动").tag(AssetOperationType.move)
-                Text("复制").tag(AssetOperationType.copy)
-                Text("删除").tag(AssetOperationType.delete)
-            }
-            .pickerStyle(.segmented)
+            LTSegmentedControl(
+                selection: $operationType,
+                options: [
+                    LTDropdownOption(.rename, title: "重命名"),
+                    LTDropdownOption(.move, title: "移动"),
+                    LTDropdownOption(.copy, title: "复制"),
+                    LTDropdownOption(.delete, title: "删除")
+                ]
+            )
 
             VStack(alignment: .leading, spacing: 7) {
                 Text(operationType == .delete ? "目标路径（删除可留空）" : "目标路径")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
-                TextField("输入目标路径", text: $targetPath)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(Theme.raisedBackground)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Theme.separator, lineWidth: Theme.hairline)
-                    }
+                LTTextInput("输入目标路径", text: $targetPath, height: 34)
             }
 
             if let asset {

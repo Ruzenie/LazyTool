@@ -214,25 +214,7 @@ struct StyledTextInput: View {
                 }
             }
             Spacer(minLength: 16)
-            Group {
-                if isSecure {
-                    SecureField(placeholder, text: $text)
-                } else {
-                    TextField(placeholder, text: $text)
-                }
-            }
-            .textFieldStyle(.plain)
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.textPrimary)
-            .padding(.horizontal, 12)
-            .frame(width: width, height: 32)
-            .background(isDisabled ? Theme.hoverBackground : Theme.raisedBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Theme.separator, lineWidth: Theme.hairline)
-            }
-            .disabled(isDisabled)
+            LTTextInput(placeholder, text: $text, isSecure: isSecure, width: width, height: 32, isDisabled: isDisabled)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -245,27 +227,7 @@ struct StyledTextArea: View {
     @Binding var text: String
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(placeholder)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 11)
-            }
-            TextEditor(text: $text)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-        }
-        .frame(minHeight: 86)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
+        LTTextArea(placeholder, text: $text, height: 86)
     }
 }
 
@@ -295,10 +257,7 @@ struct ResearchBudgetStepper: View {
                 .foregroundStyle(Theme.primary)
                 .frame(minWidth: 50, alignment: .trailing)
 
-            Stepper("", value: $value, in: range, step: step)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 20)
+            LTStepper(value: $value, in: range, step: step, width: 44, height: 24)
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)

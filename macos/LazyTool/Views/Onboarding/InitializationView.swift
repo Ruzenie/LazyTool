@@ -284,18 +284,7 @@ public struct InitializationView: View {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .frame(width: width)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput(placeholder, text: text, width: width, height: 34)
         }
         .frame(maxWidth: width == nil ? .infinity : width, alignment: .leading)
     }
@@ -305,17 +294,7 @@ public struct InitializationView: View {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
-            SecureField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput(placeholder, text: text, isSecure: true, height: 34)
         }
     }
 

@@ -41,69 +41,63 @@ public struct MainWindowView: View {
             Theme.workspace
                 .ignoresSafeArea()
         }
-        .confirmationDialog(
+        .ltConfirmationDialog(
             "删除聊天记录？",
             isPresented: agentSessionDeletionConfirmation,
-            presenting: pendingAgentSessionDeletion
-        ) { session in
-            Button("删除", role: .destructive) {
-                appState.agentVM.deleteSession(session.id)
-                pendingAgentSessionDeletion = nil
-            }
-            Button("取消", role: .cancel) {
-                pendingAgentSessionDeletion = nil
-            }
-        } message: { session in
-            Text("将删除“\(session.title)”及其中的全部消息。")
-        }
-        .confirmationDialog(
+            message: pendingAgentSessionDeletion.map { "将删除“\($0.title)”及其中的全部消息。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let session = pendingAgentSessionDeletion {
+                        appState.agentVM.deleteSession(session.id)
+                    }
+                    pendingAgentSessionDeletion = nil
+                }
+            ]
+        )
+        .ltConfirmationDialog(
             "删除讨论？",
             isPresented: discussionDeletionConfirmation,
-            presenting: pendingDiscussionDeletion
-        ) { discussion in
-            Button("删除", role: .destructive) {
-                appState.discussionVM.deleteDiscussion(discussion.id)
-                pendingDiscussionDeletion = nil
-            }
-            Button("取消", role: .cancel) {
-                pendingDiscussionDeletion = nil
-            }
-        } message: { discussion in
-            Text("将删除“\(discussion.topic)”及其中的全部讨论记录和方案总结。")
-        }
-        .confirmationDialog(
+            message: pendingDiscussionDeletion.map { "将删除“\($0.topic)”及其中的全部讨论记录和方案总结。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let discussion = pendingDiscussionDeletion {
+                        appState.discussionVM.deleteDiscussion(discussion.id)
+                    }
+                    pendingDiscussionDeletion = nil
+                }
+            ]
+        )
+        .ltConfirmationDialog(
             "删除工作流？",
             isPresented: workflowDeletionConfirmation,
-            presenting: pendingWorkflowDeletion
-        ) { workflow in
-            Button("删除", role: .destructive) {
-                Task {
-                    await appState.workflowVM.deleteWorkflow(id: workflow.id)
+            message: pendingWorkflowDeletion.map { "将删除“\($0.name)”及其中的全部节点配置。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let workflow = pendingWorkflowDeletion {
+                        Task { await appState.workflowVM.deleteWorkflow(id: workflow.id) }
+                    }
                     pendingWorkflowDeletion = nil
                 }
-            }
-            Button("取消", role: .cancel) {
-                pendingWorkflowDeletion = nil
-            }
-        } message: { workflow in
-            Text("将删除“\(workflow.name)”及其中的全部节点配置。")
-        }
-        .sheet(item: $workflowBeingEdited) { workflow in
-            WorkflowEditSheet(
-                workflow: workflow,
-                onSave: { name, description in
-                    appState.workflowVM.selectWorkflow(workflow.id)
-                    appState.workflowVM.updateSelectedWorkflowName(name)
-                    appState.workflowVM.updateSelectedWorkflowDescription(description)
-                    workflowBeingEdited = nil
-                    Task {
-                        await appState.workflowVM.saveSelectedWorkflow()
+            ]
+        )
+        .ltModal(isPresented: workflowEditPresentation, width: 420) {
+            if let workflow = workflowBeingEdited {
+                WorkflowEditSheet(
+                    workflow: workflow,
+                    onSave: { name, description in
+                        appState.workflowVM.selectWorkflow(workflow.id)
+                        appState.workflowVM.updateSelectedWorkflowName(name)
+                        appState.workflowVM.updateSelectedWorkflowDescription(description)
+                        workflowBeingEdited = nil
+                        Task {
+                            await appState.workflowVM.saveSelectedWorkflow()
+                        }
+                    },
+                    onCancel: {
+                        workflowBeingEdited = nil
                     }
-                },
-                onCancel: {
-                    workflowBeingEdited = nil
-                }
-            )
+                )
+            }
         }
     }
 
@@ -135,6 +129,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingWorkflowDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var workflowEditPresentation: Binding<Bool> {
+        Binding(
+            get: { workflowBeingEdited != nil },
+            set: { isPresented in
+                if !isPresented {
+                    workflowBeingEdited = nil
                 }
             }
         )
@@ -1025,11 +1030,8 @@ private struct AgentSessionListItem: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     if isRenaming {
-                        TextField("会话名称", text: $draftTitle)
-                            .textFieldStyle(.plain)
+                        LTTextInput("会话名称", text: $draftTitle, height: 24, onSubmit: commitRename)
                             .font(Theme.rowTitleFont())
-                            .foregroundStyle(Theme.textPrimary)
-                            .onSubmit(commitRename)
                     } else {
                         Text(session.title)
                             .font(Theme.rowTitleFont())

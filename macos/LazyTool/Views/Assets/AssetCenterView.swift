@@ -26,7 +26,7 @@ public struct AssetCenterView: View {
         .onChange(of: viewModel.selectedAssetID) { _, _ in
             Task { await viewModel.loadSelectedAssetDetail() }
         }
-        .sheet(isPresented: $isPlanSheetPresented) {
+        .ltModal(isPresented: $isPlanSheetPresented, width: 460) {
             AssetOperationPlanSheet(
                 asset: viewModel.selectedAsset,
                 operationType: $planType,
@@ -53,37 +53,18 @@ public struct AssetCenterView: View {
                 .font(Theme.sectionTitleFont())
                 .foregroundStyle(Theme.textPrimary)
 
-            Picker("类型", selection: $newSourceType) {
-                Text("托管资产").tag(AssetSourceType.generated)
-                Text("手动导入").tag(AssetSourceType.manualImport)
-                Text("监控目录").tag(AssetSourceType.watchedFolder)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            LTSegmentedControl(
+                selection: $newSourceType,
+                options: [
+                    LTDropdownOption(.generated, title: "托管资产"),
+                    LTDropdownOption(.manualImport, title: "手动导入"),
+                    LTDropdownOption(.watchedFolder, title: "监控目录")
+                ]
+            )
 
-            TextField("名称", text: $newSourceTitle)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput("名称", text: $newSourceTitle)
 
-            TextField("跨平台路径，例如 /home/me/Downloads 或 D:\\Work", text: $newSourcePath)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput("跨平台路径，例如 /home/me/Downloads 或 D:\\Work", text: $newSourcePath)
 
             Button {
                 Task {
@@ -121,14 +102,11 @@ public struct AssetCenterView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         assetHeader(asset)
-                        Picker("视图", selection: $selectedTab) {
-                            ForEach(AssetCenterTab.allCases) { tab in
-                                Text(tab.title).tag(tab)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 360)
-                        .labelsHidden()
+                        LTSegmentedControl(
+                            selection: $selectedTab,
+                            options: AssetCenterTab.allCases.map { LTDropdownOption($0, title: $0.title) },
+                            width: 360
+                        )
 
                         switch selectedTab {
                         case .overview:
@@ -158,53 +136,42 @@ public struct AssetCenterView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
-            Picker("来源", selection: $viewModel.filters.sourceID) {
-                Text("全部来源").tag("")
-                ForEach(viewModel.sources) { source in
-                    Text(source.title).tag(source.id)
-                }
-            }
-            .frame(width: 150)
-            .onChange(of: viewModel.filters.sourceID) { _, _ in
+            LTDropdown(
+                "来源",
+                selection: $viewModel.filters.sourceID,
+                options: [LTDropdownOption("", title: "全部来源")] + viewModel.sources.map {
+                    LTDropdownOption($0.id, title: $0.title, subtitle: $0.path, icon: sourceIcon($0.type))
+                },
+                width: 150
+            ) {
                 viewModel.selectFirstVisibleAssetIfNeeded()
             }
 
-            Picker("类型", selection: $viewModel.filters.kind) {
-                Text("全部类型").tag(Optional<AssetKind>.none)
-                ForEach(AssetKind.allCases, id: \.self) { kind in
-                    Text(kindTitle(kind)).tag(Optional(kind))
-                }
-            }
-            .frame(width: 150)
-            .onChange(of: viewModel.filters.kind) { _, _ in
+            LTDropdown(
+                "类型",
+                selection: $viewModel.filters.kind,
+                options: [LTDropdownOption(Optional<AssetKind>.none, title: "全部类型")] + AssetKind.allCases.map {
+                    LTDropdownOption(Optional($0), title: kindTitle($0), icon: kindIcon($0))
+                },
+                width: 150
+            ) {
                 viewModel.selectFirstVisibleAssetIfNeeded()
             }
 
-            Picker("状态", selection: $viewModel.filters.status) {
-                Text("全部状态").tag(Optional<AssetStatus>.none)
-                ForEach(AssetStatus.allCases, id: \.self) { status in
-                    Text(statusTitle(status)).tag(Optional(status))
-                }
-            }
-            .frame(width: 150)
-            .onChange(of: viewModel.filters.status) { _, _ in
+            LTDropdown(
+                "状态",
+                selection: $viewModel.filters.status,
+                options: [LTDropdownOption(Optional<AssetStatus>.none, title: "全部状态")] + AssetStatus.allCases.map {
+                    LTDropdownOption(Optional($0), title: statusTitle($0))
+                },
+                width: 150
+            ) {
                 viewModel.selectFirstVisibleAssetIfNeeded()
             }
 
-            TextField("扩展名", text: $viewModel.filters.extensionName)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .padding(.horizontal, 10)
-                .frame(width: 96, height: 30)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
-                .onSubmit {
-                    viewModel.selectFirstVisibleAssetIfNeeded()
-                }
+            LTTextInput("扩展名", text: $viewModel.filters.extensionName, width: 96) {
+                viewModel.selectFirstVisibleAssetIfNeeded()
+            }
 
             Button {
                 viewModel.clearFilters()
@@ -221,33 +188,25 @@ public struct AssetCenterView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .popover(isPresented: $isSourceFormPresented, arrowEdge: .bottom) {
+            .ltPopover(isPresented: $isSourceFormPresented, alignment: .topLeading) {
                 sourceCreateForm
                     .frame(width: 300)
                     .padding(12)
             }
 
-            Menu {
-                if let source = selectedFilterSource {
-                    Button {
+            LTActionMenu(
+                "来源操作",
+                actions: [
+                    LTMenuAction("扫描来源", icon: "arrow.clockwise", isEnabled: selectedFilterSource != nil) {
+                        guard let source = selectedFilterSource else { return }
                         Task { await viewModel.scanSource(id: source.id) }
-                    } label: {
-                        Label("扫描来源", systemImage: "arrow.clockwise")
-                    }
-                    Button(role: .destructive) {
+                    },
+                    LTMenuAction("删除来源", icon: "trash", role: .destructive, isEnabled: selectedFilterSource != nil) {
+                        guard let source = selectedFilterSource else { return }
                         Task { await viewModel.deleteSource(id: source.id) }
-                    } label: {
-                        Label("删除来源", systemImage: "trash")
                     }
-                } else {
-                    Text("选择来源后可管理")
-                }
-            } label: {
-                Label("来源操作", systemImage: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .controlSize(.small)
-            .disabled(selectedFilterSource == nil)
+                ]
+            )
 
             Spacer(minLength: 0)
 

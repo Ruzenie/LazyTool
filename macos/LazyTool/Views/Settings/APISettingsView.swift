@@ -376,18 +376,7 @@ struct APISettingsView: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textTertiary)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 11)
-                .frame(height: 32)
-                .background(Theme.raisedBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            LTTextInput(placeholder, text: text, height: 32)
         }
     }
 

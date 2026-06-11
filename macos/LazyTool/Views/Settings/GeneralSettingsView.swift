@@ -14,9 +14,7 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             settingsPanel("应用") {
                 settingsRow("开机自启动", detail: "登录 macOS 时自动启动") {
-                    Toggle("", isOn: $launchAtLogin)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+                    LTToggle(isOn: $launchAtLogin)
                 }
             }
 

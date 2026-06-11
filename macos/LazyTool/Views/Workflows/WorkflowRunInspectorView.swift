@@ -28,13 +28,12 @@ public struct WorkflowRunInspectorView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
 
-            Picker("", selection: $selectedTab) {
-                ForEach(WorkflowRunInspectorTab.allCases) { tab in
-                    Text(tab.title).tag(tab)
+            LTSegmentedControl(
+                selection: $selectedTab,
+                options: WorkflowRunInspectorTab.allCases.map {
+                    LTDropdownOption($0, title: $0.title)
                 }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
+            )
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
 
@@ -120,17 +119,7 @@ public struct WorkflowRunInspectorView: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Theme.textTertiary)
 
-                    TextEditor(text: $resumeComment)
-                        .font(.system(size: 12))
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 72)
-                        .padding(6)
-                        .background(Theme.workspace.opacity(0.72))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Theme.separator.opacity(0.86), lineWidth: Theme.hairline)
-                        }
+                    LTTextArea("备注", text: $resumeComment, height: 72)
 
                     HStack(spacing: 8) {
                         Button(role: .destructive) {

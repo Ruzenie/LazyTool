@@ -410,15 +410,8 @@ public struct AgentHomeView: View {
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 12) {
-                TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
-                    .padding(.leading, 2)
-                    .padding(.vertical, 8)
+                LTTextInput("让 LazyTool 做什么", text: draftBinding, axis: .vertical, height: 36, onSubmit: send)
                     .focused($isInputFocused)
-                    .onSubmit(send)
 
                 Button(action: inputButtonAction) {
                     Image(systemName: isInputBusy ? "stop.fill" : "paperplane.fill")
@@ -1561,12 +1554,10 @@ private struct AgentMediaDownloadButton: View {
     }
 
     private func chooseDestination() -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "保存媒体"
-        panel.prompt = "保存"
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = AppAgentMediaDownload.suggestedFilename(for: media)
-        return panel.runModal() == .OK ? panel.url : nil
+        LTFilePanel.saveDestination(
+            title: "保存媒体",
+            suggestedFilename: AppAgentMediaDownload.suggestedFilename(for: media)
+        )
     }
 }
 
@@ -2007,17 +1998,16 @@ private struct AgentMessageBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
-        .confirmationDialog(
+        .ltConfirmationDialog(
             deleteConfirmation.title,
-            isPresented: $isDeleteConfirmationVisible
-        ) {
-            Button(deleteConfirmation.destructiveTitle, role: .destructive) {
-                onDeleteMessage(message.id)
-            }
-            Button(deleteConfirmation.cancelTitle, role: .cancel) {}
-        } message: {
-            Text(deleteConfirmation.message)
-        }
+            isPresented: $isDeleteConfirmationVisible,
+            message: deleteConfirmation.message,
+            actions: [
+                LTDialogAction(deleteConfirmation.destructiveTitle, role: .destructive) {
+                    onDeleteMessage(message.id)
+                }
+            ]
+        )
     }
 
     private var shouldShowMessageActions: Bool {
@@ -3200,12 +3190,7 @@ private struct AutomationActionCard: View {
             }
 
             if showsWhitelistToggle {
-                Toggle(isOn: $rememberForLowRisk) {
-                    Text("记住低风险授权")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .toggleStyle(.checkbox)
+                LTToggle("记住低风险授权", isOn: $rememberForLowRisk)
             }
 
             if let button = actionButton {

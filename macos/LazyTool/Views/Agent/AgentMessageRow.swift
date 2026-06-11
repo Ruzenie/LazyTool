@@ -95,7 +95,7 @@ struct AgentMessageRow: View {
     }
 
     private var toolResultCard: some View {
-        DisclosureGroup {
+        LTDisclosure {
             Text(message.text ?? "")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(Theme.textSecondary)

@@ -46,14 +46,16 @@ public struct HostedAgentSessionsView: View {
         .task(id: commandSuggestionContext) {
             await loadCommandSuggestionsForCurrentContext()
         }
-        .confirmationDialog("移除托管会话？", isPresented: $isRemoveConfirmationVisible) {
-            Button("移除", role: .destructive) {
-                Task { await viewModel.removeSelectedSession() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只会从 LazyTool 的会话列表移除记录，不会删除项目文件。")
-        }
+        .ltConfirmationDialog(
+            "移除托管会话？",
+            isPresented: $isRemoveConfirmationVisible,
+            message: "只会从 LazyTool 的会话列表移除记录，不会删除项目文件。",
+            actions: [
+                LTDialogAction("移除", role: .destructive) {
+                    Task { await viewModel.removeSelectedSession() }
+                }
+            ]
+        )
     }
 
     private var header: some View {
@@ -122,13 +124,14 @@ public struct HostedAgentSessionsView: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("", selection: $viewModel.selectedExecutor) {
-                            Text("Codex").tag("codex")
-                            Text("Claude Code").tag("claude-code")
-                            Text("OpenCode").tag("opencode")
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
+                        LTSegmentedControl(
+                            selection: $viewModel.selectedExecutor,
+                            options: [
+                                LTDropdownOption("codex", title: "Codex"),
+                                LTDropdownOption("claude-code", title: "Claude Code"),
+                                LTDropdownOption("opencode", title: "OpenCode")
+                            ]
+                        )
                     }
 
                     HStack(spacing: 10) {
@@ -137,12 +140,13 @@ public struct HostedAgentSessionsView: View {
                             .foregroundStyle(Theme.textSecondary)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("", selection: $viewModel.selectedMode) {
-                            Text("对话").tag(HostedAgentSession.SessionMode.headless)
-                            Text("终端").tag(HostedAgentSession.SessionMode.terminal)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
+                        LTSegmentedControl(
+                            selection: $viewModel.selectedMode,
+                            options: [
+                                LTDropdownOption(.headless, title: "对话"),
+                                LTDropdownOption(.terminal, title: "终端")
+                            ]
+                        )
                     }
                     Text(viewModel.selectedMode == .headless
                          ? "结构化对话:消息气泡 + 工具卡片,适合日常任务。"
@@ -152,13 +156,7 @@ public struct HostedAgentSessionsView: View {
 
                     DirectoryPickerField("项目目录，例如 /Users/me/code/project", path: $viewModel.draftWorkdir)
 
-                    TextField("初始指令", text: $viewModel.draftPrompt, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .lineLimit(3...6)
-                        .padding(10)
-                        .background(Theme.raisedBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+                    LTTextArea("初始指令", text: $viewModel.draftPrompt, height: 84)
 
                     Button {
                         Task { await viewModel.startSession() }
@@ -227,14 +225,12 @@ public struct HostedAgentSessionsView: View {
                             .disabled(!session.isRunning)
                         }
 
-                        TextField(session.mode == .headless ? "输入消息，回车发送给助手" : "发送给当前会话", text: $viewModel.inputText, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .lineLimit(2...5)
-                            .padding(10)
-                            .background(Theme.raisedBackground)
-                            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-                            .disabled(!session.acceptsInput)
+                        LTTextArea(
+                            session.mode == .headless ? "输入消息，回车发送给助手" : "发送给当前会话",
+                            text: $viewModel.inputText,
+                            height: 76,
+                            isDisabled: !session.acceptsInput
+                        )
 
                         // Slash-command suggestions are TUI-only concepts (built-in
                         // commands like /plugin, plus file-backed templates the TUI
