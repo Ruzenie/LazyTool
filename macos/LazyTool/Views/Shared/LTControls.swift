@@ -688,6 +688,9 @@ enum LTWindowOverlayPlacement {
     static let usesSeparateOverlayWindow = false
     static let usesTitledChildWindow = false
     static let fillsTitlebarSafeArea = true
+    static let forwardsOverlayDragToParentWindow = false
+    static let consumesBackgroundScrollAndGestures = true
+    static let consumesBackgroundDragEvents = true
 }
 
 private struct LTWindowOverlayModifier<OverlayContent: View>: ViewModifier {
@@ -744,7 +747,6 @@ private struct LTWindowOverlayHost<OverlayContent: View>: NSViewRepresentable {
             if self.window !== window || self.parentView !== parentView || hostingView == nil {
                 removeOverlay()
                 let host = LTWindowOverlayHostingView(rootView: rootView)
-                host.parentWindow = window
                 host.frame = parentView.bounds
                 host.autoresizingMask = [.width, .height]
                 host.translatesAutoresizingMaskIntoConstraints = true
@@ -810,33 +812,50 @@ private struct LTWindowOverlayHost<OverlayContent: View>: NSViewRepresentable {
     }
 }
 
-private final class LTWindowOverlayHostingView: NSHostingView<AnyView> {
-    weak var parentWindow: NSWindow?
-    private var initialMouseLocation: NSPoint?
+final class LTWindowOverlayHostingView: NSHostingView<AnyView> {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard bounds.contains(point) else { return nil }
+        return super.hitTest(point) ?? self
+    }
 
-    override func mouseDown(with event: NSEvent) {
-        initialMouseLocation = event.locationInWindow
-        super.mouseDown(with: event)
+    override func scrollWheel(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.scrollWheel(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard dragStarted(from: initialMouseLocation, to: event.locationInWindow) else {
-            super.mouseDragged(with: event)
-            return
-        }
-        parentWindow?.performDrag(with: event)
+        if eventTargetsOverlayBackground(event) { return }
+        super.mouseDragged(with: event)
     }
 
-    override func mouseUp(with event: NSEvent) {
-        initialMouseLocation = nil
-        super.mouseUp(with: event)
+    override func rightMouseDragged(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.rightMouseDragged(with: event)
     }
 
-    private func dragStarted(from start: NSPoint?, to current: NSPoint) -> Bool {
-        guard let start else { return false }
-        let dx = current.x - start.x
-        let dy = current.y - start.y
-        return hypot(dx, dy) > 3
+    override func otherMouseDragged(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.otherMouseDragged(with: event)
+    }
+
+    override func magnify(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.magnify(with: event)
+    }
+
+    override func rotate(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.rotate(with: event)
+    }
+
+    override func swipe(with event: NSEvent) {
+        if eventTargetsOverlayBackground(event) { return }
+        super.swipe(with: event)
+    }
+
+    private func eventTargetsOverlayBackground(_ event: NSEvent) -> Bool {
+        let point = convert(event.locationInWindow, from: nil)
+        return hitTest(point) === self
     }
 }
 
