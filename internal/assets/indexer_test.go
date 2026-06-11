@@ -57,7 +57,11 @@ func TestIndexerScansWatchedFolderIdempotently(t *testing.T) {
 		t.Fatalf("expected one image asset, got total=%d assets=%#v", assets.Total, assets.Assets)
 	}
 	asset := assets.Assets[0]
-	if asset.Title != "hero.png" || asset.OriginalPath != heroPath {
+	canonicalHeroPath, err := filepath.EvalSymlinks(heroPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asset.Title != "hero.png" || asset.OriginalPath != canonicalHeroPath {
 		t.Fatalf("unexpected indexed asset: %#v", asset)
 	}
 }
@@ -166,6 +170,59 @@ func TestScanSourceReturnsCanceledContext(t *testing.T) {
 	}
 }
 
+func TestScanSourceCanceledBeforeDBRead(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, Options{})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := service.ScanSource(ctx, "any-source"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled before source lookup, got %v", err)
+	}
+}
+
+func TestUpsertSourceRejectsInvalidWatchedFolderPaths(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Options{})
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{name: "relative", path: "relative/path"},
+		{name: "nonexistent", path: filepath.Join(t.TempDir(), "missing")},
+		{name: "file", path: filepath.Join(t.TempDir(), "asset.txt")},
+	}
+	if err := os.WriteFile(cases[2].path, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := service.UpsertSource(ctx, Source{
+				Type:  SourceTypeWatchedFolder,
+				Title: "Invalid",
+				Path:  tc.path,
+			})
+			if err == nil {
+				t.Fatalf("expected invalid watched folder path %q to be rejected", tc.path)
+			}
+		})
+	}
+}
+
 func TestIndexerMarksMissingWatchedFolderAsset(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
@@ -214,5 +271,117 @@ func TestIndexerMarksMissingWatchedFolderAsset(t *testing.T) {
 	}
 	if missing.Assets[0].Title != "brief.md" {
 		t.Fatalf("unexpected missing asset: %#v", missing.Assets[0])
+	}
+}
+
+func TestScanMissingWatchedFolderRootDoesNotMarkAssetsMissing(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	notePath := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(notePath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Options{})
+
+	source, err := service.UpsertSource(ctx, Source{
+		Type:    SourceTypeWatchedFolder,
+		Title:   "Notes",
+		Path:    root,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanSource(ctx, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.ScanSource(ctx, source.ID); err == nil {
+		t.Fatal("expected missing watched folder root scan to return an error")
+	}
+
+	available, err := service.ListAssets(ctx, AssetFilters{Status: AssetStatusAvailable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if available.Total != 1 || len(available.Assets) != 1 {
+		t.Fatalf("expected existing asset to remain available, got total=%d assets=%#v", available.Total, available.Assets)
+	}
+	if available.Assets[0].Title != "note.txt" {
+		t.Fatalf("unexpected available asset: %#v", available.Assets[0])
+	}
+
+	missing, err := service.ListAssets(ctx, AssetFilters{Status: AssetStatusMissing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.Total != 0 {
+		t.Fatalf("expected no missing assets after root scan error, got total=%d assets=%#v", missing.Total, missing.Assets)
+	}
+}
+
+func TestScanHashErrorDoesNotMarkAssetMissing(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	notePath := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(notePath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Options{})
+
+	source, err := service.UpsertSource(ctx, Source{
+		Type:    SourceTypeWatchedFolder,
+		Title:   "Notes",
+		Path:    root,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanSource(ctx, source.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	canonicalNotePath, err := filepath.EvalSymlinks(notePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(canonicalNotePath, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(canonicalNotePath, 0o644)
+	if _, err := hashFile(ctx, canonicalNotePath); err == nil {
+		t.Skip("file permissions do not prevent reads in this environment")
+	}
+
+	result, err := service.ScanSource(ctx, source.ID)
+	if err == nil {
+		t.Fatal("expected hash error from unreadable file")
+	}
+	if result.MissingAssets != 0 {
+		t.Fatalf("expected hash error scan not to mark missing assets, got %#v", result)
+	}
+
+	available, err := service.ListAssets(ctx, AssetFilters{Status: AssetStatusAvailable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if available.Total != 1 || len(available.Assets) != 1 {
+		t.Fatalf("expected unreadable asset to remain available, got total=%d assets=%#v", available.Total, available.Assets)
 	}
 }

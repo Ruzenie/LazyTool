@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"os"
@@ -23,6 +25,11 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 	root := filepath.Clean(source.Path)
 	seen := map[string]struct{}{}
 	result := ScanResult{}
+	var scanErr error
+
+	if err := preflightWatchedFolderRoot(root); err != nil {
+		return result, err
+	}
 
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -30,8 +37,10 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 		}
 		if walkErr != nil {
 			if entry != nil && entry.IsDir() {
+				scanErr = errors.Join(scanErr, fmt.Errorf("scan directory %s: %w", path, walkErr))
 				return filepath.SkipDir
 			}
+			scanErr = errors.Join(scanErr, fmt.Errorf("scan path %s: %w", path, walkErr))
 			return nil
 		}
 		name := entry.Name()
@@ -48,17 +57,23 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 			return nil
 		}
 		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		if err != nil {
+			scanErr = errors.Join(scanErr, fmt.Errorf("stat file %s: %w", path, err))
 			return nil
 		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		uri := fileURI(path)
 		hash, err := hashFile(ctx, path)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr
 			}
+			seen[uri] = struct{}{}
+			scanErr = errors.Join(scanErr, fmt.Errorf("hash file %s: %w", path, err))
 			return nil
 		}
-		uri := fileURI(path)
 		seen[uri] = struct{}{}
 		existing, ok, err := i.store.AssetBySourceURI(ctx, source.ID, uri)
 		if err != nil {
@@ -68,6 +83,9 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 			result.SkippedAssets++
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := i.store.UpsertAsset(assetFromFile(source, root, path, info, hash)); err != nil {
 			return err
 		}
@@ -76,6 +94,9 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 	})
 	if err != nil {
 		return result, err
+	}
+	if scanErr != nil {
+		return result, scanErr
 	}
 
 	assets, err := i.store.ListAssetsBySource(ctx, source.ID)
@@ -95,6 +116,20 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 		result.MissingAssets++
 	}
 	return result, nil
+}
+
+func preflightWatchedFolderRoot(root string) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		return fmt.Errorf("stat watched folder root: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("watched folder root is not a directory: %s", root)
+	}
+	if _, err := os.ReadDir(root); err != nil {
+		return fmt.Errorf("read watched folder root: %w", err)
+	}
+	return nil
 }
 
 func assetFromFile(source Source, root, path string, info os.FileInfo, hash string) Asset {

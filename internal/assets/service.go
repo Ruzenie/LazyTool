@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -36,6 +39,13 @@ func (s *Service) UpsertSource(ctx context.Context, source Source) (Source, erro
 	}
 	if source.Type == SourceTypeWatchedFolder && source.Path == "" {
 		return Source{}, errors.New("watched folder path is required")
+	}
+	if source.Type == SourceTypeWatchedFolder {
+		path, err := validateWatchedFolderPath(source.Path)
+		if err != nil {
+			return Source{}, err
+		}
+		source.Path = path
 	}
 	isNewSource := source.ID == ""
 	if isNewSource && !source.Enabled {
@@ -85,14 +95,14 @@ func (s *Service) GetAsset(ctx context.Context, id string) (AssetDetail, error) 
 }
 
 func (s *Service) ScanSource(ctx context.Context, sourceID string) (ScanResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ScanResult{}, err
+	}
 	source, err := s.store.GetSource(sourceID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScanResult{}, errors.New("source not found")
 	}
 	if err != nil {
-		return ScanResult{}, err
-	}
-	if err := ctx.Err(); err != nil {
 		return ScanResult{}, err
 	}
 	if !source.Enabled {
@@ -102,4 +112,29 @@ func (s *Service) ScanSource(ctx context.Context, sourceID string) (ScanResult, 
 		return ScanResult{}, nil
 	}
 	return s.indexer.ScanWatchedFolder(ctx, source)
+}
+
+func validateWatchedFolderPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", errors.New("watched folder path must be absolute")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve watched folder path: %w", err)
+	}
+	canonical, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("watched folder path does not exist: %s", abs)
+		}
+		return "", fmt.Errorf("resolve watched folder symlinks: %w", err)
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return "", fmt.Errorf("stat watched folder path: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("watched folder path is not a directory: %s", canonical)
+	}
+	return filepath.Clean(canonical), nil
 }
