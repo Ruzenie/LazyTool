@@ -18,12 +18,29 @@ type Service struct {
 }
 
 func NewService(store *Store, options Options) *Service {
+	options.DataDir = normalizeDataDir(options.DataDir)
 	return &Service{
 		store:      store,
 		options:    options,
 		indexer:    NewIndexer(store),
 		operations: NewOperationManager(store, InternalTrashAdapter{DataDir: options.DataDir}),
 	}
+}
+
+func normalizeDataDir(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+			path = filepath.Join(cacheDir, "LazyTool", "assets")
+		} else {
+			path = filepath.Join(os.TempDir(), "LazyTool", "assets")
+		}
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return filepath.Clean(abs)
 }
 
 func (s *Service) Store() *Store {

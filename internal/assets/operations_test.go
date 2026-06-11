@@ -237,6 +237,61 @@ func TestExecutorRejectsTargetCreatedAfterConfirmation(t *testing.T) {
 	}
 }
 
+func TestExecutorRejectsStalePlanWhenFileContentChanged(t *testing.T) {
+	ctx := context.Background()
+	service, _, asset, root := setupOperationService(t)
+	original := asset.OriginalPath
+	target := filepath.Join(root, "final.txt")
+
+	plan, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       asset.ID,
+			OperationType: OperationTypeRename,
+			TargetPath:    target,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ConfirmOperationPlan(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(original, []byte("changed content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	executed, err := service.ExecuteOperationPlan(ctx, plan.ID)
+	if err == nil {
+		t.Fatal("expected stale plan execution to fail")
+	}
+	if executed.Status != PlanStatusFailed {
+		t.Fatalf("expected failed plan, got %#v", executed)
+	}
+	if got, err := os.ReadFile(original); err != nil {
+		t.Fatalf("expected original file to remain: %v", err)
+	} else if string(got) != "changed content" {
+		t.Fatalf("expected changed original content to remain, got %q", got)
+	}
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected target path not to exist, got %v", err)
+	}
+
+	detail, err := service.GetAsset(ctx, asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Asset.OriginalPath != original {
+		t.Fatalf("expected original path %q, got %q", original, detail.Asset.OriginalPath)
+	}
+	if len(detail.Audit) != 1 {
+		t.Fatalf("expected one audit entry, got %#v", detail.Audit)
+	}
+	if detail.Audit[0].Status != "failed" || detail.Audit[0].Error == "" {
+		t.Fatalf("expected failed audit entry with error, got %#v", detail.Audit[0])
+	}
+}
+
 func TestExecutorDeletesToInternalTrash(t *testing.T) {
 	ctx := context.Background()
 	service, _, asset, _ := setupOperationService(t)
@@ -280,6 +335,72 @@ func TestExecutorDeletesToInternalTrash(t *testing.T) {
 	}
 	if _, err := os.Stat(detail.Asset.OriginalPath); err != nil {
 		t.Fatalf("expected trashed file to exist: %v", err)
+	}
+}
+
+func TestInternalTrashUsesAbsoluteFallbackDataDir(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "draft.txt")
+	if err := os.WriteFile(path, []byte("draft content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	service := NewService(store, Options{})
+	source, err := service.UpsertSource(ctx, Source{
+		Type:    SourceTypeWatchedFolder,
+		Title:   "Docs",
+		Path:    root,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ScanSource(ctx, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	assets, err := service.ListAssets(ctx, AssetFilters{SourceID: source.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(assets.Assets) != 1 {
+		t.Fatalf("expected one indexed asset, got %#v", assets)
+	}
+	asset := assets.Assets[0]
+	plan, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       asset.ID,
+			OperationType: OperationTypeDelete,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ConfirmOperationPlan(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ExecuteOperationPlan(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := service.GetAsset(ctx, asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(detail.Asset.OriginalPath) {
+		t.Fatalf("expected absolute trash path, got %q", detail.Asset.OriginalPath)
+	}
+	if !strings.Contains(detail.Asset.OriginalPath, filepath.Join("LazyTool", "assets", ".trash", "assets")) {
+		t.Fatalf("expected fallback trash path under LazyTool/assets, got %q", detail.Asset.OriginalPath)
 	}
 }
 

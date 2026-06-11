@@ -2,6 +2,7 @@ package assets
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,9 @@ type InternalTrashAdapter struct {
 func (a InternalTrashAdapter) Trash(ctx context.Context, path string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if strings.TrimSpace(a.DataDir) == "" || !filepath.IsAbs(a.DataDir) {
+		return "", errors.New("trash data dir must be absolute")
 	}
 	root := filepath.Join(a.DataDir, ".trash", "assets")
 	if err := os.MkdirAll(root, 0o755); err != nil {

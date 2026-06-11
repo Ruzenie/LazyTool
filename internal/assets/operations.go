@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 type OperationManager struct {
 	store *Store
 	trash TrashAdapter
+	mu    sync.Mutex
 }
 
 func NewOperationManager(store *Store, trash TrashAdapter) *OperationManager {
@@ -131,6 +133,9 @@ func (m *OperationManager) ConfirmPlan(ctx context.Context, id string) (Operatio
 }
 
 func (m *OperationManager) ExecutePlan(ctx context.Context, id string) (OperationPlan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	plan, err := m.store.GetOperationPlan(ctx, id)
 	if err != nil {
 		return OperationPlan{}, err
@@ -145,31 +150,41 @@ func (m *OperationManager) ExecutePlan(ctx context.Context, id string) (Operatio
 	}
 
 	var executeErr error
+	mutated := false
+	statusCtx := ctx
 	for _, item := range plan.Items {
 		if err := ctx.Err(); err != nil {
 			executeErr = err
 			break
 		}
-		if err := m.executeItem(ctx, plan, item); err != nil {
+		itemMutated, err := m.executeItem(ctx, plan, item)
+		if itemMutated {
+			mutated = true
+			statusCtx = context.Background()
+		}
+		if err != nil {
 			executeErr = errors.Join(executeErr, err)
 		}
 	}
+	if mutated {
+		statusCtx = context.Background()
+	}
 	if executeErr != nil {
 		plan.Status = PlanStatusFailed
-		updated, err := m.store.UpsertOperationPlan(ctx, plan)
+		updated, err := m.store.UpsertOperationPlan(statusCtx, plan)
 		if err != nil {
 			return OperationPlan{}, err
 		}
 		return updated, executeErr
 	}
 	plan.Status = PlanStatusCompleted
-	return m.store.UpsertOperationPlan(ctx, plan)
+	return m.store.UpsertOperationPlan(statusCtx, plan)
 }
 
-func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, item PlanItem) error {
+func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, item PlanItem) (bool, error) {
 	detail, err := m.store.GetAsset(item.AssetID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	current := assetPath(detail.Asset)
 	root := authorizedRoot(detail)
@@ -177,26 +192,17 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 	if err != nil {
 		authErr := fmt.Errorf("asset path %q is outside authorized root", current)
 		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", authErr)
-		return authErr
+		return false, authErr
 	}
 	current = authorizedCurrent
 	if filepath.Clean(current) != filepath.Clean(item.From) {
 		err := fmt.Errorf("stale operation plan for asset %s: current path %q does not match planned path %q", item.AssetID, current, item.From)
 		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
-		return err
+		return false, err
 	}
-	if item.ExpectedHash != "" && detail.Asset.ContentHash != "" && item.ExpectedHash != detail.Asset.ContentHash {
-		err := fmt.Errorf("stale operation plan for asset %s: content hash changed", item.AssetID)
+	if err := m.validateLiveFile(ctx, item, current); err != nil {
 		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
-		return err
-	}
-	if item.ExpectedMTime != "" && !detail.Asset.ModifiedAt.IsZero() {
-		expected, err := time.Parse(time.RFC3339Nano, item.ExpectedMTime)
-		if err == nil && !detail.Asset.ModifiedAt.Equal(expected) {
-			staleErr := fmt.Errorf("stale operation plan for asset %s: modified time changed", item.AssetID)
-			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", staleErr)
-			return staleErr
-		}
+		return false, err
 	}
 
 	switch OperationType(item.Action) {
@@ -205,44 +211,112 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 		if err != nil {
 			authErr := fmt.Errorf("target path %q is outside authorized root", item.To)
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", authErr)
-			return authErr
+			return false, authErr
 		}
 		item.To = target
+		// This lock serializes LazyTool operations in-process; it does not provide
+		// cross-process no-replace rename guarantees on every platform.
 		if _, err := os.Lstat(item.To); err == nil {
 			err := fmt.Errorf("target path already exists: %s", item.To)
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
-			return err
+			return false, err
 		} else if !os.IsNotExist(err) {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
-			return err
+			return false, err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
+			return false, err
 		}
 		if err := os.Rename(current, item.To); err != nil {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
-			return err
+			return false, err
 		}
+		durableCtx := context.Background()
 		asset := updateManagedPath(detail.Asset, item.To)
 		if err := m.store.UpsertAsset(asset); err != nil {
-			_ = os.Rename(item.To, current)
-			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
-			return err
+			return true, m.rollbackRename(durableCtx, plan, item, detail.Asset, current, item.To, err)
 		}
-		return m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "completed", nil)
+		if err := m.insertAudit(durableCtx, plan, item, detail.Asset, current, item.To, "completed", nil); err != nil {
+			return true, m.rollbackRename(durableCtx, plan, item, detail.Asset, current, item.To, err)
+		}
+		return true, nil
 	case OperationTypeDelete:
 		trashedPath, err := m.trash.Trash(ctx, current)
 		if err != nil {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
-			return err
+			return false, err
 		}
+		durableCtx := context.Background()
 		asset := updateManagedPath(detail.Asset, trashedPath)
 		asset.Status = AssetStatusTrashed
 		if err := m.store.UpsertAsset(asset); err != nil {
-			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, trashedPath, "failed", err)
+			return true, m.rollbackTrash(durableCtx, plan, item, detail.Asset, current, trashedPath, err)
+		}
+		if err := m.insertAudit(durableCtx, plan, item, detail.Asset, current, trashedPath, "completed", nil); err != nil {
+			return true, m.rollbackTrash(durableCtx, plan, item, detail.Asset, current, trashedPath, err)
+		}
+		return true, nil
+	default:
+		return false, fmt.Errorf("unsupported operation type: %s", item.Action)
+	}
+}
+
+func (m *OperationManager) validateLiveFile(ctx context.Context, item PlanItem, path string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if item.ExpectedMTime != "" {
+		expected, err := time.Parse(time.RFC3339Nano, item.ExpectedMTime)
+		if err != nil {
+			return fmt.Errorf("invalid expected modified time for asset %s: %w", item.AssetID, err)
+		}
+		if !info.ModTime().UTC().Equal(expected) {
+			return fmt.Errorf("stale operation plan for asset %s: live modified time changed", item.AssetID)
+		}
+	}
+	if item.ExpectedHash != "" {
+		liveHash, err := hashFile(ctx, path)
+		if err != nil {
 			return err
 		}
-		return m.insertAudit(ctx, plan, item, detail.Asset, current, trashedPath, "completed", nil)
-	default:
-		return fmt.Errorf("unsupported operation type: %s", item.Action)
+		if liveHash != item.ExpectedHash {
+			return fmt.Errorf("stale operation plan for asset %s: live content hash changed", item.AssetID)
+		}
 	}
+	return ctx.Err()
+}
+
+func (m *OperationManager) rollbackRename(ctx context.Context, plan OperationPlan, item PlanItem, original Asset, beforePath, afterPath string, cause error) error {
+	rollbackErr := os.Rename(afterPath, beforePath)
+	if rollbackErr == nil {
+		if restoreErr := m.store.UpsertAsset(original); restoreErr != nil {
+			rollbackErr = fmt.Errorf("restore asset record: %w", restoreErr)
+		}
+	}
+	_ = m.insertAudit(ctx, plan, item, original, beforePath, afterPath, "failed", cause)
+	if rollbackErr != nil {
+		return fmt.Errorf("record operation after filesystem mutation: %w; rollback failed: %v", cause, rollbackErr)
+	}
+	return fmt.Errorf("record operation after filesystem mutation: %w; file was restored to %s", cause, beforePath)
+}
+
+func (m *OperationManager) rollbackTrash(ctx context.Context, plan OperationPlan, item PlanItem, original Asset, beforePath, trashedPath string, cause error) error {
+	rollbackErr := os.Rename(trashedPath, beforePath)
+	if rollbackErr == nil {
+		if restoreErr := m.store.UpsertAsset(original); restoreErr != nil {
+			rollbackErr = fmt.Errorf("restore asset record: %w", restoreErr)
+		}
+	}
+	_ = m.insertAudit(ctx, plan, item, original, beforePath, trashedPath, "failed", cause)
+	if rollbackErr != nil {
+		return fmt.Errorf("record trash operation after filesystem mutation: %w; restore failed: %v", cause, rollbackErr)
+	}
+	return fmt.Errorf("record trash operation after filesystem mutation: %w; file was restored to %s", cause, beforePath)
 }
 
 func (m *OperationManager) insertAudit(ctx context.Context, plan OperationPlan, item PlanItem, asset Asset, beforePath, afterPath, status string, execErr error) error {
