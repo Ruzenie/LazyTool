@@ -10,6 +10,7 @@ public struct AssetCenterView: View {
     @State private var newSourceTitle = ""
     @State private var newSourcePath = ""
     @State private var newSourceType: AssetSourceType = .watchedFolder
+    @State private var toolbarWidth: CGFloat = 0
 
     public init(viewModel: AssetViewModel) {
         self.viewModel = viewModel
@@ -17,6 +18,7 @@ public struct AssetCenterView: View {
 
     public var body: some View {
         detailArea
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
         .task {
             await viewModel.loadSources()
@@ -135,111 +137,190 @@ public struct AssetCenterView: View {
     }
 
     private var toolbar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            toolbarRow
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
+        let contentWidth = max(0, toolbarWidth - AssetToolbarMetrics.horizontalPadding * 2)
+        let useSingleRow = contentWidth >= AssetToolbarMetrics.minimumSingleRowContentWidth
+
+        return Group {
+            if useSingleRow {
+                toolbarSingleRow(contentWidth: contentWidth)
+            } else {
+                toolbarTwoRows(contentWidth: contentWidth)
+            }
         }
-        .scrollClipDisabled()
+        .padding(.horizontal, AssetToolbarMetrics.horizontalPadding)
+        .padding(.vertical, AssetToolbarMetrics.verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.raisedBackground.opacity(0.8))
+        .overlay {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear {
+                        toolbarWidth = proxy.size.width
+                    }
+                    .onChange(of: proxy.size.width) { _, newWidth in
+                        toolbarWidth = newWidth
+                    }
+            }
+        }
+        .zIndex(100)
     }
 
-    private var toolbarRow: some View {
-        HStack(spacing: 10) {
-            LTDropdown(
-                "来源",
-                selection: $viewModel.filters.sourceID,
-                options: [LTDropdownOption("", title: "全部来源")] + viewModel.sources.map {
-                    LTDropdownOption($0.id, title: $0.title, subtitle: $0.path, icon: sourceIcon($0.type))
-                },
-                width: 150
-            ) {
-                viewModel.selectFirstVisibleAssetIfNeeded()
-            }
+    private func toolbarSingleRow(contentWidth: CGFloat) -> some View {
+        HStack(spacing: 12) {
+            toolbarFilterControls(contentWidth: contentWidth, dropdownMaxWidth: 150)
+            Spacer(minLength: 0)
+            toolbarActionControls
+        }
+        .frame(maxWidth: .infinity, minHeight: AssetToolbarMetrics.controlHeight, alignment: .leading)
+    }
 
-            LTDropdown(
-                "类型",
-                selection: $viewModel.filters.kind,
-                options: [LTDropdownOption(Optional<AssetKind>.none, title: "全部类型")] + AssetKind.allCases.map {
-                    LTDropdownOption(Optional($0), title: kindTitle($0), icon: kindIcon($0))
-                },
-                width: 150
-            ) {
-                viewModel.selectFirstVisibleAssetIfNeeded()
+    private func toolbarTwoRows(contentWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                toolbarActionControls
             }
+            .frame(maxWidth: .infinity, minHeight: AssetToolbarMetrics.controlHeight, alignment: .trailing)
 
-            LTDropdown(
-                "状态",
-                selection: $viewModel.filters.status,
-                options: [LTDropdownOption(Optional<AssetStatus>.none, title: "全部状态")] + AssetStatus.allCases.map {
-                    LTDropdownOption(Optional($0), title: statusTitle($0))
-                },
-                width: 150
-            ) {
-                viewModel.selectFirstVisibleAssetIfNeeded()
-            }
+            toolbarFilterControls(contentWidth: contentWidth, dropdownMaxWidth: 132)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 
-            LTTextInput("扩展名", text: $viewModel.filters.extensionName, width: 96) {
-                viewModel.selectFirstVisibleAssetIfNeeded()
-            }
+    private var toolbarActionControls: some View {
+        HStack(spacing: 8) {
+            clearFiltersButton
+            scanSourceButton
+            deleteSourceButton
+            refreshButton
+            fileOperationButton
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
 
-            Button {
-                viewModel.clearFilters()
-            } label: {
-                Label("清除", systemImage: "line.3.horizontal.decrease.circle")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+    private func toolbarFilterControls(contentWidth: CGFloat, dropdownMaxWidth: CGFloat) -> some View {
+        let metrics = filterMetrics(contentWidth: contentWidth, dropdownMaxWidth: dropdownMaxWidth)
 
-            Button {
-                isSourceFormPresented.toggle()
-            } label: {
-                Label("添加来源", systemImage: "plus")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .ltPopover(isPresented: $isSourceFormPresented, alignment: .topLeading) {
-                sourceCreateForm
-                    .frame(width: 300)
-                    .padding(12)
-            }
+        return HStack(spacing: AssetToolbarMetrics.filterSpacing) {
+            sourceFilter(width: metrics.dropdownWidth)
+            kindFilter(width: metrics.dropdownWidth)
+            statusFilter(width: metrics.dropdownWidth)
+            extensionFilter(width: metrics.extensionWidth)
+            addSourceButton
+        }
+        .frame(height: AssetToolbarMetrics.controlHeight)
+    }
 
-            LTActionMenu(
-                "来源操作",
-                actions: [
-                    LTMenuAction("扫描来源", icon: "arrow.clockwise", isEnabled: selectedFilterSource != nil) {
-                        guard let source = selectedFilterSource else { return }
-                        Task { await viewModel.scanSource(id: source.id) }
-                    },
-                    LTMenuAction("删除来源", icon: "trash", role: .destructive, isEnabled: selectedFilterSource != nil) {
-                        guard let source = selectedFilterSource else { return }
-                        Task { await viewModel.deleteSource(id: source.id) }
-                    }
-                ]
-            )
+    private func filterMetrics(contentWidth: CGFloat, dropdownMaxWidth: CGFloat) -> (dropdownWidth: CGFloat, extensionWidth: CGFloat) {
+        let extensionWidth = contentWidth < 760 ? AssetToolbarMetrics.compactExtensionWidth : AssetToolbarMetrics.extensionWidth
+        let occupiedWidth = extensionWidth + AssetToolbarMetrics.iconButtonWidth + AssetToolbarMetrics.filterSpacing * 4
+        let dropdownWidth = (contentWidth - occupiedWidth) / 3
 
-            Button {
-                Task {
-                    await viewModel.loadSources()
-                    await viewModel.loadAssets()
-                    await viewModel.loadSelectedAssetDetail()
-                }
-            } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        return (
+            max(AssetToolbarMetrics.minimumDropdownWidth, min(dropdownMaxWidth, dropdownWidth)),
+            extensionWidth
+        )
+    }
 
-            Button {
-                preparePlanSheet()
-            } label: {
-                Label("文件操作", systemImage: "wand.and.stars")
+    private func sourceFilter(width: CGFloat) -> some View {
+        LTDropdown(
+            "来源",
+            selection: $viewModel.filters.sourceID,
+            options: [LTDropdownOption("", title: "全部来源")] + viewModel.sources.map {
+                LTDropdownOption($0.id, title: $0.title, subtitle: $0.path, icon: sourceIcon($0.type))
+            },
+            width: width
+        ) {
+            viewModel.selectFirstVisibleAssetIfNeeded()
+        }
+    }
+
+    private func kindFilter(width: CGFloat) -> some View {
+        LTDropdown(
+            "类型",
+            selection: $viewModel.filters.kind,
+            options: [LTDropdownOption(Optional<AssetKind>.none, title: "全部类型")] + AssetKind.allCases.map {
+                LTDropdownOption(Optional($0), title: kindTitle($0), icon: kindIcon($0))
+            },
+            width: width
+        ) {
+            viewModel.selectFirstVisibleAssetIfNeeded()
+        }
+    }
+
+    private func statusFilter(width: CGFloat) -> some View {
+        LTDropdown(
+            "状态",
+            selection: $viewModel.filters.status,
+            options: [LTDropdownOption(Optional<AssetStatus>.none, title: "全部状态")] + AssetStatus.allCases.map {
+                LTDropdownOption(Optional($0), title: statusTitle($0))
+            },
+            width: width
+        ) {
+            viewModel.selectFirstVisibleAssetIfNeeded()
+        }
+    }
+
+    private func extensionFilter(width: CGFloat) -> some View {
+        LTTextInput("扩展名", text: $viewModel.filters.extensionName, width: width) {
+            viewModel.selectFirstVisibleAssetIfNeeded()
+        }
+    }
+
+    private var clearFiltersButton: some View {
+        AssetToolbarIconButton(icon: "line.3.horizontal.decrease.circle", help: "清除筛选") {
+            viewModel.clearFilters()
+        }
+    }
+
+    private var scanSourceButton: some View {
+        AssetToolbarIconButton(icon: "arrow.triangle.2.circlepath", help: "扫描来源", isDisabled: selectedFilterSource == nil) {
+            guard let source = selectedFilterSource else { return }
+            Task { await viewModel.scanSource(id: source.id) }
+        }
+    }
+
+    private var deleteSourceButton: some View {
+        AssetToolbarIconButton(
+            icon: "trash",
+            help: "删除来源",
+            style: .destructive,
+            isDisabled: selectedFilterSource == nil
+        ) {
+            guard let source = selectedFilterSource else { return }
+            Task { await viewModel.deleteSource(id: source.id) }
+        }
+    }
+
+    private var addSourceButton: some View {
+        AssetToolbarIconButton(icon: "plus", help: "添加来源") {
+            isSourceFormPresented.toggle()
+        }
+        .ltPopover(isPresented: $isSourceFormPresented, alignment: .topLeading) {
+            sourceCreateForm
+                .frame(width: 300)
+                .padding(12)
+        }
+    }
+
+    private var refreshButton: some View {
+        AssetToolbarIconButton(icon: "arrow.clockwise", help: "刷新") {
+            Task {
+                await viewModel.loadSources()
+                await viewModel.loadAssets()
+                await viewModel.loadSelectedAssetDetail()
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(Theme.primary)
-            .disabled(viewModel.selectedAsset == nil)
+        }
+    }
+
+    private var fileOperationButton: some View {
+        AssetToolbarIconButton(
+            icon: "wand.and.stars",
+            help: "文件操作",
+            style: .primary,
+            isDisabled: viewModel.selectedAsset == nil
+        ) {
+            preparePlanSheet()
         }
     }
 
@@ -550,6 +631,79 @@ private enum AssetCenterTab: String, CaseIterable, Identifiable {
         case .metadata: return "元数据"
         case .activity: return "记录"
         }
+    }
+}
+
+private enum AssetToolbarMetrics {
+    static let horizontalPadding: CGFloat = 18
+    static let verticalPadding: CGFloat = 12
+    static let controlHeight: CGFloat = 30
+    static let filterSpacing: CGFloat = 10
+    static let iconButtonWidth: CGFloat = 30
+    static let extensionWidth: CGFloat = 88
+    static let compactExtensionWidth: CGFloat = 76
+    static let minimumDropdownWidth: CGFloat = 112
+    static let minimumSingleRowContentWidth: CGFloat = 676
+}
+
+private enum AssetToolbarButtonStyle: Equatable {
+    case secondary
+    case primary
+    case destructive
+}
+
+private struct AssetToolbarIconButton: View {
+    let icon: String
+    let help: String
+    var style: AssetToolbarButtonStyle = .secondary
+    var isDisabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foregroundColor)
+                .frame(width: 30, height: 30)
+                .background(backgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(borderColor, lineWidth: Theme.hairline)
+                }
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .disabled(isDisabled)
+        .accessibilityLabel(help)
+    }
+
+    private var foregroundColor: Color {
+        if isDisabled { return Theme.textTertiary.opacity(0.55) }
+        switch style {
+        case .secondary:
+            return Theme.textSecondary
+        case .primary:
+            return Color.white
+        case .destructive:
+            return Theme.danger
+        }
+    }
+
+    private var backgroundColor: Color {
+        if isDisabled { return Theme.hoverBackground.opacity(0.6) }
+        switch style {
+        case .secondary:
+            return Theme.panelBackground
+        case .primary:
+            return Theme.primary
+        case .destructive:
+            return Theme.danger.opacity(0.08)
+        }
+    }
+
+    private var borderColor: Color {
+        style == .primary ? Color.clear : Theme.separator
     }
 }
 

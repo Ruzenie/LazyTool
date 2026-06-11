@@ -663,26 +663,180 @@ private struct LTModalModifier<ModalContent: View>: ViewModifier {
     let modalContent: () -> ModalContent
 
     func body(content: Content) -> some View {
-        content.overlay {
-            if isPresented {
-                ZStack {
-                    Color.black.opacity(0.22)
-                        .ignoresSafeArea()
-                        .onTapGesture { isPresented = false }
-                    modalContent()
-                        .frame(width: width)
-                        .background(Theme.panelBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(Theme.separator, lineWidth: Theme.hairline)
-                        }
-                        .shadow(color: Color.black.opacity(0.16), radius: 24, x: 0, y: 14)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                .zIndex(2000)
+        content.ltWindowOverlay(isPresented: $isPresented) {
+            ZStack {
+                Color.black.opacity(0.22)
+                    .onTapGesture { isPresented = false }
+                modalContent()
+                    .frame(width: width)
+                    .background(Theme.panelBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                    .shadow(color: Color.black.opacity(0.16), radius: 24, x: 0, y: 14)
+            }
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            .zIndex(2000)
+        }
+    }
+}
+
+enum LTWindowOverlayPlacement {
+    static let mountsInsideParentWindowFrameView = true
+    static let usesSeparateOverlayWindow = false
+    static let usesTitledChildWindow = false
+    static let fillsTitlebarSafeArea = true
+}
+
+private struct LTWindowOverlayModifier<OverlayContent: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let overlayContent: () -> OverlayContent
+
+    func body(content: Content) -> some View {
+        content.background {
+            LTWindowOverlayHost(isPresented: $isPresented, overlayContent: overlayContent)
+                .frame(width: 0, height: 0)
+        }
+    }
+}
+
+private struct LTWindowOverlayHost<OverlayContent: View>: NSViewRepresentable {
+    @Binding var isPresented: Bool
+    let overlayContent: () -> OverlayContent
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.isHidden = true
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let rootView = AnyView(
+            overlayContent()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+        )
+        DispatchQueue.main.async {
+            context.coordinator.update(window: nsView.window, isPresented: isPresented, rootView: rootView)
+        }
+    }
+
+    final class Coordinator {
+        private weak var window: NSWindow?
+        private weak var parentView: NSView?
+        private var hostingView: LTWindowOverlayHostingView?
+        private var resizeObserver: NSObjectProtocol?
+        private var parentFrameObserver: NSObjectProtocol?
+
+        func update(window: NSWindow?, isPresented: Bool, rootView: AnyView) {
+            guard isPresented, let window, let parentView = window.contentView?.superview ?? window.contentView else {
+                removeOverlay()
+                return
+            }
+
+            if self.window !== window || self.parentView !== parentView || hostingView == nil {
+                removeOverlay()
+                let host = LTWindowOverlayHostingView(rootView: rootView)
+                host.parentWindow = window
+                host.frame = parentView.bounds
+                host.autoresizingMask = [.width, .height]
+                host.translatesAutoresizingMaskIntoConstraints = true
+                host.wantsLayer = true
+                host.layer?.backgroundColor = NSColor.clear.cgColor
+                host.layer?.zPosition = 10_000
+
+                parentView.addSubview(host, positioned: .above, relativeTo: nil)
+                hostingView = host
+                self.window = window
+                self.parentView = parentView
+                installFrameObservers(for: window, parentView: parentView)
+                syncOverlayFrame()
+            } else {
+                hostingView?.rootView = rootView
+                syncOverlayFrame()
             }
         }
+
+        private func installFrameObservers(for window: NSWindow, parentView: NSView) {
+            let center = NotificationCenter.default
+            resizeObserver = center.addObserver(
+                forName: NSWindow.didResizeNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncOverlayFrame()
+            }
+            parentView.postsFrameChangedNotifications = true
+            parentFrameObserver = center.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: parentView,
+                queue: .main
+            ) { [weak self] _ in
+                self?.syncOverlayFrame()
+            }
+        }
+
+        private func syncOverlayFrame() {
+            guard let parentView, let hostingView else { return }
+            hostingView.frame = parentView.bounds
+            hostingView.layer?.zPosition = 10_000
+        }
+
+        func removeOverlay() {
+            if let resizeObserver {
+                NotificationCenter.default.removeObserver(resizeObserver)
+                self.resizeObserver = nil
+            }
+            if let parentFrameObserver {
+                NotificationCenter.default.removeObserver(parentFrameObserver)
+                self.parentFrameObserver = nil
+            }
+            hostingView?.removeFromSuperview()
+            hostingView = nil
+            window = nil
+            parentView = nil
+        }
+
+        deinit {
+            removeOverlay()
+        }
+    }
+}
+
+private final class LTWindowOverlayHostingView: NSHostingView<AnyView> {
+    weak var parentWindow: NSWindow?
+    private var initialMouseLocation: NSPoint?
+
+    override func mouseDown(with event: NSEvent) {
+        initialMouseLocation = event.locationInWindow
+        super.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragStarted(from: initialMouseLocation, to: event.locationInWindow) else {
+            super.mouseDragged(with: event)
+            return
+        }
+        parentWindow?.performDrag(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        initialMouseLocation = nil
+        super.mouseUp(with: event)
+    }
+
+    private func dragStarted(from start: NSPoint?, to current: NSPoint) -> Bool {
+        guard let start else { return false }
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        return hypot(dx, dy) > 3
     }
 }
 
@@ -730,19 +884,14 @@ private struct LTConfirmationDialogModifier: ViewModifier {
                 }
                 HStack {
                     Spacer()
-                    Button("取消") {
+                    LTDialogButton(title: "取消") {
                         isPresented = false
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                     ForEach(actions) { action in
-                        Button(action.title) {
-                            isPresented = false
+                        LTDialogButton(title: action.title, role: action.role) {
                             action.action()
+                            isPresented = false
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .tint(action.role == .destructive ? Theme.danger : Theme.primary)
                     }
                 }
             }
@@ -751,7 +900,54 @@ private struct LTConfirmationDialogModifier: ViewModifier {
     }
 }
 
+private struct LTDialogButton: View {
+    let title: String
+    var role: LTActionRole = .normal
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foregroundColor)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(backgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(borderColor, lineWidth: Theme.hairline)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var foregroundColor: Color {
+        role == .destructive ? Color.white : Theme.textPrimary
+    }
+
+    private var backgroundColor: Color {
+        switch role {
+        case .normal:
+            return Theme.hoverBackground
+        case .destructive:
+            return Theme.danger
+        }
+    }
+
+    private var borderColor: Color {
+        role == .destructive ? Color.clear : Theme.separator
+    }
+}
+
 public extension View {
+    func ltWindowOverlay<OverlayContent: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> OverlayContent
+    ) -> some View {
+        modifier(LTWindowOverlayModifier(isPresented: isPresented, overlayContent: content))
+    }
+
     func ltModal<ModalContent: View>(
         isPresented: Binding<Bool>,
         width: CGFloat = 420,

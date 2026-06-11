@@ -34,6 +34,7 @@ public struct WorkflowCanvasView: View {
                     .shadow(color: Color.black.opacity(0.08), radius: 18, x: -6, y: 0)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
         .ltModal(isPresented: $showAddNodeSheet, width: 460) {
             WorkflowAddNodeSheet { template in

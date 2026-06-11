@@ -28,6 +28,7 @@ public struct TaskDetailView: View {
             }
             .padding(24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
         .ltConfirmationDialog(
             "删除任务记录？",
