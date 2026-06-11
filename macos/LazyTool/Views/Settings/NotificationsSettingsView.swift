@@ -10,9 +10,7 @@ struct NotificationsSettingsView: View {
         VStack(alignment: .leading, spacing: 20) {
             settingsPanel("通知") {
                 settingsRow("系统通知", detail: "macOS 通知中心") {
-                    Toggle("", isOn: $systemNotifications)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+                    LTToggle(isOn: $systemNotifications)
                 }
 
                 StyledTextInput(

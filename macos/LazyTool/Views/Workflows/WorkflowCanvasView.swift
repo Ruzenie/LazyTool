@@ -34,8 +34,9 @@ public struct WorkflowCanvasView: View {
                     .shadow(color: Color.black.opacity(0.08), radius: 18, x: -6, y: 0)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
-        .sheet(isPresented: $showAddNodeSheet) {
+        .ltModal(isPresented: $showAddNodeSheet, width: 460) {
             WorkflowAddNodeSheet { template in
                 viewModel.addNode(template: template)
                 showAddNodeSheet = false
@@ -392,14 +393,11 @@ public struct WorkflowCanvasView: View {
 
     private func edgeControl(edge: WorkflowEdge) -> some View {
         HStack(spacing: 4) {
-            TextField("label", text: Binding(
+            LTTextInput("label", text: Binding(
                 get: { currentEdgeLabel(edge.id) },
                 set: { viewModel.updateEdgeLabel(id: edge.id, label: $0) }
-            ))
-            .textFieldStyle(.plain)
+            ), width: 48, height: 20, alignment: .center)
             .font(.system(size: 9, weight: .medium))
-            .frame(width: 48)
-            .multilineTextAlignment(.center)
             .help("分支标签: true/false/default 或自定义 switch case")
 
             Button {

@@ -37,20 +37,7 @@ public struct WorkflowAddNodeSheet: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Theme.textTertiary)
-            TextField("搜索节点（名称、功能、分类）", text: $query)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                .buttonStyle(.borderless)
-            }
+            LTSearchInput("搜索节点（名称、功能、分类）", text: $query)
             Button("关闭") { dismiss() }
                 .buttonStyle(.borderless)
                 .controlSize(.small)

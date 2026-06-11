@@ -28,15 +28,18 @@ public struct TaskDetailView: View {
             }
             .padding(24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
-        .confirmationDialog("删除任务记录？", isPresented: $isDeleteConfirmationVisible) {
-            Button("删除", role: .destructive) {
-                Task { await onDelete() }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只会从历史记录中删除这条任务，不会影响已经执行的结果。")
-        }
+        .ltConfirmationDialog(
+            "删除任务记录？",
+            isPresented: $isDeleteConfirmationVisible,
+            message: "只会从历史记录中删除这条任务，不会影响已经执行的结果。",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    Task { await onDelete() }
+                }
+            ]
+        )
     }
 
     private var header: some View {

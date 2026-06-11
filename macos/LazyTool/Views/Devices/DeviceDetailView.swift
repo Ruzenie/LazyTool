@@ -4,6 +4,9 @@ public struct DeviceDetailView: View {
     public let device: Device
     public let apiClient: APIClient
     public let onHostAgentProcess: (Device.RunningProcess) -> Void
+    @State private var pendingAppTermination: Device.RunningApp?
+    @State private var pendingProcessTermination: Device.RunningProcess?
+    @State private var pendingProcessHosting: Device.RunningProcess?
 
     public init(
         device: Device,
@@ -25,7 +28,37 @@ public struct DeviceDetailView: View {
             }
             .padding(24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
+        .ltConfirmationDialog(
+            pendingAppTermination.map { "确定要终止 \($0.name)？" } ?? "确定要终止应用？",
+            isPresented: appTerminationPresentation,
+            actions: [
+                LTDialogAction("终止 (SIGTERM)", role: .destructive) { terminatePendingApp(force: false) },
+                LTDialogAction("强制终止 (SIGKILL)", role: .destructive) { terminatePendingApp(force: true) }
+            ]
+        )
+        .ltConfirmationDialog(
+            pendingProcessTermination.map { "确定要终止 \($0.name)？" } ?? "确定要终止进程？",
+            isPresented: processTerminationPresentation,
+            actions: [
+                LTDialogAction("终止 (SIGTERM)", role: .destructive) { terminatePendingProcess(force: false) },
+                LTDialogAction("强制终止 (SIGKILL)", role: .destructive) { terminatePendingProcess(force: true) }
+            ]
+        )
+        .ltConfirmationDialog(
+            "在 LazyTool 重新托管？",
+            isPresented: processHostingPresentation,
+            message: "这会用同一项目目录启动新的托管会话，不会迁移或接管当前外部进程。",
+            actions: [
+                LTDialogAction("启动托管会话") {
+                    if let process = pendingProcessHosting {
+                        onHostAgentProcess(process)
+                    }
+                    pendingProcessHosting = nil
+                }
+            ]
+        )
     }
 
     private var headerSection: some View {
@@ -101,7 +134,9 @@ public struct DeviceDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             } else {
                 ForEach(device.apps) { app in
-                    AppRow(app: app, apiClient: apiClient)
+                    AppRow(app: app) {
+                        pendingAppTermination = app
+                    }
                 }
             }
         }
@@ -135,7 +170,12 @@ public struct DeviceDetailView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.textSecondary)
                         ForEach(agentProcesses) { process in
-                            ProcessRow(process: process, apiClient: apiClient, onHostAgentProcess: onHostAgentProcess)
+                            ProcessRow(
+                                process: process,
+                                canHost: hasUsableAgentWorkdir(process),
+                                onRequestHost: { pendingProcessHosting = process },
+                                onRequestTerminate: { pendingProcessTermination = process }
+                            )
                         }
                     }
                 }
@@ -145,7 +185,9 @@ public struct DeviceDetailView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.textSecondary)
                     ForEach(topProcesses) { process in
-                        ProcessRow(process: process, apiClient: apiClient)
+                        ProcessRow(process: process) {
+                            pendingProcessTermination = process
+                        }
                     }
                 }
             }
@@ -176,6 +218,51 @@ public struct DeviceDetailView: View {
         default: return "desktopcomputer"
         }
     }
+
+    private var appTerminationPresentation: Binding<Bool> {
+        Binding(
+            get: { pendingAppTermination != nil },
+            set: { isPresented in
+                if !isPresented { pendingAppTermination = nil }
+            }
+        )
+    }
+
+    private var processTerminationPresentation: Binding<Bool> {
+        Binding(
+            get: { pendingProcessTermination != nil },
+            set: { isPresented in
+                if !isPresented { pendingProcessTermination = nil }
+            }
+        )
+    }
+
+    private var processHostingPresentation: Binding<Bool> {
+        Binding(
+            get: { pendingProcessHosting != nil },
+            set: { isPresented in
+                if !isPresented { pendingProcessHosting = nil }
+            }
+        )
+    }
+
+    private func hasUsableAgentWorkdir(_ process: Device.RunningProcess) -> Bool {
+        guard process.isAgent else { return false }
+        let value = process.workingDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !value.isEmpty && value != "/"
+    }
+
+    private func terminatePendingApp(force: Bool) {
+        guard let app = pendingAppTermination else { return }
+        Task { try? await apiClient.killProcess(pid: app.pid, force: force) }
+        pendingAppTermination = nil
+    }
+
+    private func terminatePendingProcess(force: Bool) {
+        guard let process = pendingProcessTermination else { return }
+        Task { try? await apiClient.killProcess(pid: process.pid, force: force) }
+        pendingProcessTermination = nil
+    }
 }
 
 private struct MetricCard: View {
@@ -203,9 +290,7 @@ private struct MetricCard: View {
 
 private struct AppRow: View {
     let app: Device.RunningApp
-    let apiClient: APIClient
-    @State private var showConfirm = false
-    @State private var killing = false
+    let onRequestTerminate: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -227,7 +312,7 @@ private struct AppRow: View {
                 StatusPill("前台", color: Theme.primary)
             }
             Button {
-                showConfirm = true
+                onRequestTerminate()
             } label: {
                 Image(systemName: "xmark.circle")
                     .font(.system(size: 14))
@@ -235,12 +320,6 @@ private struct AppRow: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .disabled(killing)
-            .confirmationDialog("确定要终止 \(app.name)？", isPresented: $showConfirm) {
-                Button("终止 (SIGTERM)", role: .destructive) { killApp(force: false) }
-                Button("强制终止 (SIGKILL)", role: .destructive) { killApp(force: true) }
-                Button("取消", role: .cancel) {}
-            }
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 48)
@@ -251,32 +330,24 @@ private struct AppRow: View {
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
-
-    private func killApp(force: Bool) {
-        killing = true
-        Task {
-            try? await apiClient.killProcess(pid: app.pid, force: force)
-            killing = false
-        }
-    }
 }
 
 private struct ProcessRow: View {
     let process: Device.RunningProcess
-    let apiClient: APIClient
-    let onHostAgentProcess: ((Device.RunningProcess) -> Void)?
-    @State private var showConfirm = false
-    @State private var showHostPrompt = false
-    @State private var killing = false
+    let canHost: Bool
+    let onRequestHost: () -> Void
+    let onRequestTerminate: () -> Void
 
     init(
         process: Device.RunningProcess,
-        apiClient: APIClient,
-        onHostAgentProcess: ((Device.RunningProcess) -> Void)? = nil
+        canHost: Bool = false,
+        onRequestHost: @escaping () -> Void = {},
+        onRequestTerminate: @escaping () -> Void
     ) {
         self.process = process
-        self.apiClient = apiClient
-        self.onHostAgentProcess = onHostAgentProcess
+        self.canHost = canHost
+        self.onRequestHost = onRequestHost
+        self.onRequestTerminate = onRequestTerminate
     }
 
     var body: some View {
@@ -316,9 +387,9 @@ private struct ProcessRow: View {
                     .truncationMode(.middle)
             }
             Spacer()
-            if canHostInLazyTool {
+            if canHost {
                 Button {
-                    showHostPrompt = true
+                    onRequestHost()
                 } label: {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 14))
@@ -327,17 +398,9 @@ private struct ProcessRow: View {
                 }
                 .buttonStyle(.plain)
                 .help("在 LazyTool 启动新的托管会话")
-                .confirmationDialog("在 LazyTool 重新托管？", isPresented: $showHostPrompt) {
-                    Button("启动托管会话") {
-                        onHostAgentProcess?(process)
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("这会用同一项目目录启动新的托管会话，不会迁移或接管当前外部进程。")
-                }
             }
             Button {
-                showConfirm = true
+                onRequestTerminate()
             } label: {
                 Image(systemName: "xmark.circle")
                     .font(.system(size: 14))
@@ -345,12 +408,6 @@ private struct ProcessRow: View {
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
-            .disabled(killing)
-            .confirmationDialog("确定要终止 \(process.name)？", isPresented: $showConfirm) {
-                Button("终止 (SIGTERM)", role: .destructive) { killProcess(force: false) }
-                Button("强制终止 (SIGKILL)", role: .destructive) { killProcess(force: true) }
-                Button("取消", role: .cancel) {}
-            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -359,19 +416,6 @@ private struct ProcessRow: View {
         .overlay {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
-    }
-
-    private var canHostInLazyTool: Bool {
-        guard process.isAgent, onHostAgentProcess != nil else { return false }
-        return !(process.workingDir ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func killProcess(force: Bool) {
-        killing = true
-        Task {
-            try? await apiClient.killProcess(pid: process.pid, force: force)
-            killing = false
         }
     }
 

@@ -189,13 +189,14 @@ public struct ExecutionPanel: View {
                                     .foregroundStyle(Theme.textSecondary)
                                     .lineLimit(1)
                                     .fixedSize()
-                                Picker("", selection: $selectedExecutor) {
-                                    Text("Codex").tag("codex")
-                                    Text("Claude Code").tag("claude-code")
-                                    Text("OpenCode").tag("opencode")
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
+                                LTSegmentedControl(
+                                    selection: $selectedExecutor,
+                                    options: [
+                                        LTDropdownOption("codex", title: "Codex"),
+                                        LTDropdownOption("claude-code", title: "Claude Code"),
+                                        LTDropdownOption("opencode", title: "OpenCode")
+                                    ]
+                                )
                             }
 
                             DirectoryPickerField("项目目录（可选）", path: $executionWorkdir)
@@ -348,7 +349,7 @@ public struct ExecutionPanel: View {
                 .frame(width: 18, height: 18)
                 .background(Theme.hoverBackground.opacity(0.8))
                 .clipShape(Circle())
-            TextField("执行步骤", text: Binding(
+            LTTextInput("执行步骤", text: Binding(
                 get: {
                     guard refinedSteps.indices.contains(index) else { return step }
                     return refinedSteps[index]
@@ -358,9 +359,6 @@ public struct ExecutionPanel: View {
                     refinedSteps[index] = value
                 }
             ))
-            .textFieldStyle(.plain)
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.textPrimary)
             Button {
                 removeStep(at: index)
             } label: {

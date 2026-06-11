@@ -30,25 +30,14 @@ public struct WorkflowEditSheet: View {
                 Text("名称")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.textTertiary)
-                TextField("工作流名称", text: $draftName)
-                    .textFieldStyle(.roundedBorder)
+                LTTextInput("工作流名称", text: $draftName)
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("简介")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.textTertiary)
-                TextEditor(text: $draftDescription)
-                    .font(.system(size: 12))
-                    .scrollContentBackground(.hidden)
-                    .frame(height: 110)
-                    .padding(6)
-                    .background(Theme.workspace.opacity(0.72))
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Theme.separator.opacity(0.8), lineWidth: Theme.hairline)
-                    }
+                LTTextArea("工作流简介", text: $draftDescription, height: 110)
             }
 
             HStack {

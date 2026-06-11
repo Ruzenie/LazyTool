@@ -50,18 +50,14 @@ struct BackendSettingsView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(Theme.danger)
                         }
-                        TextField("8080", text: $goServerPort)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(isPortValid ? Theme.textPrimary : Theme.danger)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 80, height: 28)
-                            .background(Theme.raisedBackground)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(isPortValid ? Theme.separator : Theme.danger, lineWidth: Theme.hairline)
-                            )
+                        LTTextInput(
+                            "8080",
+                            text: $goServerPort,
+                            width: 80,
+                            height: 28,
+                            foregroundColor: isPortValid ? Theme.textPrimary : Theme.danger,
+                            alignment: .trailing
+                        )
                             .onChange(of: goServerPort) { _, newValue in
                                 let filtered = newValue.filter(\.isNumber)
                                 if filtered != newValue {

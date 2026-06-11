@@ -24,6 +24,7 @@ public struct AgentHomeView: View {
     @State private var railPanelHovering = false
     @State private var railHideTask: Task<Void, Never>?
     @State private var previewedMedia: SearchMediaResult?
+    @State private var pendingMessageDeletion: AppAgentMessage?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -79,7 +80,9 @@ public struct AgentHomeView: View {
                     .transition(.opacity)
                 }
             }
-
+        }
+        .animation(.easeOut(duration: 0.14), value: previewedMedia?.id)
+        .ltWindowOverlay(isPresented: mediaLightboxPresentation) {
             if let previewedMedia {
                 AgentMediaLightbox(media: previewedMedia) {
                     withAnimation(.easeOut(duration: 0.14)) {
@@ -90,7 +93,19 @@ public struct AgentHomeView: View {
                 .zIndex(10)
             }
         }
-        .animation(.easeOut(duration: 0.14), value: previewedMedia?.id)
+        .ltConfirmationDialog(
+            pendingMessageDeleteConfirmation.title,
+            isPresented: messageDeletionPresentation,
+            message: pendingMessageDeleteConfirmation.message,
+            actions: [
+                LTDialogAction(pendingMessageDeleteConfirmation.destructiveTitle, role: .destructive) {
+                    if let message = pendingMessageDeletion {
+                        appState.agentVM.deleteMessage(message.id)
+                    }
+                    pendingMessageDeletion = nil
+                }
+            ]
+        )
         .onAppear {
             isInputFocused = true
             Task {
@@ -112,6 +127,32 @@ public struct AgentHomeView: View {
                 }
             }
         }
+    }
+
+    private var messageDeletionPresentation: Binding<Bool> {
+        Binding(
+            get: { pendingMessageDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingMessageDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var pendingMessageDeleteConfirmation: AppAgentMessageDeleteConfirmation {
+        AppAgentMessageDeleteConfirmation(role: pendingMessageDeletion?.role ?? .user)
+    }
+
+    private var mediaLightboxPresentation: Binding<Bool> {
+        Binding(
+            get: { previewedMedia != nil },
+            set: { isPresented in
+                if !isPresented {
+                    previewedMedia = nil
+                }
+            }
+        )
     }
 
     private var header: some View {
@@ -230,7 +271,7 @@ public struct AgentHomeView: View {
                                 }
                             },
                             onDeleteMessage: { messageID in
-                                appState.agentVM.deleteMessage(messageID)
+                                pendingMessageDeletion = appState.agentVM.messages.first { $0.id == messageID }
                             },
                             onRethinkMessage: { messageID in
                                 Task {
@@ -410,15 +451,8 @@ public struct AgentHomeView: View {
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .bottom, spacing: 12) {
-                TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
-                    .padding(.leading, 2)
-                    .padding(.vertical, 8)
+                LTTextInput("让 LazyTool 做什么", text: draftBinding, axis: .vertical, height: 36, onSubmit: send)
                     .focused($isInputFocused)
-                    .onSubmit(send)
 
                 Button(action: inputButtonAction) {
                     Image(systemName: isInputBusy ? "stop.fill" : "paperplane.fill")
@@ -1561,12 +1595,10 @@ private struct AgentMediaDownloadButton: View {
     }
 
     private func chooseDestination() -> URL? {
-        let panel = NSSavePanel()
-        panel.title = "保存媒体"
-        panel.prompt = "保存"
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = AppAgentMediaDownload.suggestedFilename(for: media)
-        return panel.runModal() == .OK ? panel.url : nil
+        LTFilePanel.saveDestination(
+            title: "保存媒体",
+            suggestedFilename: AppAgentMediaDownload.suggestedFilename(for: media)
+        )
     }
 }
 
@@ -1694,7 +1726,6 @@ private struct AgentMediaLightbox: View {
 
             ZStack {
                 Color.black.opacity(0.72)
-                    .ignoresSafeArea()
                     .onTapGesture {
                         onClose()
                     }
@@ -1973,7 +2004,6 @@ private struct AgentMessageBubble: View {
 
     @State private var isHovering = false
     @State private var actionFeedback: AppAgentMessageActionFeedback?
-    @State private var isDeleteConfirmationVisible = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -1991,7 +2021,7 @@ private struct AgentMessageBubble: View {
                         onSupplementWithResearch: message.role == .assistant
                             ? { onSupplementWithResearch(message.id) }
                             : nil,
-                        onDelete: { isDeleteConfirmationVisible = true }
+                        onDelete: { onDeleteMessage(message.id) }
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
@@ -2007,26 +2037,11 @@ private struct AgentMessageBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
-        .confirmationDialog(
-            deleteConfirmation.title,
-            isPresented: $isDeleteConfirmationVisible
-        ) {
-            Button(deleteConfirmation.destructiveTitle, role: .destructive) {
-                onDeleteMessage(message.id)
-            }
-            Button(deleteConfirmation.cancelTitle, role: .cancel) {}
-        } message: {
-            Text(deleteConfirmation.message)
-        }
     }
 
     private var shouldShowMessageActions: Bool {
         guard message.kind != .researchProcess else { return false }
         return showsActionsByDefault || isHovering
-    }
-
-    private var deleteConfirmation: AppAgentMessageDeleteConfirmation {
-        AppAgentMessageDeleteConfirmation(role: message.role)
     }
 
     private var bubbleContent: some View {
@@ -3200,12 +3215,7 @@ private struct AutomationActionCard: View {
             }
 
             if showsWhitelistToggle {
-                Toggle(isOn: $rememberForLowRisk) {
-                    Text("记住低风险授权")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .toggleStyle(.checkbox)
+                LTToggle("记住低风险授权", isOn: $rememberForLowRisk)
             }
 
             if let button = actionButton {

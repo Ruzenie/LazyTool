@@ -41,69 +41,63 @@ public struct MainWindowView: View {
             Theme.workspace
                 .ignoresSafeArea()
         }
-        .confirmationDialog(
+        .ltConfirmationDialog(
             "删除聊天记录？",
             isPresented: agentSessionDeletionConfirmation,
-            presenting: pendingAgentSessionDeletion
-        ) { session in
-            Button("删除", role: .destructive) {
-                appState.agentVM.deleteSession(session.id)
-                pendingAgentSessionDeletion = nil
-            }
-            Button("取消", role: .cancel) {
-                pendingAgentSessionDeletion = nil
-            }
-        } message: { session in
-            Text("将删除“\(session.title)”及其中的全部消息。")
-        }
-        .confirmationDialog(
+            message: pendingAgentSessionDeletion.map { "将删除“\($0.title)”及其中的全部消息。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let session = pendingAgentSessionDeletion {
+                        appState.agentVM.deleteSession(session.id)
+                    }
+                    pendingAgentSessionDeletion = nil
+                }
+            ]
+        )
+        .ltConfirmationDialog(
             "删除讨论？",
             isPresented: discussionDeletionConfirmation,
-            presenting: pendingDiscussionDeletion
-        ) { discussion in
-            Button("删除", role: .destructive) {
-                appState.discussionVM.deleteDiscussion(discussion.id)
-                pendingDiscussionDeletion = nil
-            }
-            Button("取消", role: .cancel) {
-                pendingDiscussionDeletion = nil
-            }
-        } message: { discussion in
-            Text("将删除“\(discussion.topic)”及其中的全部讨论记录和方案总结。")
-        }
-        .confirmationDialog(
+            message: pendingDiscussionDeletion.map { "将删除“\($0.topic)”及其中的全部讨论记录和方案总结。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let discussion = pendingDiscussionDeletion {
+                        appState.discussionVM.deleteDiscussion(discussion.id)
+                    }
+                    pendingDiscussionDeletion = nil
+                }
+            ]
+        )
+        .ltConfirmationDialog(
             "删除工作流？",
             isPresented: workflowDeletionConfirmation,
-            presenting: pendingWorkflowDeletion
-        ) { workflow in
-            Button("删除", role: .destructive) {
-                Task {
-                    await appState.workflowVM.deleteWorkflow(id: workflow.id)
+            message: pendingWorkflowDeletion.map { "将删除“\($0.name)”及其中的全部节点配置。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let workflow = pendingWorkflowDeletion {
+                        Task { await appState.workflowVM.deleteWorkflow(id: workflow.id) }
+                    }
                     pendingWorkflowDeletion = nil
                 }
-            }
-            Button("取消", role: .cancel) {
-                pendingWorkflowDeletion = nil
-            }
-        } message: { workflow in
-            Text("将删除“\(workflow.name)”及其中的全部节点配置。")
-        }
-        .sheet(item: $workflowBeingEdited) { workflow in
-            WorkflowEditSheet(
-                workflow: workflow,
-                onSave: { name, description in
-                    appState.workflowVM.selectWorkflow(workflow.id)
-                    appState.workflowVM.updateSelectedWorkflowName(name)
-                    appState.workflowVM.updateSelectedWorkflowDescription(description)
-                    workflowBeingEdited = nil
-                    Task {
-                        await appState.workflowVM.saveSelectedWorkflow()
+            ]
+        )
+        .ltModal(isPresented: workflowEditPresentation, width: 420) {
+            if let workflow = workflowBeingEdited {
+                WorkflowEditSheet(
+                    workflow: workflow,
+                    onSave: { name, description in
+                        appState.workflowVM.selectWorkflow(workflow.id)
+                        appState.workflowVM.updateSelectedWorkflowName(name)
+                        appState.workflowVM.updateSelectedWorkflowDescription(description)
+                        workflowBeingEdited = nil
+                        Task {
+                            await appState.workflowVM.saveSelectedWorkflow()
+                        }
+                    },
+                    onCancel: {
+                        workflowBeingEdited = nil
                     }
-                },
-                onCancel: {
-                    workflowBeingEdited = nil
-                }
-            )
+                )
+            }
         }
     }
 
@@ -135,6 +129,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingWorkflowDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var workflowEditPresentation: Binding<Bool> {
+        Binding(
+            get: { workflowBeingEdited != nil },
+            set: { isPresented in
+                if !isPresented {
+                    workflowBeingEdited = nil
                 }
             }
         )
@@ -334,6 +339,33 @@ public struct MainWindowView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     appState.deviceVM.selectedDeviceID = device.id
+                                }
+                            }
+                        }
+                        .padding(.vertical, 10)
+                    }
+                }
+            case .assets:
+                if filteredAssets.isEmpty && !appState.isListCollapsed {
+                    ListColumnEmptyState(
+                        icon: "shippingbox",
+                        title: "暂无资产",
+                        message: "添加来源或生成文件后会显示在这里。"
+                    )
+                    .padding(.horizontal, 8)
+                    .padding(.top, 12)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            ForEach(filteredAssets) { asset in
+                                AssetListItem(
+                                    asset: asset,
+                                    isSelected: appState.assetVM.selectedAssetID == asset.id,
+                                    isCollapsed: appState.isListCollapsed
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    appState.assetVM.selectAsset(asset.id)
                                 }
                             }
                         }
@@ -549,6 +581,8 @@ public struct MainWindowView: View {
             filteredAgentSessions.count
         case .devices:
             filteredDevices.count
+        case .assets:
+            filteredAssets.count
         case .rules:
             filteredWorkflows.count
         case .discussion:
@@ -573,6 +607,20 @@ public struct MainWindowView: View {
             let appValues = device.apps.flatMap { [$0.name, $0.bundleID, "\($0.pid)"] }
             let processValues = device.processes.flatMap { [$0.name, $0.command, $0.args, "\($0.pid)"] }
             return matches([device.name, device.platform] + appValues + processValues)
+        }
+    }
+
+    private var filteredAssets: [AssetSummary] {
+        appState.assetVM.filteredAssets.filter { asset in
+            matches([
+                asset.title,
+                asset.originalPath,
+                asset.managedPath,
+                asset.sourceTitle,
+                asset.kind.rawValue,
+                asset.status.rawValue,
+                asset.extensionName
+            ] + asset.tags.map(\.name))
         }
     }
 
@@ -734,6 +782,9 @@ public struct MainWindowView: View {
                     message: "在左侧选择设备后查看实时指标、运行中的应用和进程操作。"
                 )
             }
+        case .assets:
+            AssetCenterView(viewModel: appState.assetVM)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .rules:
             WorkflowCanvasView(
                 viewModel: appState.workflowVM,
@@ -979,11 +1030,8 @@ private struct AgentSessionListItem: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     if isRenaming {
-                        TextField("会话名称", text: $draftTitle)
-                            .textFieldStyle(.plain)
+                        LTTextInput("会话名称", text: $draftTitle, height: 24, onSubmit: commitRename)
                             .font(Theme.rowTitleFont())
-                            .foregroundStyle(Theme.textPrimary)
-                            .onSubmit(commitRename)
                     } else {
                         Text(session.title)
                             .font(Theme.rowTitleFont())

@@ -58,36 +58,7 @@ public struct ListSidebar<Content: View>: View {
             }
 
             if isSearchVisible {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                    TextField("搜索", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textPrimary)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textTertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("清空搜索")
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: Color.black.opacity(0.025), radius: 6, x: 0, y: 3)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+                LTSearchInput("搜索", text: $searchText)
             }
         }
         .padding(.horizontal, 10)

@@ -384,21 +384,13 @@ public struct DiscussionChatView: View {
             }
             HStack(alignment: .bottom, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: $humanInputMode) {
-                        ForEach(HumanInputMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
+                    LTSegmentedControl(
+                        selection: $humanInputMode,
+                        options: HumanInputMode.allCases.map { LTDropdownOption($0, title: $0.title) }
+                    )
 
-                    TextField(inputPlaceholder, text: $humanDraft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13))
-                        .lineLimit(1...4)
+                    LTTextInput(inputPlaceholder, text: $humanDraft, axis: .vertical, onSubmit: sendHumanMessage)
                         .focused($isHumanInputFocused)
-                        .onSubmit(sendHumanMessage)
                 }
                 Button(action: sendHumanMessage) {
                     Image(systemName: "paperplane.fill")
@@ -433,13 +425,10 @@ public struct DiscussionChatView: View {
     private func artifactColumn(_ snapshot: DiscussionCommandSnapshot) -> some View {
         VStack(spacing: 0) {
             columnHeader(title: "方案产物", icon: "doc.text.fill", trailing: artifactStatus(snapshot))
-            Picker("", selection: $selectedArtifactTab) {
-                ForEach(ArtifactTab.allCases) { tab in
-                    Text(tab.title).tag(tab)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
+            LTSegmentedControl(
+                selection: $selectedArtifactTab,
+                options: ArtifactTab.allCases.map { LTDropdownOption($0, title: $0.title) }
+            )
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .background(Theme.panelBackground)

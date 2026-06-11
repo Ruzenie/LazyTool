@@ -46,11 +46,7 @@ public struct DiscussionListItem: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     if isRenaming {
-                        TextField("讨论名称", text: $draftTopic)
-                            .textFieldStyle(.plain)
-                            .font(Theme.rowTitleFont())
-                            .foregroundStyle(Theme.textPrimary)
-                            .onSubmit(commitRename)
+                        LTTextInput("讨论名称", text: $draftTopic, height: 28, onSubmit: commitRename)
                     } else {
                         Text(discussion.topic)
                             .font(Theme.rowTitleFont())
