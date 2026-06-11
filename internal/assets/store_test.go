@@ -1,6 +1,8 @@
 package assets
 
 import (
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -159,6 +161,78 @@ func TestStoreListAssetsFiltersByKindTagCollectionAndStatus(t *testing.T) {
 	}
 	if result.Total != 1 || len(result.Assets) != 1 || result.Assets[0].ID != image.ID {
 		t.Fatalf("unexpected filtered assets: total=%d assets=%#v", result.Total, result.Assets)
+	}
+}
+
+func TestStoreEnforcesForeignKeysForAssetRelationships(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source := Source{ID: "source-cascade", Type: SourceTypeWatchedFolder, Title: "Cascade", Path: "/tmp/cascade", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+
+	asset := Asset{
+		ID:           "asset-cascade",
+		SourceID:     source.ID,
+		Kind:         AssetKindImage,
+		Title:        "cascade image",
+		OriginalPath: "/tmp/cascade/image.png",
+		URI:          "file:///tmp/cascade/image.png",
+		Extension:    ".png",
+		ModifiedAt:   time.Now().UTC(),
+		Status:       AssetStatusAvailable,
+	}
+	if err := store.UpsertAsset(asset); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetMetadata(asset.ID, map[string]string{"width": "640"}); err != nil {
+		t.Fatal(err)
+	}
+
+	tag, err := store.UpsertTag(Tag{Name: "cascade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkTag(asset.ID, tag.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	collection, err := store.UpsertCollection(Collection{Name: "Cascade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkCollection(asset.ID, collection.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteSource(source.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := store.ListAssets(AssetFilters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != 0 || len(result.Assets) != 0 {
+		t.Fatalf("expected source deletion to cascade assets, got total=%d assets=%#v", result.Total, result.Assets)
+	}
+	if _, err := store.GetAsset(asset.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected deleted asset lookup to return sql.ErrNoRows, got %v", err)
+	}
+
+	if err := store.SetMetadata("missing-asset", map[string]string{"width": "640"}); err == nil {
+		t.Fatal("expected SetMetadata to fail for missing asset")
+	}
+	if err := store.LinkTag("missing-asset", tag.ID); err == nil {
+		t.Fatal("expected LinkTag to fail for missing asset")
+	}
+	if err := store.LinkCollection("missing-asset", collection.ID); err == nil {
+		t.Fatal("expected LinkCollection to fail for missing asset")
 	}
 }
 
