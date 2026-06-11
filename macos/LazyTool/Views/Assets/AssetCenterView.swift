@@ -135,6 +135,17 @@ public struct AssetCenterView: View {
     }
 
     private var toolbar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            toolbarRow
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+        }
+        .scrollClipDisabled()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raisedBackground.opacity(0.8))
+    }
+
+    private var toolbarRow: some View {
         HStack(spacing: 10) {
             LTDropdown(
                 "来源",
@@ -208,8 +219,6 @@ public struct AssetCenterView: View {
                 ]
             )
 
-            Spacer(minLength: 0)
-
             Button {
                 Task {
                     await viewModel.loadSources()
@@ -232,9 +241,6 @@ public struct AssetCenterView: View {
             .tint(Theme.primary)
             .disabled(viewModel.selectedAsset == nil)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 12)
-        .background(Theme.raisedBackground.opacity(0.8))
     }
 
     private var selectedFilterSource: AssetSource? {
