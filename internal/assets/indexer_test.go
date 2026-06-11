@@ -96,6 +96,27 @@ func TestUpsertSourceDefaultsWatchedFolderEnabledAndScans(t *testing.T) {
 	if result.IndexedAssets != 1 {
 		t.Fatalf("expected scan to index default-enabled source, got %#v", result)
 	}
+
+	disabled, err := service.UpsertSource(ctx, Source{
+		ID:      source.ID,
+		Type:    SourceTypeWatchedFolder,
+		Title:   source.Title,
+		Path:    root,
+		Enabled: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.Enabled {
+		t.Fatalf("expected existing watched source to be explicitly disabled: %#v", disabled)
+	}
+	disabledResult, err := service.ScanSource(ctx, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabledResult != (ScanResult{}) {
+		t.Fatalf("expected disabled source scan to return zero result, got %#v", disabledResult)
+	}
 }
 
 func TestHashFileReturnsCanceledContext(t *testing.T) {
@@ -110,6 +131,38 @@ func TestHashFileReturnsCanceledContext(t *testing.T) {
 
 	if _, err := hashFile(ctx, path); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from hashFile, got %v", err)
+	}
+}
+
+func TestScanSourceReturnsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(path, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Options{})
+
+	source, err := service.UpsertSource(context.Background(), Source{
+		Type:    SourceTypeWatchedFolder,
+		Title:   "Notes",
+		Path:    root,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := service.ScanSource(ctx, source.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from ScanSource, got %v", err)
 	}
 }
 
