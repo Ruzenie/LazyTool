@@ -179,6 +179,64 @@ func TestExecutorRenamesConfirmedPlanAndWritesAudit(t *testing.T) {
 	}
 }
 
+func TestExecutorRejectsTargetCreatedAfterConfirmation(t *testing.T) {
+	ctx := context.Background()
+	service, _, asset, root := setupOperationService(t)
+	original := asset.OriginalPath
+	target := filepath.Join(root, "final.txt")
+	targetContent := []byte("new file at target")
+
+	plan, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       asset.ID,
+			OperationType: OperationTypeRename,
+			TargetPath:    target,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ConfirmOperationPlan(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, targetContent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	executed, err := service.ExecuteOperationPlan(ctx, plan.ID)
+	if err == nil {
+		t.Fatal("expected execution to fail when target appears after confirmation")
+	}
+	if executed.Status != PlanStatusFailed {
+		t.Fatalf("expected failed plan, got %#v", executed)
+	}
+	if got, err := os.ReadFile(target); err != nil {
+		t.Fatalf("expected target file to remain: %v", err)
+	} else if string(got) != string(targetContent) {
+		t.Fatalf("expected target content %q, got %q", targetContent, got)
+	}
+	if got, err := os.ReadFile(original); err != nil {
+		t.Fatalf("expected original file to remain: %v", err)
+	} else if string(got) != "draft content" {
+		t.Fatalf("expected original content to remain, got %q", got)
+	}
+
+	detail, err := service.GetAsset(ctx, asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Asset.OriginalPath != original {
+		t.Fatalf("expected original path %q, got %q", original, detail.Asset.OriginalPath)
+	}
+	if len(detail.Audit) != 1 {
+		t.Fatalf("expected one audit entry, got %#v", detail.Audit)
+	}
+	if detail.Audit[0].Status != "failed" || detail.Audit[0].Error == "" {
+		t.Fatalf("expected failed audit entry with error, got %#v", detail.Audit[0])
+	}
+}
+
 func TestExecutorDeletesToInternalTrash(t *testing.T) {
 	ctx := context.Background()
 	service, _, asset, _ := setupOperationService(t)

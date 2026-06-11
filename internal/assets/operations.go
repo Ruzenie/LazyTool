@@ -208,6 +208,14 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 			return authErr
 		}
 		item.To = target
+		if _, err := os.Lstat(item.To); err == nil {
+			err := fmt.Errorf("target path already exists: %s", item.To)
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
+			return err
+		} else if !os.IsNotExist(err) {
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
+			return err
+		}
 		if err := os.Rename(current, item.To); err != nil {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
 			return err
