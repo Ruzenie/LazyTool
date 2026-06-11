@@ -157,6 +157,8 @@ func migrate(db *sqlx.DB) error {
 		risk TEXT NOT NULL,
 		summary TEXT DEFAULT '',
 		items TEXT DEFAULT '[]',
+		created_by TEXT DEFAULT '',
+		confirmed_at DATETIME,
 		created_at DATETIME NOT NULL,
 		updated_at DATETIME NOT NULL
 	);
@@ -166,11 +168,40 @@ func migrate(db *sqlx.DB) error {
 		plan_id TEXT DEFAULT '',
 		type TEXT NOT NULL,
 		message TEXT NOT NULL,
+		before_path TEXT DEFAULT '',
+		after_path TEXT DEFAULT '',
+		before_hash TEXT DEFAULT '',
+		actor TEXT DEFAULT '',
+		confirmed_at DATETIME,
+		executed_at DATETIME,
+		status TEXT DEFAULT '',
+		error TEXT DEFAULT '',
+		undo TEXT DEFAULT '',
 		created_at DATETIME NOT NULL,
 		FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
 	);`
-	_, err := db.Exec(schema)
-	return err
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	alterStatements := []string{
+		`ALTER TABLE asset_operation_plans ADD COLUMN created_by TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_plans ADD COLUMN confirmed_at DATETIME`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN before_path TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN after_path TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN before_hash TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN actor TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN confirmed_at DATETIME`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN executed_at DATETIME`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN status TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN error TEXT DEFAULT ''`,
+		`ALTER TABLE asset_operation_audit ADD COLUMN undo TEXT DEFAULT ''`,
+	}
+	for _, stmt := range alterStatements {
+		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return err
+		}
+	}
+	return nil
 }
 
 func nowUTC() time.Time {
@@ -573,4 +604,99 @@ func (s *Store) AuditForAsset(assetID string) ([]AuditEntry, error) {
 		return nil, fmt.Errorf("list asset audit: %w", err)
 	}
 	return audit, nil
+}
+
+func (s *Store) UpsertOperationPlan(ctx context.Context, plan OperationPlan) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	if plan.ID == "" {
+		plan.ID = stableID("operation_plan", plan.CreatedBy, nowUTC().Format(time.RFC3339Nano))
+	}
+	now := nowUTC()
+	if plan.CreatedAt.IsZero() {
+		plan.CreatedAt = now
+	}
+	plan.UpdatedAt = now
+
+	rawItems, err := json.Marshal(plan.Items)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	row := operationPlanRow{
+		ID:          plan.ID,
+		Type:        plan.Type,
+		Status:      plan.Status,
+		Risk:        plan.Risk,
+		Summary:     plan.Summary,
+		Items:       string(rawItems),
+		CreatedAt:   plan.CreatedAt,
+		UpdatedAt:   plan.UpdatedAt,
+		CreatedBy:   plan.CreatedBy,
+		ConfirmedAt: plan.ConfirmedAt,
+	}
+	_, err = s.db.NamedExecContext(ctx, `INSERT INTO asset_operation_plans
+		(id, type, status, risk, summary, items, created_by, confirmed_at, created_at, updated_at)
+		VALUES (:id, :type, :status, :risk, :summary, :items, :created_by, :confirmed_at, :created_at, :updated_at)
+		ON CONFLICT(id) DO UPDATE SET
+			type=excluded.type,
+			status=excluded.status,
+			risk=excluded.risk,
+			summary=excluded.summary,
+			items=excluded.items,
+			created_by=excluded.created_by,
+			confirmed_at=excluded.confirmed_at,
+			created_at=asset_operation_plans.created_at,
+			updated_at=excluded.updated_at`, row)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	return s.GetOperationPlan(ctx, plan.ID)
+}
+
+func (s *Store) GetOperationPlan(ctx context.Context, id string) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	var row operationPlanRow
+	if err := s.db.GetContext(ctx, &row, `SELECT * FROM asset_operation_plans WHERE id = ?`, id); err != nil {
+		return OperationPlan{}, err
+	}
+	var items []PlanItem
+	if row.Items != "" {
+		if err := json.Unmarshal([]byte(row.Items), &items); err != nil {
+			return OperationPlan{}, err
+		}
+	}
+	plan := OperationPlan{
+		ID:          row.ID,
+		Type:        row.Type,
+		Status:      row.Status,
+		Risk:        row.Risk,
+		Summary:     row.Summary,
+		Items:       items,
+		CreatedBy:   row.CreatedBy,
+		ConfirmedAt: row.ConfirmedAt,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
+	}
+	return plan, nil
+}
+
+func (s *Store) InsertAudit(ctx context.Context, entry AuditEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if entry.ID == "" {
+		entry.ID = stableID("operation_audit", entry.PlanID, entry.AssetID, string(entry.Type), nowUTC().Format(time.RFC3339Nano))
+	}
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO asset_operation_audit
+		(id, asset_id, plan_id, type, message, before_path, after_path, before_hash, actor, confirmed_at, executed_at, status, error, undo, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.AssetID, entry.PlanID, entry.Type, entry.Message, entry.BeforePath, entry.AfterPath, entry.BeforeHash,
+		entry.Actor, entry.ConfirmedAt, entry.ExecutedAt, entry.Status, entry.Error, entry.Undo, entry.CreatedAt)
+	return err
 }

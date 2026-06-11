@@ -187,6 +187,8 @@ type PlanStatus string
 const (
 	PlanStatusDraft     PlanStatus = "draft"
 	PlanStatusReady     PlanStatus = "ready"
+	PlanStatusConfirmed PlanStatus = "confirmed"
+	PlanStatusExecuting PlanStatus = "executing"
 	PlanStatusRunning   PlanStatus = "running"
 	PlanStatusCompleted PlanStatus = "completed"
 	PlanStatusFailed    PlanStatus = "failed"
@@ -202,39 +204,67 @@ const (
 )
 
 type OperationPlan struct {
-	ID        string        `json:"id" db:"id"`
-	Type      OperationType `json:"type" db:"type"`
-	Status    PlanStatus    `json:"status" db:"status"`
-	Risk      OperationRisk `json:"risk" db:"risk"`
-	Summary   string        `json:"summary" db:"summary"`
-	Items     []PlanItem    `json:"items"`
-	CreatedAt time.Time     `json:"created_at" db:"created_at"`
-	UpdatedAt time.Time     `json:"updated_at" db:"updated_at"`
+	ID          string        `json:"id" db:"id"`
+	Type        OperationType `json:"type" db:"type"`
+	Status      PlanStatus    `json:"status" db:"status"`
+	Risk        OperationRisk `json:"risk" db:"risk"`
+	Summary     string        `json:"summary" db:"summary"`
+	Items       []PlanItem    `json:"items"`
+	CreatedBy   string        `json:"created_by,omitempty"`
+	ConfirmedAt *time.Time    `json:"confirmed_at,omitempty"`
+	CreatedAt   time.Time     `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at" db:"updated_at"`
 }
 
 type operationPlanRow struct {
-	ID        string        `db:"id"`
-	Type      OperationType `db:"type"`
-	Status    PlanStatus    `db:"status"`
-	Risk      OperationRisk `db:"risk"`
-	Summary   string        `db:"summary"`
-	Items     string        `db:"items"`
-	CreatedAt time.Time     `db:"created_at"`
-	UpdatedAt time.Time     `db:"updated_at"`
+	ID          string        `db:"id"`
+	Type        OperationType `db:"type"`
+	Status      PlanStatus    `db:"status"`
+	Risk        OperationRisk `db:"risk"`
+	Summary     string        `db:"summary"`
+	Items       string        `db:"items"`
+	CreatedAt   time.Time     `db:"created_at"`
+	UpdatedAt   time.Time     `db:"updated_at"`
+	CreatedBy   string        `db:"created_by"`
+	ConfirmedAt *time.Time    `db:"confirmed_at"`
 }
 
 type PlanItem struct {
-	AssetID string `json:"asset_id" db:"asset_id"`
-	From    string `json:"from" db:"from"`
-	To      string `json:"to" db:"to"`
-	Action  string `json:"action" db:"action"`
+	AssetID       string `json:"asset_id" db:"asset_id"`
+	OperationType string `json:"operation_type,omitempty" db:"operation_type"`
+	From          string `json:"from" db:"from"`
+	To            string `json:"to" db:"to"`
+	Action        string `json:"action" db:"action"`
+	ExpectedHash  string `json:"expected_hash,omitempty"`
+	ExpectedMTime string `json:"expected_mtime,omitempty"`
+	Reversible    bool   `json:"reversible"`
 }
 
 type AuditEntry struct {
-	ID        string        `json:"id" db:"id"`
-	AssetID   string        `json:"asset_id" db:"asset_id"`
-	PlanID    string        `json:"plan_id" db:"plan_id"`
-	Type      OperationType `json:"type" db:"type"`
-	Message   string        `json:"message" db:"message"`
-	CreatedAt time.Time     `json:"created_at" db:"created_at"`
+	ID          string        `json:"id" db:"id"`
+	AssetID     string        `json:"asset_id" db:"asset_id"`
+	PlanID      string        `json:"plan_id" db:"plan_id"`
+	Type        OperationType `json:"type" db:"type"`
+	Message     string        `json:"message" db:"message"`
+	BeforePath  string        `json:"before_path,omitempty" db:"before_path"`
+	AfterPath   string        `json:"after_path,omitempty" db:"after_path"`
+	BeforeHash  string        `json:"before_hash,omitempty" db:"before_hash"`
+	Actor       string        `json:"actor,omitempty" db:"actor"`
+	ConfirmedAt *time.Time    `json:"confirmed_at,omitempty" db:"confirmed_at"`
+	ExecutedAt  *time.Time    `json:"executed_at,omitempty" db:"executed_at"`
+	Status      string        `json:"status,omitempty" db:"status"`
+	Error       string        `json:"error,omitempty" db:"error"`
+	Undo        string        `json:"undo,omitempty" db:"undo"`
+	CreatedAt   time.Time     `json:"created_at" db:"created_at"`
+}
+
+type OperationPlanRequest struct {
+	CreatedBy string                     `json:"created_by"`
+	Items     []OperationPlanRequestItem `json:"items"`
+}
+
+type OperationPlanRequestItem struct {
+	AssetID       string        `json:"asset_id"`
+	OperationType OperationType `json:"operation_type"`
+	TargetPath    string        `json:"target_path,omitempty"`
 }

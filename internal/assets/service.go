@@ -11,16 +11,18 @@ import (
 )
 
 type Service struct {
-	store   *Store
-	options Options
-	indexer *Indexer
+	store      *Store
+	options    Options
+	indexer    *Indexer
+	operations *OperationManager
 }
 
 func NewService(store *Store, options Options) *Service {
 	return &Service{
-		store:   store,
-		options: options,
-		indexer: NewIndexer(store),
+		store:      store,
+		options:    options,
+		indexer:    NewIndexer(store),
+		operations: NewOperationManager(store, InternalTrashAdapter{DataDir: options.DataDir}),
 	}
 }
 
@@ -112,6 +114,27 @@ func (s *Service) ScanSource(ctx context.Context, sourceID string) (ScanResult, 
 		return ScanResult{}, nil
 	}
 	return s.indexer.ScanWatchedFolder(ctx, source)
+}
+
+func (s *Service) CreateOperationPlan(ctx context.Context, req OperationPlanRequest) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	return s.operations.CreatePlan(ctx, req)
+}
+
+func (s *Service) ConfirmOperationPlan(ctx context.Context, id string) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	return s.operations.ConfirmPlan(ctx, id)
+}
+
+func (s *Service) ExecuteOperationPlan(ctx context.Context, id string) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	return s.operations.ExecutePlan(ctx, id)
 }
 
 func validateWatchedFolderPath(path string) (string, error) {

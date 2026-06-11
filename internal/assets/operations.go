@@ -1,0 +1,299 @@
+package assets
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+type OperationManager struct {
+	store *Store
+	trash TrashAdapter
+}
+
+func NewOperationManager(store *Store, trash TrashAdapter) *OperationManager {
+	return &OperationManager{store: store, trash: trash}
+}
+
+func (m *OperationManager) CreatePlan(ctx context.Context, req OperationPlanRequest) (OperationPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationPlan{}, err
+	}
+	if len(req.Items) == 0 {
+		return OperationPlan{}, errors.New("operation items are required")
+	}
+	actor := strings.TrimSpace(req.CreatedBy)
+	if actor == "" {
+		actor = "user"
+	}
+
+	plan := OperationPlan{
+		ID:        stableID("operation_plan", actor, nowUTC().Format(time.RFC3339Nano)),
+		Status:    PlanStatusDraft,
+		Risk:      OperationRiskLow,
+		CreatedBy: actor,
+	}
+	for i, reqItem := range req.Items {
+		item, risk, err := m.planItem(ctx, reqItem)
+		if err != nil {
+			return OperationPlan{}, err
+		}
+		if i == 0 {
+			plan.Type = reqItem.OperationType
+		} else if plan.Type != reqItem.OperationType {
+			plan.Type = ""
+		}
+		if risk == OperationRiskHigh {
+			plan.Risk = OperationRiskHigh
+		} else if risk == OperationRiskMedium && plan.Risk == OperationRiskLow {
+			plan.Risk = OperationRiskMedium
+		}
+		plan.Items = append(plan.Items, item)
+	}
+	if plan.Type == "" {
+		plan.Summary = fmt.Sprintf("mixed operation plan for %d assets", len(plan.Items))
+	} else {
+		plan.Summary = fmt.Sprintf("%s operation plan for %d assets", plan.Type, len(plan.Items))
+	}
+	return m.store.UpsertOperationPlan(ctx, plan)
+}
+
+func (m *OperationManager) planItem(ctx context.Context, req OperationPlanRequestItem) (PlanItem, OperationRisk, error) {
+	if strings.TrimSpace(req.AssetID) == "" {
+		return PlanItem{}, "", errors.New("asset id is required")
+	}
+	if req.OperationType == "" {
+		return PlanItem{}, "", errors.New("operation type is required")
+	}
+	detail, err := m.store.GetAsset(req.AssetID)
+	if err != nil {
+		return PlanItem{}, "", err
+	}
+	current := assetPath(detail.Asset)
+	root := authorizedRoot(detail)
+	if current == "" {
+		return PlanItem{}, "", errors.New("asset path is required")
+	}
+	if root == "" || !pathInside(root, current) {
+		return PlanItem{}, "", fmt.Errorf("asset path %q is outside authorized root", current)
+	}
+	item := PlanItem{
+		AssetID:       detail.Asset.ID,
+		OperationType: string(req.OperationType),
+		From:          current,
+		Action:        string(req.OperationType),
+		ExpectedHash:  detail.Asset.ContentHash,
+		ExpectedMTime: detail.Asset.ModifiedAt.Format(time.RFC3339Nano),
+		Reversible:    true,
+	}
+
+	switch req.OperationType {
+	case OperationTypeRename, OperationTypeMove:
+		target := strings.TrimSpace(req.TargetPath)
+		if target == "" {
+			return PlanItem{}, "", errors.New("target path is required")
+		}
+		target = filepath.Clean(target)
+		if !filepath.IsAbs(target) {
+			return PlanItem{}, "", errors.New("target path must be absolute")
+		}
+		if !pathInside(root, target) {
+			return PlanItem{}, "", fmt.Errorf("target path %q is outside authorized root", target)
+		}
+		if _, err := os.Stat(target); err == nil {
+			return PlanItem{}, "", fmt.Errorf("target path already exists: %s", target)
+		} else if !os.IsNotExist(err) {
+			return PlanItem{}, "", err
+		}
+		item.To = target
+		return item, OperationRiskMedium, ctx.Err()
+	case OperationTypeDelete:
+		return item, OperationRiskHigh, ctx.Err()
+	default:
+		return PlanItem{}, "", fmt.Errorf("unsupported operation type: %s", req.OperationType)
+	}
+}
+
+func (m *OperationManager) ConfirmPlan(ctx context.Context, id string) (OperationPlan, error) {
+	plan, err := m.store.GetOperationPlan(ctx, id)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	if plan.Status != PlanStatusDraft && plan.Status != PlanStatusReady {
+		return OperationPlan{}, fmt.Errorf("operation plan cannot be confirmed from status %s", plan.Status)
+	}
+	now := nowUTC()
+	plan.Status = PlanStatusConfirmed
+	plan.ConfirmedAt = &now
+	return m.store.UpsertOperationPlan(ctx, plan)
+}
+
+func (m *OperationManager) ExecutePlan(ctx context.Context, id string) (OperationPlan, error) {
+	plan, err := m.store.GetOperationPlan(ctx, id)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	if plan.Status != PlanStatusConfirmed {
+		return OperationPlan{}, fmt.Errorf("operation plan must be confirmed before execution")
+	}
+	plan.Status = PlanStatusExecuting
+	plan, err = m.store.UpsertOperationPlan(ctx, plan)
+	if err != nil {
+		return OperationPlan{}, err
+	}
+
+	var executeErr error
+	for _, item := range plan.Items {
+		if err := ctx.Err(); err != nil {
+			executeErr = err
+			break
+		}
+		if err := m.executeItem(ctx, plan, item); err != nil {
+			executeErr = errors.Join(executeErr, err)
+		}
+	}
+	if executeErr != nil {
+		plan.Status = PlanStatusFailed
+		updated, err := m.store.UpsertOperationPlan(ctx, plan)
+		if err != nil {
+			return OperationPlan{}, err
+		}
+		return updated, executeErr
+	}
+	plan.Status = PlanStatusCompleted
+	return m.store.UpsertOperationPlan(ctx, plan)
+}
+
+func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, item PlanItem) error {
+	detail, err := m.store.GetAsset(item.AssetID)
+	if err != nil {
+		return err
+	}
+	current := assetPath(detail.Asset)
+	if filepath.Clean(current) != filepath.Clean(item.From) {
+		err := fmt.Errorf("stale operation plan for asset %s: current path %q does not match planned path %q", item.AssetID, current, item.From)
+		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
+		return err
+	}
+	if item.ExpectedHash != "" && detail.Asset.ContentHash != "" && item.ExpectedHash != detail.Asset.ContentHash {
+		err := fmt.Errorf("stale operation plan for asset %s: content hash changed", item.AssetID)
+		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
+		return err
+	}
+	if item.ExpectedMTime != "" && !detail.Asset.ModifiedAt.IsZero() {
+		expected, err := time.Parse(time.RFC3339Nano, item.ExpectedMTime)
+		if err == nil && !detail.Asset.ModifiedAt.Equal(expected) {
+			staleErr := fmt.Errorf("stale operation plan for asset %s: modified time changed", item.AssetID)
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", staleErr)
+			return staleErr
+		}
+	}
+
+	switch OperationType(item.Action) {
+	case OperationTypeRename, OperationTypeMove:
+		if err := os.Rename(current, item.To); err != nil {
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
+			return err
+		}
+		asset := updateManagedPath(detail.Asset, item.To)
+		if err := m.store.UpsertAsset(asset); err != nil {
+			_ = os.Rename(item.To, current)
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
+			return err
+		}
+		return m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "completed", nil)
+	case OperationTypeDelete:
+		trashedPath, err := m.trash.Trash(ctx, current)
+		if err != nil {
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
+			return err
+		}
+		asset := updateManagedPath(detail.Asset, trashedPath)
+		asset.Status = AssetStatusTrashed
+		if err := m.store.UpsertAsset(asset); err != nil {
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, trashedPath, "failed", err)
+			return err
+		}
+		return m.insertAudit(ctx, plan, item, detail.Asset, current, trashedPath, "completed", nil)
+	default:
+		return fmt.Errorf("unsupported operation type: %s", item.Action)
+	}
+}
+
+func (m *OperationManager) insertAudit(ctx context.Context, plan OperationPlan, item PlanItem, asset Asset, beforePath, afterPath, status string, execErr error) error {
+	executedAt := nowUTC()
+	entry := AuditEntry{
+		AssetID:     item.AssetID,
+		PlanID:      plan.ID,
+		Type:        OperationType(item.Action),
+		Message:     fmt.Sprintf("%s %s", item.Action, status),
+		BeforePath:  beforePath,
+		AfterPath:   afterPath,
+		BeforeHash:  asset.ContentHash,
+		Actor:       plan.CreatedBy,
+		ConfirmedAt: plan.ConfirmedAt,
+		ExecutedAt:  &executedAt,
+		Status:      status,
+		CreatedAt:   executedAt,
+	}
+	if plan.ConfirmedAt != nil {
+		entry.Undo = fmt.Sprintf(`{"before_path":%q,"after_path":%q,"confirmed_at":%q}`, beforePath, afterPath, plan.ConfirmedAt.Format(time.RFC3339Nano))
+	} else {
+		entry.Undo = fmt.Sprintf(`{"before_path":%q,"after_path":%q}`, beforePath, afterPath)
+	}
+	if execErr != nil {
+		entry.Error = execErr.Error()
+	}
+	return m.store.InsertAudit(ctx, entry)
+}
+
+func assetPath(asset Asset) string {
+	if strings.TrimSpace(asset.ManagedPath) != "" {
+		return filepath.Clean(asset.ManagedPath)
+	}
+	if strings.TrimSpace(asset.OriginalPath) != "" {
+		return filepath.Clean(asset.OriginalPath)
+	}
+	return ""
+}
+
+func updateManagedPath(asset Asset, path string) Asset {
+	path = filepath.Clean(path)
+	asset.OriginalPath = path
+	asset.ManagedPath = path
+	asset.URI = fileURI(path)
+	asset.Title = filepath.Base(path)
+	asset.Extension = strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	return asset
+}
+
+func authorizedRoot(detail AssetDetail) string {
+	if detail.Source.Type == SourceTypeWatchedFolder {
+		return filepath.Clean(detail.Source.Path)
+	}
+	path := assetPath(detail.Asset)
+	if path == "" {
+		return ""
+	}
+	return filepath.Dir(path)
+}
+
+func pathInside(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	root = filepath.Clean(root)
+	path = filepath.Clean(path)
+	if root == path {
+		return true
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
