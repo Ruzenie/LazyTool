@@ -3,6 +3,7 @@ package assets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,27 +29,32 @@ func (a InternalTrashAdapter) Trash(ctx context.Context, path string) (string, e
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	target := nonConflictingTrashPath(root, filepath.Base(path))
-	if err := ctx.Err(); err != nil {
-		return "", err
+	for i := 1; i <= 1000; i++ {
+		target := trashCandidatePath(root, filepath.Base(path), i)
+		if _, err := os.Stat(target); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := renameNoReplace(path, target); err != nil {
+			if isAlreadyExists(err) {
+				continue
+			}
+			return "", err
+		}
+		return target, nil
 	}
-	if err := os.Rename(path, target); err != nil {
-		return "", err
-	}
-	return target, nil
+	return "", fmt.Errorf("allocate trash path for %q: too many conflicts", filepath.Base(path))
 }
 
-func nonConflictingTrashPath(root, name string) string {
-	target := filepath.Join(root, name)
-	if _, err := os.Stat(target); os.IsNotExist(err) {
-		return target
+func trashCandidatePath(root, name string, index int) string {
+	if index <= 1 {
+		return filepath.Join(root, name)
 	}
 	ext := filepath.Ext(name)
 	base := strings.TrimSuffix(name, ext)
-	for i := 2; ; i++ {
-		target = filepath.Join(root, base+" "+strconv.Itoa(i)+ext)
-		if _, err := os.Stat(target); os.IsNotExist(err) {
-			return target
-		}
-	}
+	return filepath.Join(root, base+" "+strconv.Itoa(index)+ext)
 }

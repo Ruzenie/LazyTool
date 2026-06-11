@@ -150,24 +150,16 @@ func (m *OperationManager) ExecutePlan(ctx context.Context, id string) (Operatio
 	}
 
 	var executeErr error
-	mutated := false
-	statusCtx := ctx
+	statusCtx := context.Background()
 	for _, item := range plan.Items {
 		if err := ctx.Err(); err != nil {
 			executeErr = err
 			break
 		}
-		itemMutated, err := m.executeItem(ctx, plan, item)
-		if itemMutated {
-			mutated = true
-			statusCtx = context.Background()
-		}
+		_, err := m.executeItem(ctx, plan, item)
 		if err != nil {
 			executeErr = errors.Join(executeErr, err)
 		}
-	}
-	if mutated {
-		statusCtx = context.Background()
 	}
 	if executeErr != nil {
 		plan.Status = PlanStatusFailed
@@ -228,7 +220,7 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
 			return false, err
 		}
-		if err := os.Rename(current, item.To); err != nil {
+		if err := renameNoReplace(current, item.To); err != nil {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
 			return false, err
 		}
@@ -292,7 +284,7 @@ func (m *OperationManager) validateLiveFile(ctx context.Context, item PlanItem, 
 }
 
 func (m *OperationManager) rollbackRename(ctx context.Context, plan OperationPlan, item PlanItem, original Asset, beforePath, afterPath string, cause error) error {
-	rollbackErr := os.Rename(afterPath, beforePath)
+	rollbackErr := renameNoReplace(afterPath, beforePath)
 	if rollbackErr == nil {
 		if restoreErr := m.store.UpsertAsset(original); restoreErr != nil {
 			rollbackErr = fmt.Errorf("restore asset record: %w", restoreErr)
@@ -306,7 +298,7 @@ func (m *OperationManager) rollbackRename(ctx context.Context, plan OperationPla
 }
 
 func (m *OperationManager) rollbackTrash(ctx context.Context, plan OperationPlan, item PlanItem, original Asset, beforePath, trashedPath string, cause error) error {
-	rollbackErr := os.Rename(trashedPath, beforePath)
+	rollbackErr := renameNoReplace(trashedPath, beforePath)
 	if rollbackErr == nil {
 		if restoreErr := m.store.UpsertAsset(original); restoreErr != nil {
 			rollbackErr = fmt.Errorf("restore asset record: %w", restoreErr)

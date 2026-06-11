@@ -237,6 +237,195 @@ func TestExecutorRejectsTargetCreatedAfterConfirmation(t *testing.T) {
 	}
 }
 
+func TestNoReplaceRenameRejectsExistingTarget(t *testing.T) {
+	root := t.TempDir()
+	source := filepath.Join(root, "source.txt")
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(source, []byte("source content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("target content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := renameNoReplace(source, target)
+	if err == nil {
+		t.Fatal("expected no-replace rename to reject existing target")
+	}
+	if got, err := os.ReadFile(source); err != nil {
+		t.Fatalf("expected source file to remain: %v", err)
+	} else if string(got) != "source content" {
+		t.Fatalf("expected source content to remain, got %q", got)
+	}
+	if got, err := os.ReadFile(target); err != nil {
+		t.Fatalf("expected target file to remain: %v", err)
+	} else if string(got) != "target content" {
+		t.Fatalf("expected target content to remain, got %q", got)
+	}
+}
+
+func TestExecuteCanceledAfterPlanMarkedExecutingRecordsFailure(t *testing.T) {
+	ctx := context.Background()
+	service, _, asset, _ := setupOperationService(t)
+
+	plan, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       asset.ID,
+			OperationType: OperationTypeDelete,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.ConfirmOperationPlan(ctx, plan.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	service.operations = NewOperationManager(service.Store(), cancelingTrashAdapter{cancel: cancel})
+	executed, err := service.operations.ExecutePlan(canceledCtx, plan.ID)
+	if err == nil {
+		t.Fatal("expected canceled execution to fail")
+	}
+	if executed.Status != PlanStatusFailed {
+		t.Fatalf("expected returned plan to be failed, got %#v", executed)
+	}
+	stored, err := service.Store().GetOperationPlan(ctx, plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != PlanStatusFailed {
+		t.Fatalf("expected stored plan to be failed, got %#v", stored)
+	}
+}
+
+type cancelingTrashAdapter struct {
+	cancel context.CancelFunc
+}
+
+func (a cancelingTrashAdapter) Trash(ctx context.Context, path string) (string, error) {
+	a.cancel()
+	return "", ctx.Err()
+}
+
+func TestRollbackRenameDoesNotOverwriteRecreatedOriginalPath(t *testing.T) {
+	ctx := context.Background()
+	store, source, asset := setupRollbackAsset(t)
+	root := filepath.Dir(asset.OriginalPath)
+	beforePath := asset.OriginalPath
+	afterPath := filepath.Join(root, "final.txt")
+	if err := os.Rename(beforePath, afterPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(beforePath, []byte("external replacement"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewOperationManager(store, InternalTrashAdapter{DataDir: t.TempDir()})
+	plan := OperationPlan{ID: "plan-rollback-rename", CreatedBy: "tester"}
+	item := PlanItem{AssetID: asset.ID, Action: string(OperationTypeRename)}
+	err := manager.rollbackRename(ctx, plan, item, asset, beforePath, afterPath, errors.New("forced metadata failure"))
+	if err == nil {
+		t.Fatal("expected rollback to fail when original path has been recreated")
+	}
+	assertFileContent(t, beforePath, "external replacement")
+	assertFileContent(t, afterPath, "draft content")
+
+	detail, err := store.GetAsset(asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Source.ID != source.ID {
+		t.Fatalf("source changed: %#v", detail.Source)
+	}
+}
+
+func TestRollbackTrashDoesNotOverwriteRecreatedOriginalPath(t *testing.T) {
+	ctx := context.Background()
+	store, _, asset := setupRollbackAsset(t)
+	dataDir := t.TempDir()
+	trashRoot := filepath.Join(dataDir, ".trash", "assets")
+	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beforePath := asset.OriginalPath
+	trashedPath := filepath.Join(trashRoot, filepath.Base(beforePath))
+	if err := os.Rename(beforePath, trashedPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(beforePath, []byte("external replacement"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	manager := NewOperationManager(store, InternalTrashAdapter{DataDir: dataDir})
+	plan := OperationPlan{ID: "plan-rollback-trash", CreatedBy: "tester"}
+	item := PlanItem{AssetID: asset.ID, Action: string(OperationTypeDelete)}
+	err := manager.rollbackTrash(ctx, plan, item, asset, beforePath, trashedPath, errors.New("forced metadata failure"))
+	if err == nil {
+		t.Fatal("expected rollback to fail when original path has been recreated")
+	}
+	assertFileContent(t, beforePath, "external replacement")
+	assertFileContent(t, trashedPath, "draft content")
+}
+
+func setupRollbackAsset(t *testing.T) (*Store, Source, Asset) {
+	t.Helper()
+
+	root := t.TempDir()
+	path := filepath.Join(root, "draft.txt")
+	if err := os.WriteFile(path, []byte("draft content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	source := Source{
+		ID:      NewSourceID(SourceTypeWatchedFolder, "Docs", root),
+		Type:    SourceTypeWatchedFolder,
+		Title:   "Docs",
+		Path:    root,
+		Enabled: true,
+		Status:  SourceStatusIdle,
+	}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	asset := Asset{
+		ID:           NewAssetID(source.ID, fileURI(path)),
+		SourceID:     source.ID,
+		Kind:         AssetKindDocument,
+		Title:        filepath.Base(path),
+		OriginalPath: path,
+		ManagedPath:  path,
+		URI:          fileURI(path),
+		Status:       AssetStatusAvailable,
+		ContentHash:  "hash",
+	}
+	if err := store.UpsertAsset(asset); err != nil {
+		t.Fatal(err)
+	}
+	return store, source, asset
+}
+
+func assertFileContent(t *testing.T, path, want string) {
+	t.Helper()
+
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	if string(got) != want {
+		t.Fatalf("%s content = %q, want %q", path, got, want)
+	}
+}
+
 func TestExecutorRejectsStalePlanWhenFileContentChanged(t *testing.T) {
 	ctx := context.Background()
 	service, _, asset, root := setupOperationService(t)
@@ -401,6 +590,42 @@ func TestInternalTrashUsesAbsoluteFallbackDataDir(t *testing.T) {
 	}
 	if !strings.Contains(detail.Asset.OriginalPath, filepath.Join("LazyTool", "assets", ".trash", "assets")) {
 		t.Fatalf("expected fallback trash path under LazyTool/assets, got %q", detail.Asset.OriginalPath)
+	}
+}
+
+func TestInternalTrashUsesNextAvailableName(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	root := t.TempDir()
+	path := filepath.Join(root, "draft.txt")
+	if err := os.WriteFile(path, []byte("draft content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trashRoot := filepath.Join(dataDir, ".trash", "assets")
+	if err := os.MkdirAll(trashRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(trashRoot, "draft.txt"), []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	trashedPath, err := (InternalTrashAdapter{DataDir: dataDir}).Trash(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(trashRoot, "draft 2.txt")
+	if trashedPath != want {
+		t.Fatalf("trash path = %q, want %q", trashedPath, want)
+	}
+	if got, err := os.ReadFile(want); err != nil {
+		t.Fatalf("expected trashed file: %v", err)
+	} else if string(got) != "draft content" {
+		t.Fatalf("trashed content = %q", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(trashRoot, "draft.txt")); err != nil {
+		t.Fatalf("expected existing trash file to remain: %v", err)
+	} else if string(got) != "existing" {
+		t.Fatalf("existing trash content = %q", got)
 	}
 }
 
