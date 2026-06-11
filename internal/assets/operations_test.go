@@ -69,6 +69,57 @@ func TestPlannerRejectsMoveOutsideAuthorizedRoots(t *testing.T) {
 	}
 }
 
+func TestPlannerRejectsMixedOperationPlan(t *testing.T) {
+	ctx := context.Background()
+	service, _, asset, root := setupOperationService(t)
+
+	_, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{
+			{
+				AssetID:       asset.ID,
+				OperationType: OperationTypeRename,
+				TargetPath:    filepath.Join(root, "final.txt"),
+			},
+			{
+				AssetID:       asset.ID,
+				OperationType: OperationTypeDelete,
+			},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected mixed operation plan to fail")
+	}
+}
+
+func TestPlannerRejectsSymlinkTargetOutsideAuthorizedRoot(t *testing.T) {
+	ctx := context.Background()
+	service, _, asset, root := setupOperationService(t)
+	outside := t.TempDir()
+	link := filepath.Join(root, "linked-outside")
+	if err := os.Symlink(outside, link); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			t.Skipf("symlink creation unsupported: %v", err)
+		}
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	_, err := service.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "tester",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       asset.ID,
+			OperationType: OperationTypeMove,
+			TargetPath:    filepath.Join(link, "escaped.txt"),
+		}},
+	})
+	if err == nil {
+		t.Fatal("expected symlink target outside authorized root to fail")
+	}
+	if !strings.Contains(err.Error(), "outside authorized root") {
+		t.Fatalf("expected unauthorized target error, got %v", err)
+	}
+}
+
 func TestExecutorRenamesConfirmedPlanAndWritesAudit(t *testing.T) {
 	ctx := context.Background()
 	service, _, asset, root := setupOperationService(t)

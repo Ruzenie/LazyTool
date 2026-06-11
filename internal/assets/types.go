@@ -180,6 +180,7 @@ const (
 	OperationTypeRename OperationType = "rename"
 	OperationTypeDelete OperationType = "delete"
 	OperationTypeTag    OperationType = "tag"
+	OperationTypeMixed  OperationType = "mixed"
 )
 
 type PlanStatus string

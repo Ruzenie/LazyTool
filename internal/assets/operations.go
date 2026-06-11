@@ -38,14 +38,14 @@ func (m *OperationManager) CreatePlan(ctx context.Context, req OperationPlanRequ
 		CreatedBy: actor,
 	}
 	for i, reqItem := range req.Items {
-		item, risk, err := m.planItem(ctx, reqItem)
-		if err != nil {
-			return OperationPlan{}, err
-		}
 		if i == 0 {
 			plan.Type = reqItem.OperationType
 		} else if plan.Type != reqItem.OperationType {
-			plan.Type = ""
+			return OperationPlan{}, errors.New("mixed operation plans are not supported")
+		}
+		item, risk, err := m.planItem(ctx, reqItem)
+		if err != nil {
+			return OperationPlan{}, err
 		}
 		if risk == OperationRiskHigh {
 			plan.Risk = OperationRiskHigh
@@ -54,11 +54,7 @@ func (m *OperationManager) CreatePlan(ctx context.Context, req OperationPlanRequ
 		}
 		plan.Items = append(plan.Items, item)
 	}
-	if plan.Type == "" {
-		plan.Summary = fmt.Sprintf("mixed operation plan for %d assets", len(plan.Items))
-	} else {
-		plan.Summary = fmt.Sprintf("%s operation plan for %d assets", plan.Type, len(plan.Items))
-	}
+	plan.Summary = fmt.Sprintf("%s operation plan for %d assets", plan.Type, len(plan.Items))
 	return m.store.UpsertOperationPlan(ctx, plan)
 }
 
@@ -78,7 +74,8 @@ func (m *OperationManager) planItem(ctx context.Context, req OperationPlanReques
 	if current == "" {
 		return PlanItem{}, "", errors.New("asset path is required")
 	}
-	if root == "" || !pathInside(root, current) {
+	current, err = authorizedExistingPath(root, current)
+	if err != nil {
 		return PlanItem{}, "", fmt.Errorf("asset path %q is outside authorized root", current)
 	}
 	item := PlanItem{
@@ -101,7 +98,8 @@ func (m *OperationManager) planItem(ctx context.Context, req OperationPlanReques
 		if !filepath.IsAbs(target) {
 			return PlanItem{}, "", errors.New("target path must be absolute")
 		}
-		if !pathInside(root, target) {
+		target, err = authorizedTargetPath(root, target)
+		if err != nil {
 			return PlanItem{}, "", fmt.Errorf("target path %q is outside authorized root", target)
 		}
 		if _, err := os.Stat(target); err == nil {
@@ -174,6 +172,14 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 		return err
 	}
 	current := assetPath(detail.Asset)
+	root := authorizedRoot(detail)
+	authorizedCurrent, err := authorizedExistingPath(root, current)
+	if err != nil {
+		authErr := fmt.Errorf("asset path %q is outside authorized root", current)
+		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", authErr)
+		return authErr
+	}
+	current = authorizedCurrent
 	if filepath.Clean(current) != filepath.Clean(item.From) {
 		err := fmt.Errorf("stale operation plan for asset %s: current path %q does not match planned path %q", item.AssetID, current, item.From)
 		_ = m.insertAudit(ctx, plan, item, detail.Asset, current, "", "failed", err)
@@ -195,6 +201,13 @@ func (m *OperationManager) executeItem(ctx context.Context, plan OperationPlan, 
 
 	switch OperationType(item.Action) {
 	case OperationTypeRename, OperationTypeMove:
+		target, err := authorizedTargetPath(root, item.To)
+		if err != nil {
+			authErr := fmt.Errorf("target path %q is outside authorized root", item.To)
+			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", authErr)
+			return authErr
+		}
+		item.To = target
 		if err := os.Rename(current, item.To); err != nil {
 			_ = m.insertAudit(ctx, plan, item, detail.Asset, current, item.To, "failed", err)
 			return err
@@ -280,6 +293,48 @@ func authorizedRoot(detail AssetDetail) string {
 		return ""
 	}
 	return filepath.Dir(path)
+}
+
+func authorizedExistingPath(root, path string) (string, error) {
+	root, err := realPath(root)
+	if err != nil {
+		return "", err
+	}
+	path, err = realPath(path)
+	if err != nil {
+		return "", err
+	}
+	if !pathInside(root, path) {
+		return "", errors.New("path outside root")
+	}
+	return path, nil
+}
+
+func authorizedTargetPath(root, path string) (string, error) {
+	if root == "" || path == "" || !filepath.IsAbs(path) {
+		return "", errors.New("target path must be absolute")
+	}
+	root, err := realPath(root)
+	if err != nil {
+		return "", err
+	}
+	path = filepath.Clean(path)
+	parent := filepath.Dir(path)
+	parent, err = realPath(parent)
+	if err != nil {
+		return "", err
+	}
+	if !pathInside(root, parent) {
+		return "", errors.New("target parent outside root")
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
+func realPath(path string) (string, error) {
+	if path == "" || !filepath.IsAbs(path) {
+		return "", errors.New("path must be absolute")
+	}
+	return filepath.EvalSymlinks(filepath.Clean(path))
 }
 
 func pathInside(root, path string) bool {
