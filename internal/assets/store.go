@@ -237,7 +237,7 @@ func (s *Store) UpsertSource(source Source) error {
 }
 
 func (s *Store) ListSources() ([]Source, error) {
-	var sources []Source
+	sources := []Source{}
 	err := s.db.Select(&sources, `SELECT * FROM asset_sources ORDER BY title COLLATE NOCASE`)
 	return sources, err
 }
@@ -377,7 +377,7 @@ func (s *Store) ListAssets(filters AssetFilters) (AssetListResponse, error) {
 		ORDER BY a.modified_at DESC, a.updated_at DESC
 		LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
-	var summaries []AssetSummary
+	summaries := []AssetSummary{}
 	if err := s.db.Select(&summaries, query, args...); err != nil {
 		return AssetListResponse{}, err
 	}

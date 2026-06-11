@@ -4,6 +4,7 @@ public struct AssetCenterView: View {
     @Bindable public var viewModel: AssetViewModel
     @State private var selectedTab: AssetCenterTab = .overview
     @State private var isPlanSheetPresented = false
+    @State private var isSourceFormPresented = false
     @State private var planType: AssetOperationType = .rename
     @State private var planTargetPath = ""
     @State private var newSourceTitle = ""
@@ -15,12 +16,7 @@ public struct AssetCenterView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            sourceSidebar
-                .frame(width: 252)
-            Divider()
-            detailArea
-        }
+        detailArea
         .background(Theme.workspace)
         .task {
             await viewModel.loadSources()
@@ -48,79 +44,6 @@ public struct AssetCenterView: View {
                     isPlanSheetPresented = false
                 }
             )
-        }
-    }
-
-    private var sourceSidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("来源")
-                    .font(Theme.pageTitleFont())
-                    .foregroundStyle(Theme.textPrimary)
-                StatusPill("\(viewModel.sources.count)", color: Theme.textTertiary)
-                Spacer()
-                UtilityIconButton(icon: "arrow.clockwise", help: "刷新来源") {
-                    Task {
-                        await viewModel.loadSources()
-                        await viewModel.loadAssets()
-                    }
-                }
-            }
-
-            sourceFilterRows
-
-            Divider()
-
-            sourceCreateForm
-
-            if let errorMessage = viewModel.errorMessage, !errorMessage.isEmpty {
-                AssetStatusMessage(message: errorMessage, color: Theme.danger, icon: "exclamationmark.triangle.fill")
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 18)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 16)
-        .background(Theme.panelBackground)
-    }
-
-    private var sourceFilterRows: some View {
-        VStack(spacing: 6) {
-            AssetSourceFilterRow(
-                title: "全部资产",
-                detail: "\(viewModel.assets.count) 个文件",
-                icon: "shippingbox",
-                isSelected: viewModel.filters.sourceID.isEmpty
-            ) {
-                viewModel.filters.sourceID = ""
-                viewModel.selectFirstVisibleAssetIfNeeded()
-            }
-
-            ForEach(viewModel.sources) { source in
-                AssetSourceFilterRow(
-                    title: source.title,
-                    detail: source.path,
-                    icon: sourceIcon(source.type),
-                    isSelected: viewModel.filters.sourceID == source.id,
-                    statusColor: source.status == .error ? Theme.danger : (source.status == .scanning ? Theme.primary : Theme.textTertiary)
-                ) {
-                    viewModel.filters.sourceID = source.id
-                    viewModel.selectFirstVisibleAssetIfNeeded()
-                }
-                .contextMenu {
-                    Button {
-                        Task { await viewModel.scanSource(id: source.id) }
-                    } label: {
-                        Label("扫描来源", systemImage: "arrow.clockwise")
-                    }
-                    Button(role: .destructive) {
-                        Task { await viewModel.deleteSource(id: source.id) }
-                    } label: {
-                        Label("删除来源", systemImage: "trash")
-                    }
-                }
-            }
         }
     }
 
@@ -168,6 +91,7 @@ public struct AssetCenterView: View {
                     if viewModel.errorMessage == nil {
                         newSourceTitle = ""
                         newSourcePath = ""
+                        isSourceFormPresented = false
                     }
                 }
             } label: {
@@ -234,6 +158,17 @@ public struct AssetCenterView: View {
 
     private var toolbar: some View {
         HStack(spacing: 10) {
+            Picker("来源", selection: $viewModel.filters.sourceID) {
+                Text("全部来源").tag("")
+                ForEach(viewModel.sources) { source in
+                    Text(source.title).tag(source.id)
+                }
+            }
+            .frame(width: 150)
+            .onChange(of: viewModel.filters.sourceID) { _, _ in
+                viewModel.selectFirstVisibleAssetIfNeeded()
+            }
+
             Picker("类型", selection: $viewModel.filters.kind) {
                 Text("全部类型").tag(Optional<AssetKind>.none)
                 ForEach(AssetKind.allCases, id: \.self) { kind in
@@ -279,10 +214,46 @@ public struct AssetCenterView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
+            Button {
+                isSourceFormPresented.toggle()
+            } label: {
+                Label("添加来源", systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .popover(isPresented: $isSourceFormPresented, arrowEdge: .bottom) {
+                sourceCreateForm
+                    .frame(width: 300)
+                    .padding(12)
+            }
+
+            Menu {
+                if let source = selectedFilterSource {
+                    Button {
+                        Task { await viewModel.scanSource(id: source.id) }
+                    } label: {
+                        Label("扫描来源", systemImage: "arrow.clockwise")
+                    }
+                    Button(role: .destructive) {
+                        Task { await viewModel.deleteSource(id: source.id) }
+                    } label: {
+                        Label("删除来源", systemImage: "trash")
+                    }
+                } else {
+                    Text("选择来源后可管理")
+                }
+            } label: {
+                Label("来源操作", systemImage: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .controlSize(.small)
+            .disabled(selectedFilterSource == nil)
+
             Spacer(minLength: 0)
 
             Button {
                 Task {
+                    await viewModel.loadSources()
                     await viewModel.loadAssets()
                     await viewModel.loadSelectedAssetDetail()
                 }
@@ -305,6 +276,12 @@ public struct AssetCenterView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 12)
         .background(Theme.raisedBackground.opacity(0.8))
+    }
+
+    private var selectedFilterSource: AssetSource? {
+        let sourceID = viewModel.filters.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sourceID.isEmpty else { return nil }
+        return viewModel.sources.first { $0.id == sourceID }
     }
 
     private func assetHeader(_ asset: AssetSummary) -> some View {
@@ -608,50 +585,6 @@ private enum AssetCenterTab: String, CaseIterable, Identifiable {
         case .metadata: return "元数据"
         case .activity: return "记录"
         }
-    }
-}
-
-private struct AssetSourceFilterRow: View {
-    let title: String
-    let detail: String
-    let icon: String
-    let isSelected: Bool
-    var statusColor: Color = Theme.textTertiary
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isSelected ? Theme.primary : statusColor)
-                    .frame(width: 28, height: 28)
-                    .background(isSelected ? Theme.primarySoft : Theme.hoverBackground.opacity(0.7))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title)
-                        .font(Theme.rowTitleFont())
-                        .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
-                        .lineLimit(1)
-                    Text(detail)
-                        .font(Theme.metadataFont())
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 52)
-            .background(isSelected ? Theme.selectedBackground : Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(isSelected ? Theme.primary.opacity(0.18) : Theme.separator, lineWidth: Theme.hairline)
-            }
-        }
-        .buttonStyle(.plain)
-        .help(detail)
     }
 }
 

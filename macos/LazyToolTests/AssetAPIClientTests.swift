@@ -21,6 +21,20 @@ struct AssetAPIClientTests {
         #expect(recorder.lastQueryItems?["limit"] == "20")
     }
 
+    @Test("APIClient tolerates empty asset arrays")
+    func apiClientToleratesEmptyAssetArrays() async throws {
+        let recorder = AssetMockURLProtocol.Recorder()
+        recorder.responses["/api/assets"] = """
+        {"assets":null,"total":0,"limit":50,"offset":0}
+        """.data(using: .utf8)!
+        let client = APIClient(baseURL: "http://lazy-tool.test", session: assetMockSession(recorder: recorder))
+
+        let response = try await client.fetchAssets()
+
+        #expect(response.assets.isEmpty)
+        #expect(response.total == 0)
+    }
+
     @Test("APIClient creates asset operation plan")
     func apiClientCreatesAssetOperationPlan() async throws {
         let recorder = AssetMockURLProtocol.Recorder()

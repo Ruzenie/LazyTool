@@ -240,6 +240,21 @@ public struct AssetDetail: Codable, Equatable {
     public var collections: [AssetCollection]
     public var versions: [AssetVersion]
     public var audit: [AssetAuditEntry]
+
+    private enum CodingKeys: String, CodingKey {
+        case asset, source, metadata, tags, collections, versions, audit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        asset = try container.decode(Asset.self, forKey: .asset)
+        source = try container.decode(AssetSource.self, forKey: .source)
+        metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata) ?? [:]
+        tags = try container.decodeIfPresent([AssetTag].self, forKey: .tags) ?? []
+        collections = try container.decodeIfPresent([AssetCollection].self, forKey: .collections) ?? []
+        versions = try container.decodeIfPresent([AssetVersion].self, forKey: .versions) ?? []
+        audit = try container.decodeIfPresent([AssetAuditEntry].self, forKey: .audit) ?? []
+    }
 }
 
 public struct AssetSummary: Codable, Equatable, Identifiable {
@@ -278,6 +293,29 @@ public struct AssetSummary: Codable, Equatable, Identifiable {
         case updatedAt = "updated_at"
         case sourceTitle = "source_title"
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        sourceID = try container.decode(String.self, forKey: .sourceID)
+        kind = try container.decode(AssetKind.self, forKey: .kind)
+        title = try container.decode(String.self, forKey: .title)
+        originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath) ?? ""
+        managedPath = try container.decodeIfPresent(String.self, forKey: .managedPath) ?? ""
+        uri = try container.decodeIfPresent(String.self, forKey: .uri) ?? ""
+        mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType) ?? ""
+        extensionName = try container.decodeIfPresent(String.self, forKey: .extensionName) ?? ""
+        size = try container.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        contentHash = try container.decodeIfPresent(String.self, forKey: .contentHash) ?? ""
+        modifiedAt = try container.decode(Date.self, forKey: .modifiedAt)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        originType = try container.decodeIfPresent(AssetOriginType.self, forKey: .originType) ?? .manual
+        originRefID = try container.decodeIfPresent(String.self, forKey: .originRefID) ?? ""
+        status = try container.decode(AssetStatus.self, forKey: .status)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        sourceTitle = try container.decodeIfPresent(String.self, forKey: .sourceTitle) ?? ""
+        tags = try container.decodeIfPresent([AssetTag].self, forKey: .tags) ?? []
+    }
 }
 
 public struct AssetListResponse: Codable, Equatable {
@@ -285,6 +323,18 @@ public struct AssetListResponse: Codable, Equatable {
     public var total: Int
     public var limit: Int
     public var offset: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case assets, total, limit, offset
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        assets = try container.decodeIfPresent([AssetSummary].self, forKey: .assets) ?? []
+        total = try container.decodeIfPresent(Int.self, forKey: .total) ?? assets.count
+        limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? 0
+        offset = try container.decodeIfPresent(Int.self, forKey: .offset) ?? 0
+    }
 }
 
 public struct AssetFilters: Equatable {

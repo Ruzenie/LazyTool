@@ -82,6 +82,25 @@ func TestListAssetsHandlerParsesFilters(t *testing.T) {
 	}
 }
 
+func TestListAssetsHandlerReturnsEmptyArray(t *testing.T) {
+	backend := &fakeAssetBackend{assetList: assets.AssetListResponse{Assets: []assets.AssetSummary{}, Total: 0, Limit: 50}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/assets", nil)
+
+	ListAssetsHandler(backend)(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["assets"]) != "[]" {
+		t.Fatalf("assets should encode as [], got body=%s", rec.Body.String())
+	}
+}
+
 func TestCreateAssetSourceHandlerTrimsRequest(t *testing.T) {
 	backend := &fakeAssetBackend{}
 	rec := httptest.NewRecorder()

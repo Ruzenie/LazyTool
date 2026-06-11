@@ -236,6 +236,25 @@ func TestStoreEnforcesForeignKeysForAssetRelationships(t *testing.T) {
 	}
 }
 
+func TestStoreListAssetsReturnsEmptySliceWhenNoAssets(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	result, err := store.ListAssets(AssetFilters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Assets == nil {
+		t.Fatal("expected empty assets slice, got nil")
+	}
+	if result.Total != 0 || len(result.Assets) != 0 {
+		t.Fatalf("unexpected empty list result: %#v", result)
+	}
+}
+
 func TestStoreOpensAbsolutePathWithSpaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Application Support", "LazyTool", "assets.db")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
