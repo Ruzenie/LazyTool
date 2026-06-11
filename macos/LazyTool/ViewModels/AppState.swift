@@ -138,6 +138,7 @@ public final class AppState {
     public let hostedAgentVM: HostedAgentSessionViewModel
     public let taskVM: TaskViewModel
     public let agentVM: AppAgentViewModel
+    public let assetVM: AssetViewModel
 
     public init() {
         let execURL = Bundle.main.executableURL!
@@ -188,6 +189,7 @@ public final class AppState {
         hostedAgentVM = HostedAgentSessionViewModel(apiClient: apiClient)
         taskVM = TaskViewModel(apiClient: apiClient)
         agentVM = AppAgentViewModel(apiClient: apiClient)
+        assetVM = AssetViewModel(apiClient: apiClient)
     }
 
     public func bootstrapIfNeeded() async {
