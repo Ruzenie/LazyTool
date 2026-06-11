@@ -2865,6 +2865,47 @@ public final class APIClient {
         try await get("/api/search/sources")
     }
 
+    public func fetchAssets(filters: AssetFilters = AssetFilters()) async throws -> AssetListResponse {
+        try await get(pathWithQuery("/api/assets", queryItems: filters.queryItems))
+    }
+
+    public func fetchAsset(id: String) async throws -> AssetDetail {
+        try await get("/api/assets/\(Self.encodePathSegment(id))")
+    }
+
+    public func fetchAssetSources() async throws -> [AssetSource] {
+        try await get("/api/asset-sources")
+    }
+
+    public func createAssetSource(_ source: AssetSource) async throws -> AssetSource {
+        try await post("/api/asset-sources", body: [
+            "type": source.type.rawValue,
+            "title": source.title,
+            "path": source.path,
+            "enabled": source.enabled
+        ])
+    }
+
+    public func deleteAssetSource(id: String) async throws {
+        let _: EmptyResponse = try await delete("/api/asset-sources/\(Self.encodePathSegment(id))")
+    }
+
+    public func scanAssetSource(id: String) async throws -> AssetScanResult {
+        try await post("/api/asset-sources/\(Self.encodePathSegment(id))/scan", body: [:])
+    }
+
+    public func createAssetOperationPlan(_ request: AssetOperationPlanRequest) async throws -> AssetOperationPlan {
+        try await post("/api/assets/operation-plans", body: request.body)
+    }
+
+    public func confirmAssetOperationPlan(id: String) async throws -> AssetOperationPlan {
+        try await post("/api/assets/operation-plans/\(Self.encodePathSegment(id))/confirm", body: [:])
+    }
+
+    public func executeAssetOperationPlan(id: String) async throws -> AssetOperationPlan {
+        try await post("/api/assets/operation-plans/\(Self.encodePathSegment(id))/execute", body: [:])
+    }
+
     public func fetchSearchConfig() async throws -> SearchConfig {
         try await get("/api/search/config")
     }
@@ -3006,6 +3047,16 @@ public final class APIClient {
         let (data, response) = try await session.data(from: url)
         try validate(response: response, data: data)
         return try decode(T.self, from: data, context: path)
+    }
+
+    private func pathWithQuery(_ path: String, queryItems: [URLQueryItem]) -> String {
+        guard !queryItems.isEmpty else {
+            return path
+        }
+        var components = URLComponents()
+        components.path = path
+        components.queryItems = queryItems
+        return components.string ?? path
     }
 
     private static func encodePathSegment(_ value: String) -> String {
