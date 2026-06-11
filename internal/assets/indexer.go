@@ -51,8 +51,11 @@ func (i *Indexer) ScanWatchedFolder(ctx context.Context, source Source) (ScanRes
 		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		hash, err := hashFile(path)
+		hash, err := hashFile(ctx, path)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return nil
 		}
 		uri := fileURI(path)
@@ -120,7 +123,10 @@ func assetFromFile(source Source, root, path string, info os.FileInfo, hash stri
 	}
 }
 
-func hashFile(path string) (string, error) {
+func hashFile(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -128,8 +134,23 @@ func hashFile(path string) (string, error) {
 	defer file.Close()
 
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := file.Read(buf)
+		if n > 0 {
+			if _, writeErr := hash.Write(buf[:n]); writeErr != nil {
+				return "", writeErr
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }

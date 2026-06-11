@@ -37,6 +37,10 @@ func (s *Service) UpsertSource(ctx context.Context, source Source) (Source, erro
 	if source.Type == SourceTypeWatchedFolder && source.Path == "" {
 		return Source{}, errors.New("watched folder path is required")
 	}
+	isNewSource := source.ID == ""
+	if isNewSource && !source.Enabled {
+		source.Enabled = true
+	}
 	if source.ID == "" {
 		source.ID = NewSourceID(source.Type, source.Title, source.Path)
 	}

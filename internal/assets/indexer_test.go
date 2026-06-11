@@ -2,6 +2,7 @@ package assets
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -58,6 +59,57 @@ func TestIndexerScansWatchedFolderIdempotently(t *testing.T) {
 	asset := assets.Assets[0]
 	if asset.Title != "hero.png" || asset.OriginalPath != heroPath {
 		t.Fatalf("unexpected indexed asset: %#v", asset)
+	}
+}
+
+func TestUpsertSourceDefaultsWatchedFolderEnabledAndScans(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	notePath := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(notePath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, Options{})
+
+	source, err := service.UpsertSource(ctx, Source{
+		Type:  SourceTypeWatchedFolder,
+		Title: "Notes",
+		Path:  root,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !source.Enabled {
+		t.Fatalf("expected newly created watched source to default enabled: %#v", source)
+	}
+
+	result, err := service.ScanSource(ctx, source.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IndexedAssets != 1 {
+		t.Fatalf("expected scan to index default-enabled source, got %#v", result)
+	}
+}
+
+func TestHashFileReturnsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "large.bin")
+	if err := os.WriteFile(path, []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := hashFile(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from hashFile, got %v", err)
 	}
 }
 
