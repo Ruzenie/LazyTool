@@ -276,7 +276,7 @@ struct LogLevelPicker: View {
                 Button(action: { selection = level }) {
                     Text(level)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? .white : levelColor)
+                        .foregroundStyle(isSelected ? Theme.onPrimary : levelColor)
                         .padding(.horizontal, 12)
                         .frame(height: 30)
                         .background(isSelected ? levelColor : Color.clear)
@@ -291,7 +291,7 @@ struct LogLevelPicker: View {
                         style: .continuous
                     )
                 )
-                .animation(.easeInOut(duration: 0.15), value: isSelected)
+                .animation(.easeInOut(duration: Theme.durationFast), value: isSelected)
             }
         }
         .background(Theme.hoverBackground)
@@ -330,14 +330,14 @@ struct PillButton: View {
         }
         .buttonStyle(.plain)
         .scaleEffect(isSelected ? 1.02 : 1.0)
-        .animation(.easeInOut(duration: 0.15), value: isSelected)
+        .animation(.easeInOut(duration: Theme.durationFast), value: isSelected)
     }
 
     private var foreground: Color {
         if role == .danger {
-            return isSelected ? .white : Theme.danger
+            return isSelected ? Theme.onPrimary : Theme.danger
         }
-        return isSelected ? .white : Theme.textSecondary
+        return isSelected ? Theme.onPrimary : Theme.textSecondary
     }
 
     private var background: Color {
@@ -474,7 +474,7 @@ struct PrimaryActionButton: View {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Theme.onPrimary)
             .padding(.horizontal, 14)
             .frame(height: 32)
             .background(Theme.primary)

@@ -120,6 +120,9 @@ public final class AppState {
     public var currentPage: NavigationPage = .home
     public var isNavCollapsed = false
     public var isListCollapsed = false
+    /// The user's intended list-sidebar state, kept across automatic
+    /// compact-width collapses so widening the window restores their choice.
+    public var preferredListExpanded = true
     public var serverState: ServerState = .idle
     public var initializationState: AppInitializationState = .starting
     public var selectedSettingsCategory: SettingsCategory = .general

@@ -13,6 +13,7 @@ struct GeneralSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             settingsPanel("应用") {
+                themePickerRow
                 settingsRow("开机自启动", detail: "登录 macOS 时自动启动") {
                     LTToggle(isOn: $launchAtLogin)
                 }
@@ -28,6 +29,35 @@ struct GeneralSettingsView: View {
         }
         .task {
             await loadAutomationData()
+        }
+    }
+
+    private var themePickerRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("外观主题")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Text("选择应用配色，立即生效并自动保存")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            HStack(spacing: 10) {
+                ForEach(ThemePalette.registry) { palette in
+                    ThemeSwatchCard(
+                        palette: palette,
+                        isSelected: ThemeManager.shared.themeID == palette.id
+                    ) {
+                        ThemeManager.shared.themeID = palette.id
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Divider().padding(.leading, 14)
         }
     }
 
@@ -173,5 +203,66 @@ struct GeneralSettingsView: View {
         }
 
         isLoadingAutomation = false
+    }
+}
+
+/// One selectable theme preview card: a miniature workspace + panel + accent
+/// rendered with the candidate palette's own colors, with the theme name below.
+private struct ThemeSwatchCard: View {
+    let palette: ThemePalette
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                preview
+                HStack(spacing: 4) {
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.primary)
+                    }
+                    Text(palette.name)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(palette.name)
+    }
+
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(palette.primary)
+                    .frame(width: 7, height: 7)
+                Capsule()
+                    .fill(palette.textPrimary)
+                    .frame(width: 26, height: 4)
+            }
+            Capsule()
+                .fill(palette.textTertiary)
+                .frame(width: 40, height: 4)
+            Capsule()
+                .fill(palette.textTertiary.opacity(0.6))
+                .frame(width: 32, height: 4)
+        }
+        .padding(8)
+        .frame(width: 86, height: 56, alignment: .topLeading)
+        .background(palette.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .padding(5)
+        .background(palette.workspace)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(
+                    isSelected ? Theme.primary : palette.border,
+                    lineWidth: isSelected ? 1.5 : Theme.hairline
+                )
+        }
     }
 }

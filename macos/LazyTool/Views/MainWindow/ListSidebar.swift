@@ -73,7 +73,7 @@ public struct ListSidebar<Content: View>: View {
                 icon: isCollapsed ? "chevron.right" : "chevron.left",
                 help: isCollapsed ? "展开列表" : "收起列表"
             ) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.easeInOut(duration: Theme.durationBase)) {
                     isCollapsed.toggle()
                 }
             }

@@ -8,6 +8,7 @@ public struct WorkflowRunInspectorView: View {
 
     @State private var selectedTab: WorkflowRunInspectorTab = .output
     @State private var resumeComment = ""
+    @Environment(\.windowWidth) private var windowWidth
 
     public init(
         workflowNode: WorkflowNode,
@@ -52,7 +53,7 @@ public struct WorkflowRunInspectorView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
         }
-        .frame(width: 340)
+        .frame(width: min(340, max(280, windowWidth * 0.32)))
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)

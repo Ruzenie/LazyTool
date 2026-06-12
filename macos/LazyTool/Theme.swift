@@ -1,25 +1,43 @@
 import SwiftUI
 
 public enum Theme {
-    public static let primary = Color(hex: 0x3370FF)
-    public static let primaryHover = Color(hex: 0x245BDB)
-    public static let primarySoft = Color(hex: 0xE8F0FF)
-    public static let background = Color(hex: 0xF5F6F7)
-    public static let workspace = Color(hex: 0xF7F8FA)
-    public static let sidebarBackground = Color.white
-    public static let panelBackground = Color.white
-    public static let cardBackground = Color.white
-    public static let raisedBackground = Color(hex: 0xFBFCFD)
-    public static let hoverBackground = Color(hex: 0xF2F3F5)
-    public static let selectedBackground = Color(hex: 0xE8F0FF)
-    public static let border = Color(hex: 0xDEE0E3)
-    public static let separator = Color(hex: 0xEFF0F2)
-    public static let textPrimary = Color(hex: 0x1F2329)
-    public static let textSecondary = Color(hex: 0x646A73)
-    public static let textTertiary = Color(hex: 0x8F959E)
-    public static let success = Color(hex: 0x34C759)
-    public static let warning = Color(hex: 0xFFB020)
-    public static let danger = Color(hex: 0xFF3B30)
+    /// Color tokens forward to the active palette so the whole app re-themes
+    /// when `ThemeManager.shared.palette` changes (Observation tracking).
+    private static var palette: ThemePalette { ThemeManager.shared.palette }
+
+    public static var primary: Color { palette.primary }
+    public static var primaryHover: Color { palette.primaryHover }
+    public static var primarySoft: Color { palette.primarySoft }
+    public static var background: Color { palette.background }
+    public static var workspace: Color { palette.workspace }
+    public static var sidebarBackground: Color { palette.sidebarBackground }
+    public static var panelBackground: Color { palette.panelBackground }
+    public static var cardBackground: Color { palette.cardBackground }
+    public static var raisedBackground: Color { palette.raisedBackground }
+    public static var hoverBackground: Color { palette.hoverBackground }
+    public static var selectedBackground: Color { palette.selectedBackground }
+    public static var border: Color { palette.border }
+    public static var separator: Color { palette.separator }
+    public static var textPrimary: Color { palette.textPrimary }
+    public static var textSecondary: Color { palette.textSecondary }
+    public static var textTertiary: Color { palette.textTertiary }
+    public static var success: Color { palette.success }
+    public static var warning: Color { palette.warning }
+    public static var danger: Color { palette.danger }
+    public static var codeBackground: Color { palette.codeBackground }
+    public static var codeForeground: Color { palette.codeForeground }
+    public static var onPrimary: Color { palette.onPrimary }
+    public static var videoAccent: Color { palette.videoAccent }
+    public static var audioAccent: Color { palette.audioAccent }
+    public static var shadow: Color { palette.shadow }
+
+    /// Theme-aware shadow color: keeps each call site's tuned opacity but
+    /// scales it by the active theme's shadow intensity (dark themes need
+    /// markedly stronger shadows to read as elevation).
+    public static func shadowColor(_ opacity: Double) -> Color {
+        let boost = palette.shadowOpacity / ThemePalette.feishu.shadowOpacity
+        return Color(hex: palette.shadowHex, opacity: min(opacity * boost, 0.85))
+    }
 
     public static let navExpandedWidth: CGFloat = 176
     public static let navCollapsedWidth: CGFloat = 56
@@ -31,6 +49,26 @@ public enum Theme {
     public static let windowCornerRadius: CGFloat = 12
     public static let hairline: CGFloat = 1
     public static let titlebarInsetHeight: CGFloat = 58
+
+    // 4pt-based spacing scale.
+    public static let space1: CGFloat = 4
+    public static let space2: CGFloat = 8
+    public static let space3: CGFloat = 12
+    public static let space4: CGFloat = 16
+    public static let space5: CGFloat = 20
+    public static let space6: CGFloat = 24
+    public static let space7: CGFloat = 32
+    public static let space8: CGFloat = 40
+
+    // Motion tokens: fast for hover/press feedback, base for layout changes.
+    public static let durationFast: Double = 0.14
+    public static let durationBase: Double = 0.2
+
+    /// Fill opacity for tinted pills/badges; dark panels need a stronger fill
+    /// for the tint to register.
+    public static var pillFillOpacity: Double {
+        ThemeManager.shared.palette.isDark ? 0.16 : 0.10
+    }
 
     public static func pageTitleFont() -> Font {
         .system(size: 15, weight: .semibold)
@@ -79,6 +117,23 @@ public extension View {
                     .stroke(Theme.separator, lineWidth: Theme.hairline)
             }
     }
+
+    /// Unified focus treatment for LT inputs: primary border with a soft glow
+    /// when focused, the regular separator hairline otherwise.
+    func ltFocusRing(_ isFocused: Bool, cornerRadius: CGFloat) -> some View {
+        overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(
+                    isFocused ? Theme.primary : Theme.separator,
+                    lineWidth: isFocused ? 1.5 : Theme.hairline
+                )
+        }
+        .shadow(
+            color: isFocused ? Theme.primary.opacity(0.22) : .clear,
+            radius: isFocused ? 3 : 0
+        )
+        .animation(.easeOut(duration: Theme.durationFast), value: isFocused)
+    }
 }
 
 public struct StatusPill: View {
@@ -104,7 +159,7 @@ public struct StatusPill: View {
         .foregroundStyle(color)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(color.opacity(0.1))
+        .background(color.opacity(Theme.pillFillOpacity))
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }

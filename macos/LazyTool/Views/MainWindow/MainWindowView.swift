@@ -10,6 +10,7 @@ public struct MainWindowView: View {
     @State private var pendingWorkflowDeletion: Workflow?
     @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
+    @State private var windowWidth: CGFloat = 1100
 
     public init(appState: AppState) {
         self.appState = appState
@@ -40,6 +41,21 @@ public struct MainWindowView: View {
         .background {
             Theme.workspace
                 .ignoresSafeArea()
+        }
+        .background {
+            // Single window-width probe feeding the responsive environment.
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { windowWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, newWidth in
+                        windowWidth = newWidth
+                    }
+            }
+        }
+        .environment(\.windowWidth, windowWidth)
+        .environment(\.windowWidthClass, widthClass)
+        .onChange(of: widthClass) { oldClass, newClass in
+            syncListCollapse(from: oldClass, to: newClass)
         }
         .ltConfirmationDialog(
             "删除聊天记录？",
@@ -99,6 +115,40 @@ public struct MainWindowView: View {
                 )
             }
         }
+    }
+
+    private var widthClass: WindowWidthClass {
+        WindowWidthClass.resolve(width: windowWidth)
+    }
+
+    /// Auto-collapses the list sidebar in compact windows and restores the
+    /// user's preference when space returns. A manual toggle always wins: it
+    /// writes `preferredListExpanded`, which we restore from here.
+    private func syncListCollapse(from oldClass: WindowWidthClass, to newClass: WindowWidthClass) {
+        if newClass == .compact {
+            if !appState.isListCollapsed {
+                appState.preferredListExpanded = true
+                withAnimation(.easeInOut(duration: Theme.durationBase)) {
+                    appState.isListCollapsed = true
+                }
+            }
+        } else if oldClass == .compact, appState.preferredListExpanded, appState.isListCollapsed {
+            withAnimation(.easeInOut(duration: Theme.durationBase)) {
+                appState.isListCollapsed = false
+            }
+        }
+    }
+
+    /// Binding used by the list sidebar's collapse button: a manual toggle
+    /// also records the user's preference so width-class changes restore it.
+    private var manualListCollapseBinding: Binding<Bool> {
+        Binding(
+            get: { appState.isListCollapsed },
+            set: { collapsed in
+                appState.isListCollapsed = collapsed
+                appState.preferredListExpanded = !collapsed
+            }
+        )
     }
 
     private var agentSessionDeletionConfirmation: Binding<Bool> {
@@ -175,7 +225,7 @@ public struct MainWindowView: View {
             .ignoresSafeArea()
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                withAnimation(.easeInOut(duration: Theme.durationFast)) {
                     isNotificationPanelVisible = false
                 }
             }
@@ -193,14 +243,14 @@ public struct MainWindowView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.top, 22)
-        .padding(.horizontal, 96)
+        .padding(.horizontal, widthClass == .compact ? 24 : 96)
         .zIndex(20)
         .animation(.spring(response: 0.24, dampingFraction: 0.88), value: appState.toastMessages.map(\.id))
     }
 
     private var chromeButton: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
+            withAnimation(.easeInOut(duration: Theme.durationFast)) {
                 isNotificationPanelVisible.toggle()
                 if isNotificationPanelVisible {
                     appState.markNotificationsRead()
@@ -214,7 +264,7 @@ public struct MainWindowView: View {
                     .frame(width: 34, height: 34)
                     .background(Theme.panelBackground.opacity(0.94))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
+                    .shadow(color: Theme.shadowColor(0.05), radius: 8, x: 0, y: 4)
                 if appState.unreadNotificationCount > 0 {
                     Circle()
                         .fill(Theme.danger)
@@ -278,7 +328,7 @@ public struct MainWindowView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.08), radius: 16, x: 0, y: 10)
+        .shadow(color: Theme.shadowColor(0.08), radius: 16, x: 0, y: 10)
     }
 
     @ViewBuilder
@@ -286,7 +336,7 @@ public struct MainWindowView: View {
         ListSidebar(
             title: currentListTitle,
             count: currentListCount,
-            isCollapsed: $appState.isListCollapsed,
+            isCollapsed: manualListCollapseBinding,
             searchText: $listSearchText,
             isSearchVisible: appState.currentPage != .settings
         ) {
@@ -985,14 +1035,14 @@ private struct AppToastBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(width: 460, alignment: .leading)
+        .frame(maxWidth: 460, alignment: .leading)
         .background(Theme.panelBackground.opacity(0.98))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(message.level.color.opacity(0.18), lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
     }
 }
 

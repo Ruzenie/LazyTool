@@ -25,6 +25,8 @@ public struct SettingsView: View {
                 selectedSection
             }
             .padding(24)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Theme.workspace)
     }

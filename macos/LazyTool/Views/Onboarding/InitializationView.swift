@@ -31,7 +31,8 @@ public struct InitializationView: View {
                 header
                 content
             }
-            .frame(width: 680)
+            .frame(maxWidth: 680)
+            .padding(.horizontal, 32)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
@@ -61,7 +62,7 @@ public struct InitializationView: View {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .stroke(Theme.separator, lineWidth: Theme.hairline)
                     }
-                    .shadow(color: Color.black.opacity(0.05), radius: 14, x: 0, y: 8)
+                    .shadow(color: Theme.shadowColor(0.05), radius: 14, x: 0, y: 8)
 
                 Image(systemName: statusIcon)
                     .font(.system(size: 9, weight: .bold))

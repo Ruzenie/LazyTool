@@ -21,7 +21,8 @@ struct AgentConversationView: View {
                     Color.clear.frame(height: 1).id(Self.bottomAnchor)
                 }
                 .padding(18)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(maxWidth: 880, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
             }
             .background(Theme.workspace)
             .onChange(of: messages.count) { _, _ in

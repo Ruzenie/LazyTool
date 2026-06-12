@@ -475,7 +475,7 @@ public struct AgentHomeView: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(isInputFocused ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
             }
-            .shadow(color: Color.black.opacity(0.08), radius: 22, x: 0, y: 12)
+            .shadow(color: Theme.shadowColor(0.08), radius: 22, x: 0, y: 12)
 
             inputControlBar
         }
@@ -872,7 +872,7 @@ private struct AgentResultTabs: View {
             Capsule()
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 6)
+        .shadow(color: Theme.shadowColor(0.04), radius: 12, x: 0, y: 6)
     }
 }
 
@@ -1121,14 +1121,15 @@ private struct AgentQuestionRailHoverPanel: View {
         .padding(.trailing, AppAgentQuestionRailLayout.panelOuterTrailingPadding)
         .padding(.vertical, 12)
         .frame(width: Self.panelWidth)
-        .background(Color(hex: 0xF8FBFF))
+        .background(Theme.primarySoft.opacity(0.32))
+        .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Theme.primary.opacity(0.18), lineWidth: Theme.hairline)
         )
         .shadow(color: Theme.primary.opacity(0.12), radius: 24, x: 0, y: 12)
-        .shadow(color: Color.black.opacity(0.08), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.shadow, radius: 18, x: 0, y: 10)
     }
 }
 
@@ -1428,7 +1429,7 @@ private struct AgentMediaPreview: View {
                         Circle()
                             .stroke(Theme.separator, lineWidth: Theme.hairline)
                     }
-                    .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+                    .shadow(color: Theme.shadowColor(0.12), radius: 8, x: 0, y: 4)
             }
             .buttonStyle(.plain)
             .padding(8)
@@ -1559,7 +1560,7 @@ private struct AgentMediaDownloadButton: View {
                 Circle()
                     .stroke(didSave ? Theme.success.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
             }
-            .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+            .shadow(color: Theme.shadowColor(0.12), radius: 8, x: 0, y: 4)
         }
         .buttonStyle(.plain)
         .disabled(isSaving || !AppAgentMediaDownload.canDownload(media))
@@ -2280,7 +2281,7 @@ private struct AgentMessageActionBar: View {
             Capsule()
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 5)
+        .shadow(color: Theme.shadowColor(0.06), radius: 10, x: 0, y: 5)
     }
 }
 

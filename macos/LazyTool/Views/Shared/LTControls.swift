@@ -75,6 +75,7 @@ public struct LTTextInput: View {
             }
         }
         .textFieldStyle(.plain)
+        .focused($isFocused)
         .font(font)
         .foregroundStyle(foregroundColor)
         .multilineTextAlignment(alignment)
@@ -83,15 +84,14 @@ public struct LTTextInput: View {
         .frame(minHeight: height)
         .background(isDisabled ? disabledBackgroundColor : backgroundColor)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
+        .ltFocusRing(isFocused, cornerRadius: 8)
         .disabled(isDisabled)
         .onSubmit {
             onSubmit?()
         }
     }
+
+    @FocusState private var isFocused: Bool
 }
 
 public struct LTSearchInput: View {
@@ -110,6 +110,7 @@ public struct LTSearchInput: View {
                 .foregroundStyle(Theme.textTertiary)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
+                .focused($isFocused)
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textPrimary)
             if !text.isEmpty {
@@ -129,12 +130,11 @@ public struct LTSearchInput: View {
         .frame(height: 28)
         .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .shadow(color: Color.black.opacity(0.025), radius: 6, x: 0, y: 3)
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
+        .shadow(color: Theme.shadowColor(0.025), radius: 6, x: 0, y: 3)
+        .ltFocusRing(isFocused, cornerRadius: 8)
     }
+
+    @FocusState private var isFocused: Bool
 }
 
 public struct LTTextArea: View {
@@ -175,16 +175,16 @@ public struct LTTextArea: View {
                 .foregroundStyle(Theme.textPrimary)
                 .scrollContentBackground(.hidden)
                 .padding(6)
+                .focused($isFocused)
                 .disabled(isDisabled)
         }
         .frame(height: height)
         .background(isDisabled ? disabledBackgroundColor : backgroundColor)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
+        .ltFocusRing(isFocused, cornerRadius: 8)
     }
+
+    @FocusState private var isFocused: Bool
 }
 
 public struct LTDropdown<Value: Hashable>: View {
@@ -215,7 +215,7 @@ public struct LTDropdown<Value: Hashable>: View {
     public var body: some View {
         Button {
             guard !isDisabled else { return }
-            withAnimation(.easeInOut(duration: 0.12)) {
+            withAnimation(.easeInOut(duration: Theme.durationFast)) {
                 isExpanded.toggle()
             }
         } label: {
@@ -266,7 +266,7 @@ public struct LTDropdown<Value: Hashable>: View {
                 Button {
                     selection = option.value
                     onChange?()
-                    withAnimation(.easeInOut(duration: 0.12)) {
+                    withAnimation(.easeInOut(duration: Theme.durationFast)) {
                         isExpanded = false
                     }
                 } label: {
@@ -311,7 +311,7 @@ public struct LTDropdown<Value: Hashable>: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
     }
 }
 
@@ -381,10 +381,10 @@ public struct LTToggle: View {
                         .fill(isOn ? Theme.primary : Theme.hoverBackground)
                         .frame(width: 34, height: 20)
                     Circle()
-                        .fill(Color.white)
+                        .fill(Theme.onPrimary)
                         .frame(width: 16, height: 16)
                         .padding(2)
-                        .shadow(color: Color.black.opacity(0.12), radius: 2, x: 0, y: 1)
+                        .shadow(color: Theme.shadow, radius: 2, x: 0, y: 1)
                 }
                 if !title.isEmpty {
                     Text(title)
@@ -471,7 +471,7 @@ public struct LTDisclosure<LabelContent: View, ExpandedContent: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.12)) {
+                withAnimation(.easeInOut(duration: Theme.durationFast)) {
                     isExpanded.toggle()
                 }
             } label: {
@@ -574,7 +574,7 @@ public struct LTActionMenu: View {
 
     public var body: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.12)) {
+            withAnimation(.easeInOut(duration: Theme.durationFast)) {
                 isExpanded.toggle()
             }
         } label: {
@@ -598,7 +598,7 @@ public struct LTActionMenu: View {
                         Button {
                             guard item.isEnabled else { return }
                             item.action()
-                            withAnimation(.easeInOut(duration: 0.12)) {
+                            withAnimation(.easeInOut(duration: Theme.durationFast)) {
                                 isExpanded = false
                             }
                         } label: {
@@ -630,7 +630,7 @@ public struct LTActionMenu: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Theme.separator, lineWidth: Theme.hairline)
                 }
-                .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
+                .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
                 .offset(y: 34)
                 .zIndex(1000)
             }
@@ -675,7 +675,7 @@ private struct LTModalModifier<ModalContent: View>: ViewModifier {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .stroke(Theme.separator, lineWidth: Theme.hairline)
                     }
-                    .shadow(color: Color.black.opacity(0.16), radius: 24, x: 0, y: 14)
+                    .shadow(color: Theme.shadowColor(0.16), radius: 24, x: 0, y: 14)
             }
             .transition(.opacity.combined(with: .scale(scale: 0.98)))
             .zIndex(2000)
@@ -874,7 +874,7 @@ private struct LTPopoverModifier<PopoverContent: View>: ViewModifier {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(Theme.separator, lineWidth: Theme.hairline)
                     }
-                    .shadow(color: Color.black.opacity(0.12), radius: 18, x: 0, y: 10)
+                    .shadow(color: Theme.shadowColor(0.12), radius: 18, x: 0, y: 10)
                     .offset(y: 34)
                     .zIndex(1000)
             }
@@ -942,7 +942,7 @@ private struct LTDialogButton: View {
     }
 
     private var foregroundColor: Color {
-        role == .destructive ? Color.white : Theme.textPrimary
+        role == .destructive ? Theme.onPrimary : Theme.textPrimary
     }
 
     private var backgroundColor: Color {

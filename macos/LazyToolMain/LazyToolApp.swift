@@ -5,7 +5,7 @@ import LazyToolCore
 class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .aqua)
+        ThemeManager.shared.applyAppearance()
         configureApplicationIcon()
         showMainWindowSoon()
     }
@@ -105,14 +105,8 @@ private struct MainWindowConfigurator: NSViewRepresentable {
 
     private func configure(window: NSWindow?) {
         guard let window else { return }
-        window.appearance = NSAppearance(named: .aqua)
+        ThemeManager.shared.configure(window: window)
         window.styleMask.insert(.fullSizeContentView)
-        window.backgroundColor = NSColor(
-            calibratedRed: 0xF7 / 255,
-            green: 0xF8 / 255,
-            blue: 0xFA / 255,
-            alpha: 1
-        )
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
