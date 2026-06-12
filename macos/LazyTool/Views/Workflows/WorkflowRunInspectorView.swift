@@ -102,12 +102,50 @@ public struct WorkflowRunInspectorView: View {
         case .output:
             VStack(alignment: .leading, spacing: 10) {
                 keyValueRows(runNode.output, emptyText: "暂无输出")
+                outputRefs
                 if let error = runNode.error, !error.isEmpty {
                     labeledText("错误", value: error, color: Theme.danger)
                 }
             }
         case .logs:
             logRows
+        }
+    }
+
+    private var outputRefs: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !runNode.outputRefs.isEmpty {
+                Text("本次产出")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+
+                ForEach(runNode.outputRefs) { ref in
+                    HStack(spacing: 8) {
+                        Image(systemName: outputRefIcon(ref))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(outputRefColor(ref))
+                            .frame(width: 18, height: 18)
+                            .background(outputRefColor(ref).opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(outputRefTitle(ref))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            Text(outputRefDetail(ref))
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .background(Theme.workspace.opacity(0.58))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
         }
     }
 
@@ -209,6 +247,46 @@ public struct WorkflowRunInspectorView: View {
             .font(.system(size: 12))
             .foregroundStyle(Theme.textTertiary)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func outputRefTitle(_ ref: WorkflowOutputRef) -> String {
+        if !ref.portID.isEmpty {
+            return ref.portID
+        }
+        return ref.type.rawValue
+    }
+
+    private func outputRefDetail(_ ref: WorkflowOutputRef) -> String {
+        switch ref.status {
+        case .stored:
+            return ref.resultID ?? ref.assetID ?? ref.uri ?? "已保存"
+        case .failed:
+            return ref.error ?? "保存失败"
+        case .skipped:
+            return ref.error ?? "未保存"
+        }
+    }
+
+    private func outputRefColor(_ ref: WorkflowOutputRef) -> Color {
+        switch ref.status {
+        case .stored:
+            return Theme.success
+        case .failed:
+            return Theme.danger
+        case .skipped:
+            return Theme.textTertiary
+        }
+    }
+
+    private func outputRefIcon(_ ref: WorkflowOutputRef) -> String {
+        switch ref.status {
+        case .stored:
+            return ref.assetID == nil ? "doc.text.fill" : "tray.and.arrow.down.fill"
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        case .skipped:
+            return "minus.circle"
+        }
     }
 }
 

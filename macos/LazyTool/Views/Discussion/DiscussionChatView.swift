@@ -563,6 +563,10 @@ public struct DiscussionChatView: View {
                 actionButton(title: "复制方案", icon: "doc.on.doc") {
                     copyPlan(snapshot)
                 }
+                actionButton(title: saveArtifactTitle, icon: "tray.and.arrow.down") {
+                    saveSelectedArtifact()
+                }
+                .disabled(!canSaveSelectedArtifact(snapshot) || isSavingSelectedArtifact)
                 actionButton(title: "新建讨论", icon: "plus.bubble") {
                     appState?.discussionVM.startNewDiscussion()
                 }
@@ -874,6 +878,13 @@ public struct DiscussionChatView: View {
         }
     }
 
+    private func saveSelectedArtifact() {
+        guard let appState, let type = discussionArtifactType(for: selectedArtifactTab) else { return }
+        Task {
+            await appState.discussionVM.saveArtifactResult(type, for: discussion.id)
+        }
+    }
+
     private func sendHumanMessage() {
         let text = humanDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let appState else { return }
@@ -932,11 +943,46 @@ public struct DiscussionChatView: View {
         }
     }
 
+    private var saveArtifactTitle: String {
+        isSavingSelectedArtifact ? "保存中" : "保存产物"
+    }
+
+    private var isSavingSelectedArtifact: Bool {
+        guard let appState, let type = discussionArtifactType(for: selectedArtifactTab) else { return false }
+        return appState.discussionVM.isSavingArtifactResult(discussion.id, type: type)
+    }
+
+    private func canSaveSelectedArtifact(_ snapshot: DiscussionCommandSnapshot) -> Bool {
+        switch selectedArtifactTab {
+        case .solution:
+            return !(snapshot.finalSummary ?? snapshot.solutionDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .plan:
+            return !(snapshot.planDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !snapshot.planSteps.isEmpty
+        case .dispatch:
+            return !(snapshot.dispatchDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .working, .risks:
+            return false
+        }
+    }
+
     private func artifactTab(for type: DiscussionArtifactType) -> ArtifactTab {
         switch type {
         case .solution: .solution
         case .plan: .plan
         case .dispatch: .dispatch
+        }
+    }
+
+    private func discussionArtifactType(for tab: ArtifactTab) -> DiscussionArtifactType? {
+        switch tab {
+        case .solution:
+            return .solution
+        case .plan:
+            return .plan
+        case .dispatch:
+            return .dispatch
+        case .working, .risks:
+            return nil
         }
     }
 

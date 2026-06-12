@@ -85,6 +85,40 @@ func TestWorkflowValidateRejectsWhitespacePaddedNodeIDs(t *testing.T) {
 	}
 }
 
+func TestWorkflowValidateRejectsInvalidPorts(t *testing.T) {
+	wf := Workflow{
+		ID:     "workflow-1",
+		Name:   "Ports",
+		Status: StatusDraft,
+		Source: SourceManual,
+		Nodes: []Node{{
+			ID:     "node-1",
+			Type:   NodeOutputNotify,
+			Title:  "Notify",
+			Status: NodeStatusReady,
+			InputPorts: []Port{{
+				ID:       "message",
+				Type:     IOTypeText,
+				Required: true,
+			}, {
+				ID:   "message",
+				Type: IOType("unknown"),
+			}},
+		}},
+	}
+
+	err := wf.Validate()
+	if err == nil || !strings.Contains(err.Error(), "duplicate input port id") {
+		t.Fatalf("Validate() error = %v, want duplicate input port id", err)
+	}
+
+	wf.Nodes[0].InputPorts[1].ID = "payload"
+	err = wf.Validate()
+	if err == nil || !strings.Contains(err.Error(), "invalid type") {
+		t.Fatalf("Validate() error = %v, want invalid type", err)
+	}
+}
+
 func TestNormalizeNodeStatusMarksIncompleteAutomationNode(t *testing.T) {
 	node := Node{
 		ID:     "node-1",
@@ -125,5 +159,31 @@ func TestNormalizeDoesNotMutateOriginalWorkflowNodesOrConfig(t *testing.T) {
 	}
 	if normalized.Nodes[0].Status != NodeStatusNeedsConfig {
 		t.Fatalf("normalized status = %q, want %q", normalized.Nodes[0].Status, NodeStatusNeedsConfig)
+	}
+}
+
+func TestNormalizeDoesNotMutateOriginalWorkflowPorts(t *testing.T) {
+	wf := Workflow{
+		ID:     "workflow-1",
+		Name:   "Ports",
+		Status: StatusDraft,
+		Source: SourceManual,
+		Nodes: []Node{{
+			ID:          "node-1",
+			Type:        NodeOutputNotify,
+			Title:       "Notify",
+			Status:      NodeStatusReady,
+			Config:      map[string]any{"message": "hello"},
+			InputPorts:  []Port{{ID: "message", Type: IOTypeText, Required: true}},
+			OutputPorts: []Port{{ID: "delivered", Type: IOTypeJSON}},
+		}},
+	}
+
+	normalized := Normalize(wf)
+	normalized.Nodes[0].InputPorts[0].ID = "changed"
+	normalized.Nodes[0].OutputPorts[0].ID = "changed-output"
+
+	if wf.Nodes[0].InputPorts[0].ID != "message" || wf.Nodes[0].OutputPorts[0].ID != "delivered" {
+		t.Fatalf("original ports mutated: %#v", wf.Nodes[0])
 	}
 }

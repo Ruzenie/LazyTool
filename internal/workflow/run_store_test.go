@@ -232,6 +232,36 @@ func TestRunStoreCopiesNestedNodeOutput(t *testing.T) {
 	}
 }
 
+func TestRunStoreCopiesOutputRefs(t *testing.T) {
+	store := NewRunStore()
+	run := store.CreateRun(CreateRunRequest{
+		Workflow: Workflow{
+			ID:     "workflow-1",
+			Name:   "Output refs",
+			Status: StatusDraft,
+			Source: SourceManual,
+			Nodes:  []Node{{ID: "node-1", Type: NodeOutputNotify, Title: "Notify", Status: NodeStatusReady}},
+		},
+	})
+	store.UpdateNode(run.ID, "node-1", func(node *RunNode) {
+		node.OutputRefs = []OutputRef{{PortID: "summary", Type: IOTypeReport, Status: OutputCaptureStored, ResultID: "result-1"}}
+	})
+
+	snapshot, ok := store.GetRun(run.ID)
+	if !ok {
+		t.Fatal("expected run snapshot")
+	}
+	snapshot.Nodes[0].OutputRefs[0].ResultID = "mutated"
+
+	fresh, ok := store.GetRun(run.ID)
+	if !ok {
+		t.Fatal("expected run snapshot")
+	}
+	if fresh.Nodes[0].OutputRefs[0].ResultID != "result-1" {
+		t.Fatalf("stored output refs mutated: %#v", fresh.Nodes[0].OutputRefs)
+	}
+}
+
 func TestRunStoreCopiesNestedEventPayload(t *testing.T) {
 	store := NewRunStore()
 	run := store.CreateRun(CreateRunRequest{

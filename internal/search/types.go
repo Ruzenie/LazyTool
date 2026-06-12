@@ -153,18 +153,21 @@ const (
 )
 
 type MediaResult struct {
-	ID         string    `json:"id"`
-	Kind       MediaKind `json:"kind"`
-	Title      string    `json:"title"`
-	SourceURL  string    `json:"source_url,omitempty"`
-	MediaURL   string    `json:"media_url,omitempty"`
-	Base64Data string    `json:"base64_data,omitempty"`
-	MIMEType   string    `json:"mime_type,omitempty"`
-	Thumbnail  string    `json:"thumbnail_url,omitempty"`
-	Width      int       `json:"width,omitempty"`
-	Height     int       `json:"height,omitempty"`
-	Duration   float64   `json:"duration,omitempty"`
-	CitationID string    `json:"citation_id,omitempty"`
+	ID            string    `json:"id"`
+	Kind          MediaKind `json:"kind"`
+	Title         string    `json:"title"`
+	SourceURL     string    `json:"source_url,omitempty"`
+	MediaURL      string    `json:"media_url,omitempty"`
+	Base64Data    string    `json:"base64_data,omitempty"`
+	MIMEType      string    `json:"mime_type,omitempty"`
+	Thumbnail     string    `json:"thumbnail_url,omitempty"`
+	Width         int       `json:"width,omitempty"`
+	Height        int       `json:"height,omitempty"`
+	Duration      float64   `json:"duration,omitempty"`
+	CitationID    string    `json:"citation_id,omitempty"`
+	AssetID       string    `json:"asset_id,omitempty"`
+	CaptureStatus string    `json:"capture_status,omitempty"`
+	CaptureError  string    `json:"capture_error,omitempty"`
 }
 
 type Feedback struct {

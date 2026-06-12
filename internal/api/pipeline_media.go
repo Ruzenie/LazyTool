@@ -15,6 +15,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/contract"
 	"github.com/ruzenie/lazy-tool/internal/agentruntime/pipeline"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
@@ -52,6 +53,7 @@ func (s *Server) runAgentMediaPipeline(ctx context.Context, route AgentRoute, re
 		response.Memory = memoryForAgentResponse(req, response)
 		return response
 	}
+	media = s.captureGeneratedMedia(ctx, media, req, prompt)
 	response.Message = "已生成图片。"
 	response.Provider = providerName
 	response.Media = media
@@ -235,6 +237,67 @@ func generateOpenAICompatibleImage(ctx context.Context, provider config.Provider
 		return nil, fmt.Errorf("图片生成响应里没有可展示图片")
 	}
 	return media, nil
+}
+
+func (s *Server) captureGeneratedMedia(ctx context.Context, media []search.MediaResult, req agentapi.ChatRequest, prompt string) []search.MediaResult {
+	if len(media) == 0 {
+		return media
+	}
+	var assetRegistrar outputcapture.AssetRegistrar
+	if s.assetService != nil {
+		assetRegistrar = s.assetService
+	}
+	capture := outputcapture.NewService(outputcapture.Options{Assets: assetRegistrar})
+	for index := range media {
+		item := &media[index]
+		captured := capture.Capture(ctx, outputcapture.Request{
+			Type:       outputcapture.OutputTypeImage,
+			Title:      item.Title,
+			URI:        item.MediaURL,
+			Base64Data: captureBase64Payload(item.Base64Data),
+			MIMEType:   item.MIMEType,
+			Source: outputcapture.Source{
+				Type: outputcapture.SourceTypeConversation,
+				ID:   mediaOriginID(req, item.ID),
+			},
+			Metadata: map[string]string{
+				"prompt":       prompt,
+				"media_id":     item.ID,
+				"session_id":   strings.TrimSpace(req.SessionID),
+				"source_url":   strings.TrimSpace(item.SourceURL),
+				"capture_path": "agent_media_pipeline",
+			},
+		})
+		item.AssetID = captured.AssetID
+		item.CaptureStatus = string(captured.Status)
+		item.CaptureError = captured.Error
+	}
+	return media
+}
+
+func captureBase64Payload(payload string) string {
+	payload = strings.TrimSpace(payload)
+	if strings.HasPrefix(strings.ToLower(payload), "data:") {
+		_, value, ok := strings.Cut(payload, ",")
+		if ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return payload
+}
+
+func mediaOriginID(req agentapi.ChatRequest, mediaID string) string {
+	parts := []string{}
+	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
+		parts = append(parts, sessionID)
+	}
+	if message := strings.TrimSpace(req.Message); message != "" {
+		parts = append(parts, "message="+message)
+	}
+	if mediaID = strings.TrimSpace(mediaID); mediaID != "" {
+		parts = append(parts, "media="+mediaID)
+	}
+	return strings.Join(parts, ":")
 }
 
 func openAICompatibleImageGenerationURL(baseURL string) (string, error) {

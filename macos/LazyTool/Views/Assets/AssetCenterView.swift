@@ -203,6 +203,7 @@ public struct AssetCenterView: View {
 
         return HStack(spacing: AssetToolbarMetrics.filterSpacing) {
             sourceFilter(width: metrics.dropdownWidth)
+            originFilter(width: metrics.dropdownWidth)
             kindFilter(width: metrics.dropdownWidth)
             statusFilter(width: metrics.dropdownWidth)
             extensionFilter(width: metrics.extensionWidth)
@@ -213,8 +214,8 @@ public struct AssetCenterView: View {
 
     private func filterMetrics(contentWidth: CGFloat, dropdownMaxWidth: CGFloat) -> (dropdownWidth: CGFloat, extensionWidth: CGFloat) {
         let extensionWidth = contentWidth < 760 ? AssetToolbarMetrics.compactExtensionWidth : AssetToolbarMetrics.extensionWidth
-        let occupiedWidth = extensionWidth + AssetToolbarMetrics.iconButtonWidth + AssetToolbarMetrics.filterSpacing * 4
-        let dropdownWidth = (contentWidth - occupiedWidth) / 3
+        let occupiedWidth = extensionWidth + AssetToolbarMetrics.iconButtonWidth + AssetToolbarMetrics.filterSpacing * 5
+        let dropdownWidth = (contentWidth - occupiedWidth) / 4
 
         return (
             max(AssetToolbarMetrics.minimumDropdownWidth, min(dropdownMaxWidth, dropdownWidth)),
@@ -241,6 +242,19 @@ public struct AssetCenterView: View {
             selection: $viewModel.filters.kind,
             options: [LTDropdownOption(Optional<AssetKind>.none, title: "全部类型")] + AssetKind.allCases.map {
                 LTDropdownOption(Optional($0), title: kindTitle($0), icon: kindIcon($0))
+            },
+            width: width
+        ) {
+            viewModel.selectFirstVisibleAssetIfNeeded()
+        }
+    }
+
+    private func originFilter(width: CGFloat) -> some View {
+        LTDropdown(
+            "产出来源",
+            selection: $viewModel.filters.originType,
+            options: [LTDropdownOption(Optional<AssetOriginType>.none, title: "全部产出")] + AssetOriginType.allCases.map {
+                LTDropdownOption(Optional($0), title: originTitle($0), icon: originIcon($0))
             },
             width: width
         ) {
@@ -352,6 +366,7 @@ public struct AssetCenterView: View {
                     .textSelection(.enabled)
                 HStack(spacing: 6) {
                     StatusPill(kindTitle(asset.kind), color: kindColor(asset.kind))
+                    StatusPill(originTitle(asset.originType), color: Theme.textTertiary, icon: originIcon(asset.originType))
                     StatusPill(statusTitle(asset.status), color: statusColor(asset.status))
                     StatusPill(formatByteCount(asset.size), color: Theme.textTertiary)
                 }
@@ -558,6 +573,30 @@ public struct AssetCenterView: View {
         case .audio: return Color(hex: 0x0EA5E9)
         case .archive: return Theme.warning
         case .other: return Theme.textTertiary
+        }
+    }
+
+    private func originTitle(_ origin: AssetOriginType) -> String {
+        switch origin {
+        case .discussion: return "讨论室"
+        case .workflow: return "工作流"
+        case .agent: return "Agent"
+        case .media: return "对话媒体"
+        case .research: return "研究"
+        case .manual: return "手动"
+        case .folder: return "文件夹"
+        }
+    }
+
+    private func originIcon(_ origin: AssetOriginType) -> String {
+        switch origin {
+        case .discussion: return "bubble.left.and.bubble.right"
+        case .workflow: return "point.3.connected.trianglepath.dotted"
+        case .agent: return "person.crop.circle.badge.checkmark"
+        case .media: return "photo.on.rectangle"
+        case .research: return "magnifyingglass"
+        case .manual: return "hand.point.up.left"
+        case .folder: return "folder"
         }
     }
 

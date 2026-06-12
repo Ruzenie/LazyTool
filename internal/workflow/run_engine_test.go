@@ -156,6 +156,57 @@ func TestRunEngineSkipsDownstreamOnFailure(t *testing.T) {
 	}
 }
 
+func TestRunEngineFailsNodeWhenRequiredInputPortMissing(t *testing.T) {
+	store := NewRunStore()
+	run := store.CreateRun(CreateRunRequest{
+		Workflow: Workflow{
+			ID:     "workflow-1",
+			Name:   "Typed input",
+			Status: StatusDraft,
+			Source: SourceManual,
+			Nodes: []Node{{
+				ID:     "node-notify",
+				Type:   NodeOutputNotify,
+				Title:  "Notify",
+				Status: NodeStatusReady,
+				Config: map[string]any{},
+				InputPorts: []Port{{
+					ID:       "message",
+					Type:     IOTypeText,
+					Required: true,
+				}},
+			}},
+		},
+		Trigger: RunTriggerManual,
+	})
+	deliverCount := 0
+	engine := NewRunEngine(store, ExecutorRegistry{
+		NodeOutputNotify: NewNotifyExecutor(func(message string, level string) error {
+			deliverCount++
+			return nil
+		}),
+	})
+
+	err := engine.Run(context.Background(), run.ID)
+	if err == nil || !strings.Contains(err.Error(), `required input "message" is missing`) {
+		t.Fatalf("Run() error = %v, want required input missing", err)
+	}
+	if deliverCount != 0 {
+		t.Fatalf("deliverCount = %d, want executor not called", deliverCount)
+	}
+	snapshot, ok := store.GetRun(run.ID)
+	if !ok {
+		t.Fatal("expected run snapshot")
+	}
+	if snapshot.Status != RunStatusFailed {
+		t.Fatalf("run status = %q, want failed", snapshot.Status)
+	}
+	node := runNodeByIDForTest(t, snapshot, "node-notify")
+	if node.Status != RunNodeStatusFailed || !strings.Contains(node.Error, "required input") {
+		t.Fatalf("node = %#v", node)
+	}
+}
+
 func TestRunEngineConditionFalseExecutesFalseBranchOnly(t *testing.T) {
 	store := NewRunStore()
 	run := store.CreateRun(CreateRunRequest{
@@ -604,6 +655,104 @@ func TestRunEngineMapsTopLevelExternalRefOutput(t *testing.T) {
 	node := runNodeByIDForTest(t, snapshot, "node-research")
 	if node.ExternalRef["research_run_id"] != "research-run-1" {
 		t.Fatalf("external refs = %#v", node.ExternalRef)
+	}
+}
+
+func TestRunEngineCapturesDeclaredOutputPorts(t *testing.T) {
+	store := NewRunStore()
+	run := store.CreateRun(CreateRunRequest{
+		Workflow: Workflow{
+			ID:     "workflow-1",
+			Name:   "Output capture",
+			Status: StatusDraft,
+			Source: SourceManual,
+			Nodes: []Node{{
+				ID:     "node-data",
+				Type:   NodeDataSet,
+				Title:  "Data",
+				Status: NodeStatusReady,
+				Config: map[string]any{"assignments": map[string]any{
+					"summary": "Reusable summary",
+				}},
+				OutputPorts: []Port{{ID: "summary", Type: IOTypeReport}},
+			}},
+		},
+		Trigger: RunTriggerManual,
+	})
+	var captureReq OutputCaptureRequest
+	engine := NewRunEngineWithOptions(store, ExecutorRegistry{}, RunEngineOptions{
+		OutputCapture: func(ctx context.Context, req OutputCaptureRequest) OutputRef {
+			captureReq = req
+			return OutputRef{
+				PortID:   req.Port.ID,
+				Type:     req.Port.Type,
+				Status:   OutputCaptureStored,
+				ResultID: "result-1",
+			}
+		},
+	})
+
+	if err := engine.Run(context.Background(), run.ID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	if captureReq.RunID != run.ID || captureReq.WorkflowID != "workflow-1" || captureReq.Node.ID != "node-data" || captureReq.Value != "Reusable summary" {
+		t.Fatalf("capture request = %#v", captureReq)
+	}
+	snapshot, ok := store.GetRun(run.ID)
+	if !ok {
+		t.Fatal("expected run snapshot")
+	}
+	node := runNodeByIDForTest(t, snapshot, "node-data")
+	if len(node.OutputRefs) != 1 || node.OutputRefs[0].ResultID != "result-1" || node.OutputRefs[0].Status != OutputCaptureStored {
+		t.Fatalf("output refs = %#v", node.OutputRefs)
+	}
+}
+
+func TestRunEngineCapturesExistingAssetOutputPort(t *testing.T) {
+	store := NewRunStore()
+	run := store.CreateRun(CreateRunRequest{
+		Workflow: Workflow{
+			ID:     "workflow-1",
+			Name:   "Asset output capture",
+			Status: StatusDraft,
+			Source: SourceManual,
+			Nodes: []Node{{
+				ID:     "node-data",
+				Type:   NodeDataSet,
+				Title:  "Data",
+				Status: NodeStatusReady,
+				Config: map[string]any{"assignments": map[string]any{
+					"asset": "asset-1",
+				}},
+				OutputPorts: []Port{{ID: "asset", Type: IOTypeAsset}},
+			}},
+		},
+		Trigger: RunTriggerManual,
+	})
+	engine := NewRunEngineWithOptions(store, ExecutorRegistry{}, RunEngineOptions{
+		OutputCapture: func(ctx context.Context, req OutputCaptureRequest) OutputRef {
+			return OutputRef{
+				PortID:  req.Port.ID,
+				Type:    req.Port.Type,
+				Status:  OutputCaptureStored,
+				AssetID: req.Value.(string),
+				URI:     req.Value.(string),
+			}
+		},
+	})
+
+	if err := engine.Run(context.Background(), run.ID); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	snapshot, ok := store.GetRun(run.ID)
+	if !ok {
+		t.Fatal("expected run snapshot")
+	}
+	node := runNodeByIDForTest(t, snapshot, "node-data")
+	if len(node.OutputRefs) != 1 || node.OutputRefs[0].AssetID != "asset-1" || node.OutputRefs[0].Status != OutputCaptureStored {
+		t.Fatalf("output refs = %#v", node.OutputRefs)
 	}
 }
 

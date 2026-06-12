@@ -2,13 +2,19 @@ package assets
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+const generatedSourceID = "lazytool-generated"
 
 type Service struct {
 	store      *Store
@@ -45,6 +51,133 @@ func normalizeDataDir(path string) string {
 
 func (s *Service) Store() *Store {
 	return s.store
+}
+
+func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAssetRequest) (GeneratedAssetResult, error) {
+	if err := ctx.Err(); err != nil {
+		return GeneratedAssetResult{}, err
+	}
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		title = "Generated asset"
+	}
+	req.MIMEType = strings.TrimSpace(req.MIMEType)
+	req.URI = strings.TrimSpace(req.URI)
+	req.OriginalPath = strings.TrimSpace(req.OriginalPath)
+	req.Base64Data = strings.TrimSpace(req.Base64Data)
+	if req.Kind == "" {
+		req.Kind = kindForGeneratedRequest(req)
+	}
+	if req.OriginType == "" {
+		req.OriginType = OriginTypeMedia
+	}
+	if req.URI == "" && req.Base64Data == "" && req.OriginalPath == "" {
+		return GeneratedAssetResult{}, errors.New("generated asset requires uri, base64_data, or original_path")
+	}
+
+	source := Source{
+		ID:      generatedSourceID,
+		Type:    SourceTypeGenerated,
+		Title:   "LazyTool Generated",
+		Enabled: true,
+		Status:  SourceStatusIdle,
+	}
+	if _, err := s.UpsertSource(ctx, source); err != nil {
+		return GeneratedAssetResult{}, err
+	}
+
+	now := nowUTC()
+	if !req.CreatedAt.IsZero() {
+		now = req.CreatedAt.UTC()
+	}
+	managedPath := ""
+	assetURI := req.URI
+	size := int64(0)
+	contentHash := ""
+	extension := extensionForGeneratedRequest(req)
+
+	if req.Base64Data != "" {
+		payload, err := base64.StdEncoding.DecodeString(req.Base64Data)
+		if err != nil {
+			return GeneratedAssetResult{}, fmt.Errorf("decode generated asset data: %w", err)
+		}
+		contentHash = hashBytes(payload)
+		size = int64(len(payload))
+		managedPath = filepath.Join(s.options.DataDir, "generated", contentHash+generatedExtensionSuffix(extension))
+		if err := os.MkdirAll(filepath.Dir(managedPath), 0o755); err != nil {
+			return GeneratedAssetResult{}, err
+		}
+		if err := os.WriteFile(managedPath, payload, 0o644); err != nil {
+			return GeneratedAssetResult{}, err
+		}
+		assetURI = fileURI(managedPath)
+	} else if req.OriginalPath != "" {
+		info, err := os.Stat(req.OriginalPath)
+		if err != nil {
+			return GeneratedAssetResult{}, fmt.Errorf("stat generated asset path: %w", err)
+		}
+		if info.IsDir() {
+			assetURI = fileURI(req.OriginalPath)
+			extension = ""
+		} else if info.Mode().IsRegular() {
+			hash, err := hashFile(ctx, req.OriginalPath)
+			if err != nil {
+				return GeneratedAssetResult{}, err
+			}
+			contentHash = hash
+			size = info.Size()
+			assetURI = fileURI(req.OriginalPath)
+			if extension == "" {
+				extension = strings.TrimPrefix(strings.ToLower(filepath.Ext(req.OriginalPath)), ".")
+			}
+		} else {
+			return GeneratedAssetResult{}, fmt.Errorf("generated asset path is not a file or directory: %s", req.OriginalPath)
+		}
+	} else if extension == "" {
+		extension = extensionFromURI(req.URI)
+	}
+
+	if assetURI == "" {
+		return GeneratedAssetResult{}, errors.New("generated asset uri is empty")
+	}
+	metadata := cloneMetadata(req.Metadata)
+	metadata["generated"] = "true"
+	if req.MIMEType != "" {
+		metadata["mime_type"] = req.MIMEType
+	}
+
+	asset := Asset{
+		ID:           NewAssetID(generatedSourceID, assetURI),
+		SourceID:     generatedSourceID,
+		Kind:         req.Kind,
+		Title:        title,
+		OriginalPath: req.OriginalPath,
+		ManagedPath:  managedPath,
+		URI:          assetURI,
+		MimeType:     req.MIMEType,
+		Extension:    extension,
+		Size:         size,
+		ContentHash:  contentHash,
+		ModifiedAt:   now,
+		CreatedAt:    now,
+		OriginType:   req.OriginType,
+		OriginRefID:  req.OriginRefID,
+		Status:       AssetStatusAvailable,
+	}
+	if asset.MimeType == "" && asset.Extension != "" {
+		asset.MimeType = mime.TypeByExtension("." + asset.Extension)
+	}
+	if err := s.store.UpsertAsset(asset); err != nil {
+		return GeneratedAssetResult{}, err
+	}
+	if err := s.store.SetMetadata(asset.ID, metadata); err != nil {
+		return GeneratedAssetResult{}, err
+	}
+	stored, err := s.store.GetAsset(asset.ID)
+	if err != nil {
+		return GeneratedAssetResult{}, err
+	}
+	return GeneratedAssetResult{Asset: stored.Asset, Metadata: stored.Metadata}, nil
 }
 
 func (s *Service) UpsertSource(ctx context.Context, source Source) (Source, error) {
@@ -152,6 +285,75 @@ func (s *Service) ExecuteOperationPlan(ctx context.Context, id string) (Operatio
 		return OperationPlan{}, err
 	}
 	return s.operations.ExecutePlan(ctx, id)
+}
+
+func kindForGeneratedRequest(req GeneratedAssetRequest) AssetKind {
+	if ext := extensionForGeneratedRequest(req); ext != "" {
+		return kindForExtension(ext)
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(req.MIMEType))
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		return AssetKindImage
+	case strings.HasPrefix(mimeType, "video/"):
+		return AssetKindVideo
+	case strings.HasPrefix(mimeType, "audio/"):
+		return AssetKindAudio
+	case strings.Contains(mimeType, "pdf") || strings.HasPrefix(mimeType, "text/"):
+		return AssetKindDocument
+	default:
+		return AssetKindOther
+	}
+}
+
+func extensionForGeneratedRequest(req GeneratedAssetRequest) string {
+	if req.OriginalPath != "" {
+		return strings.TrimPrefix(strings.ToLower(filepath.Ext(req.OriginalPath)), ".")
+	}
+	if ext := extensionFromURI(req.URI); ext != "" {
+		return ext
+	}
+	if req.MIMEType != "" {
+		if exts, err := mime.ExtensionsByType(req.MIMEType); err == nil && len(exts) > 0 {
+			return strings.TrimPrefix(strings.ToLower(exts[0]), ".")
+		}
+	}
+	return ""
+}
+
+func extensionFromURI(uri string) string {
+	trimmed := strings.TrimSpace(uri)
+	if trimmed == "" {
+		return ""
+	}
+	withoutQuery := strings.SplitN(trimmed, "?", 2)[0]
+	withoutFragment := strings.SplitN(withoutQuery, "#", 2)[0]
+	return strings.TrimPrefix(strings.ToLower(filepath.Ext(withoutFragment)), ".")
+}
+
+func generatedExtensionSuffix(extension string) string {
+	extension = strings.TrimPrefix(strings.TrimSpace(extension), ".")
+	if extension == "" {
+		return ""
+	}
+	return "." + extension
+}
+
+func hashBytes(payload []byte) string {
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:])
+}
+
+func cloneMetadata(metadata map[string]string) map[string]string {
+	clone := make(map[string]string, len(metadata)+2)
+	for key, value := range metadata {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		clone[key] = value
+	}
+	return clone
 }
 
 func validateWatchedFolderPath(path string) (string, error) {

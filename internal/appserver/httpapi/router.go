@@ -110,6 +110,11 @@ func NewRouter(h Handlers) *chi.Mux {
 		r.Post("/api/assets/operation-plans/{id}/confirm", ConfirmAssetOperationPlanHandler(assetsBackend))
 		r.Post("/api/assets/operation-plans/{id}/execute", ExecuteAssetOperationPlanHandler(assetsBackend))
 	}
+	if resultsBackend, ok := h.(ResultsBackend); ok {
+		r.Get("/api/results", ListResultsHandler(resultsBackend))
+		r.Post("/api/results", CreateResultHandler(resultsBackend))
+		r.Get("/api/results/{id}", GetResultHandler(resultsBackend))
+	}
 	r.Post("/api/process/{pid}/kill", KillProcessHandler(h))
 	r.Get("/api/provider-protocols", ListProviderProtocolsHandler())
 	r.Get("/api/providers", ListProvidersHandler(h))

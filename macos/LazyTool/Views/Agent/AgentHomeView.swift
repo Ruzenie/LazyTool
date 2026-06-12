@@ -1699,6 +1699,11 @@ private struct AgentMediaCard: View {
                     .foregroundStyle(Theme.primary)
                     .lineLimit(1)
             }
+
+            if let captureLabel {
+                StatusPill(captureLabel, color: captureColor, icon: captureIcon)
+                    .help(captureHelp)
+            }
         }
         .padding(10)
         .background(Theme.panelBackground)
@@ -1712,6 +1717,51 @@ private struct AgentMediaCard: View {
     @ViewBuilder
     private var preview: some View {
         AgentMediaPreview(media: media, contentMode: .fill, onOpenPreview: onOpenPreview)
+    }
+
+    private var captureLabel: String? {
+        switch media.captureStatus {
+        case "stored":
+            return "已入资产库"
+        case "failed":
+            return "入库失败"
+        case "skipped":
+            return "未入库"
+        default:
+            return media.assetID == nil ? nil : "已入资产库"
+        }
+    }
+
+    private var captureColor: Color {
+        switch media.captureStatus {
+        case "stored":
+            return Theme.success
+        case "failed":
+            return Theme.danger
+        default:
+            return Theme.textTertiary
+        }
+    }
+
+    private var captureIcon: String {
+        switch media.captureStatus {
+        case "stored":
+            return "tray.and.arrow.down.fill"
+        case "failed":
+            return "exclamationmark.triangle.fill"
+        default:
+            return "tray"
+        }
+    }
+
+    private var captureHelp: String {
+        if let assetID = media.assetID, !assetID.isEmpty {
+            return "资产 ID: \(assetID)"
+        }
+        if let error = media.captureError, !error.isEmpty {
+            return error
+        }
+        return "未保存到资产库"
     }
 }
 

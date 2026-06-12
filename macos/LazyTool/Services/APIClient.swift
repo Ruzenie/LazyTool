@@ -1376,6 +1376,43 @@ public struct SearchMediaResult: Codable, Equatable, Identifiable {
     public let height: Int?
     public let duration: Double?
     public let citationID: String?
+    public let assetID: String?
+    public let captureStatus: String?
+    public let captureError: String?
+
+    public init(
+        id: String,
+        kind: SearchMediaKind,
+        title: String,
+        sourceURL: String? = nil,
+        mediaURL: String? = nil,
+        base64Data: String? = nil,
+        mimeType: String? = nil,
+        thumbnailURL: String? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        duration: Double? = nil,
+        citationID: String? = nil,
+        assetID: String? = nil,
+        captureStatus: String? = nil,
+        captureError: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.sourceURL = sourceURL
+        self.mediaURL = mediaURL
+        self.base64Data = base64Data
+        self.mimeType = mimeType
+        self.thumbnailURL = thumbnailURL
+        self.width = width
+        self.height = height
+        self.duration = duration
+        self.citationID = citationID
+        self.assetID = assetID
+        self.captureStatus = captureStatus
+        self.captureError = captureError
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -1390,6 +1427,9 @@ public struct SearchMediaResult: Codable, Equatable, Identifiable {
         case height
         case duration
         case citationID = "citation_id"
+        case assetID = "asset_id"
+        case captureStatus = "capture_status"
+        case captureError = "capture_error"
     }
 }
 
@@ -2904,6 +2944,18 @@ public final class APIClient {
 
     public func executeAssetOperationPlan(id: String) async throws -> AssetOperationPlan {
         try await post("/api/assets/operation-plans/\(Self.encodePathSegment(id))/execute", body: [:])
+    }
+
+    public func fetchResultRecords(filters: ResultRecordFilters = ResultRecordFilters()) async throws -> ResultRecordListResponse {
+        try await get(pathWithQuery("/api/results", queryItems: filters.queryItems))
+    }
+
+    public func fetchResultRecord(id: String) async throws -> ResultRecord {
+        try await get("/api/results/\(Self.encodePathSegment(id))")
+    }
+
+    public func createResultRecord(_ request: CreateResultRecordRequest) async throws -> ResultRecord {
+        try await post("/api/results", body: request.body)
     }
 
     public func fetchSearchConfig() async throws -> SearchConfig {

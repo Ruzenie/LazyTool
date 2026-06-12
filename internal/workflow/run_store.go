@@ -364,6 +364,7 @@ func (s *RunStore) ResetNodeAndDownstream(runID, nodeID string) (Run, bool) {
 		run.Nodes[index].Logs = nil
 		run.Nodes[index].Error = ""
 		run.Nodes[index].ExternalRef = nil
+		run.Nodes[index].OutputRefs = nil
 		run.Nodes[index].StartedAt = nil
 		run.Nodes[index].CompletedAt = nil
 		run.Nodes[index].DurationMS = 0
@@ -456,6 +457,8 @@ func copyWorkflowNodes(nodes []Node) []Node {
 	for index, node := range nodes {
 		copied[index] = node
 		copied[index].Config = copyAnyMap(node.Config)
+		copied[index].InputPorts = copyPorts(node.InputPorts)
+		copied[index].OutputPorts = copyPorts(node.OutputPorts)
 	}
 	return copied
 }
@@ -475,10 +478,20 @@ func copyRunNode(node RunNode) RunNode {
 	node.Input = copyAnyMap(node.Input)
 	node.Output = copyAnyMap(node.Output)
 	node.ExternalRef = copyStringMap(node.ExternalRef)
+	node.OutputRefs = copyOutputRefs(node.OutputRefs)
 	node.Logs = copyStringSlice(node.Logs)
 	node.StartedAt = copyTimePtr(node.StartedAt)
 	node.CompletedAt = copyTimePtr(node.CompletedAt)
 	return node
+}
+
+func copyOutputRefs(refs []OutputRef) []OutputRef {
+	if refs == nil {
+		return nil
+	}
+	copied := make([]OutputRef, len(refs))
+	copy(copied, refs)
+	return copied
 }
 
 func copyRunEvents(events []RunEvent) []RunEvent {

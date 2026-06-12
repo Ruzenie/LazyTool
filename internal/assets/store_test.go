@@ -164,6 +164,54 @@ func TestStoreListAssetsFiltersByKindTagCollectionAndStatus(t *testing.T) {
 	}
 }
 
+func TestStoreListAssetsFiltersByGeneratedOrigin(t *testing.T) {
+	store, err := NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	source := Source{ID: generatedSourceID, Type: SourceTypeGenerated, Title: "Generated", Enabled: true}
+	if err := store.UpsertSource(source); err != nil {
+		t.Fatal(err)
+	}
+	generated := Asset{
+		ID:          "asset-generated",
+		SourceID:    source.ID,
+		Kind:        AssetKindImage,
+		Title:       "generated image",
+		URI:         "https://example.test/generated.png",
+		OriginType:  OriginTypeMedia,
+		OriginRefID: "turn-1",
+		Status:      AssetStatusAvailable,
+		ModifiedAt:  time.Now().UTC(),
+	}
+	manual := Asset{
+		ID:         "asset-manual",
+		SourceID:   source.ID,
+		Kind:       AssetKindImage,
+		Title:      "manual image",
+		URI:        "https://example.test/manual.png",
+		OriginType: OriginTypeManual,
+		Status:     AssetStatusAvailable,
+		ModifiedAt: time.Now().UTC(),
+	}
+	if err := store.UpsertAsset(generated); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertAsset(manual); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := store.ListAssets(AssetFilters{OriginType: OriginTypeMedia})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Total != 1 || len(result.Assets) != 1 || result.Assets[0].ID != generated.ID {
+		t.Fatalf("unexpected origin-filtered assets: total=%d assets=%#v", result.Total, result.Assets)
+	}
+}
+
 func TestStoreEnforcesForeignKeysForAssetRelationships(t *testing.T) {
 	store, err := NewStore(":memory:")
 	if err != nil {

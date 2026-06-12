@@ -82,9 +82,28 @@ type RunNode struct {
 	Logs        []string          `json:"logs,omitempty"`
 	Error       string            `json:"error,omitempty"`
 	ExternalRef map[string]string `json:"external_ref,omitempty"`
+	OutputRefs  []OutputRef       `json:"output_refs,omitempty"`
 	StartedAt   *time.Time        `json:"started_at,omitempty"`
 	CompletedAt *time.Time        `json:"completed_at,omitempty"`
 	DurationMS  int64             `json:"duration_ms,omitempty"`
+}
+
+type OutputCaptureStatus string
+
+const (
+	OutputCaptureStored  OutputCaptureStatus = "stored"
+	OutputCaptureSkipped OutputCaptureStatus = "skipped"
+	OutputCaptureFailed  OutputCaptureStatus = "failed"
+)
+
+type OutputRef struct {
+	PortID   string              `json:"port_id,omitempty"`
+	Type     IOType              `json:"type"`
+	Status   OutputCaptureStatus `json:"status"`
+	AssetID  string              `json:"asset_id,omitempty"`
+	ResultID string              `json:"result_id,omitempty"`
+	URI      string              `json:"uri,omitempty"`
+	Error    string              `json:"error,omitempty"`
 }
 
 type RunEvent struct {

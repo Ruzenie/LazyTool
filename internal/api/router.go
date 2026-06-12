@@ -23,6 +23,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
+	"github.com/ruzenie/lazy-tool/internal/results"
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
@@ -46,6 +47,7 @@ type Server struct {
 	agentCatalog                 *agentcatalog.Store
 	assetStore                   *assets.Store
 	assetService                 *assets.Service
+	resultsStore                 *results.Store
 	searchStore                  *search.Store
 	researchRuns                 *ResearchRunStore
 	researchCache                *ResearchTTLCache
@@ -109,6 +111,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	var searchStore *search.Store
 	var assetStore *assets.Store
 	var assetService *assets.Service
+	var resultsStore *results.Store
 	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
 		if store, err := search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db")); err != nil {
@@ -121,6 +124,11 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		} else {
 			assetStore = store
 			assetService = assets.NewService(store, assets.Options{DataDir: cfg.Server.DataDir})
+		}
+		if store, err := results.NewStore(filepath.Join(cfg.Server.DataDir, "results.db")); err != nil {
+			log.Printf("[server] result store unavailable (results.NewStore failed): %v", err)
+		} else {
+			resultsStore = store
 		}
 		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
 			researchRuns = store
@@ -142,6 +150,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		discussionSessions:     discussionStore,
 		assetStore:             assetStore,
 		assetService:           assetService,
+		resultsStore:           resultsStore,
 		searchStore:            searchStore,
 		researchRuns:           researchRuns,
 		researchCache:          NewResearchTTLCache(5 * time.Minute),
