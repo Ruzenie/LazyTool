@@ -2,18 +2,16 @@ import SwiftUI
 
 public struct AssetCenterView: View {
     @Bindable public var viewModel: AssetViewModel
+    public let onRequestAddSource: () -> Void
     @State private var selectedTab: AssetCenterTab = .overview
     @State private var isPlanSheetPresented = false
-    @State private var isSourceFormPresented = false
     @State private var planType: AssetOperationType = .rename
     @State private var planTargetPath = ""
-    @State private var newSourceTitle = ""
-    @State private var newSourcePath = ""
-    @State private var newSourceType: AssetSourceType = .watchedFolder
     @State private var toolbarWidth: CGFloat = 0
 
-    public init(viewModel: AssetViewModel) {
+    public init(viewModel: AssetViewModel, onRequestAddSource: @escaping () -> Void = {}) {
         self.viewModel = viewModel
+        self.onRequestAddSource = onRequestAddSource
     }
 
     public var body: some View {
@@ -46,53 +44,6 @@ public struct AssetCenterView: View {
                     isPlanSheetPresented = false
                 }
             )
-        }
-    }
-
-    private var sourceCreateForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("添加文件来源")
-                .font(Theme.sectionTitleFont())
-                .foregroundStyle(Theme.textPrimary)
-
-            LTSegmentedControl(
-                selection: $newSourceType,
-                options: [
-                    LTDropdownOption(.generated, title: "托管资产"),
-                    LTDropdownOption(.manualImport, title: "手动导入"),
-                    LTDropdownOption(.watchedFolder, title: "监控目录")
-                ]
-            )
-
-            LTTextInput("名称", text: $newSourceTitle)
-
-            LTTextInput("跨平台路径，例如 /home/me/Downloads 或 D:\\Work", text: $newSourcePath)
-
-            Button {
-                Task {
-                    await viewModel.createSource(title: newSourceTitle, path: newSourcePath, type: newSourceType)
-                    if viewModel.errorMessage == nil {
-                        newSourceTitle = ""
-                        newSourcePath = ""
-                        isSourceFormPresented = false
-                    }
-                }
-            } label: {
-                Label("添加来源", systemImage: "plus")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .tint(Theme.primary)
-            .disabled(newSourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || newSourcePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        .padding(12)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
 
@@ -308,12 +259,7 @@ public struct AssetCenterView: View {
 
     private var addSourceButton: some View {
         AssetToolbarIconButton(icon: "plus", help: "添加来源") {
-            isSourceFormPresented.toggle()
-        }
-        .ltPopover(isPresented: $isSourceFormPresented, alignment: .topLeading) {
-            sourceCreateForm
-                .frame(width: 300)
-                .padding(12)
+            onRequestAddSource()
         }
     }
 
@@ -671,6 +617,19 @@ private enum AssetCenterTab: String, CaseIterable, Identifiable {
         case .activity: return "记录"
         }
     }
+}
+
+enum AssetCenterSourcePresentation {
+    static let usesMainWindowOverlay = true
+    static let usesLocalOverlay = false
+    static let usesWindowModal = false
+    static let participatesInToolbarLayout = false
+    static let width: CGFloat = 360
+    static let height: CGFloat = 236
+    static let dismissesOnBackgroundTap = true
+    static let hasCloseButton = true
+    static let usesBackdropRegionsAroundModal = true
+    static let usesModalContentTapTrap = false
 }
 
 private enum AssetToolbarMetrics {

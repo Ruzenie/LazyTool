@@ -10,6 +10,10 @@ public struct MainWindowView: View {
     @State private var pendingWorkflowDeletion: Workflow?
     @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
+    @State private var isAssetSourceFormPresented = false
+    @State private var newAssetSourceTitle = ""
+    @State private var newAssetSourcePath = ""
+    @State private var newAssetSourceType: AssetSourceType = .watchedFolder
     @State private var windowWidth: CGFloat = 1100
 
     public init(appState: AppState) {
@@ -37,6 +41,9 @@ public struct MainWindowView: View {
             }
             notificationChrome
             toastOverlay
+            if isAssetSourceFormPresented {
+                assetSourceCreateOverlay
+            }
         }
         .background {
             Theme.workspace
@@ -193,6 +200,66 @@ public struct MainWindowView: View {
                 }
             }
         )
+    }
+
+    private var assetSourceCreateOverlay: some View {
+        ZStack {
+            assetSourceDismissBackdrop
+
+            AssetSourceCreateForm(
+                viewModel: appState.assetVM,
+                title: $newAssetSourceTitle,
+                path: $newAssetSourcePath,
+                type: $newAssetSourceType,
+                onClose: dismissAssetSourceForm
+            )
+            .frame(width: AssetCenterSourcePresentation.width)
+            .frame(height: AssetCenterSourcePresentation.height)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+            .shadow(color: Theme.shadowColor(0.16), radius: 24, x: 0, y: 14)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        .zIndex(2000)
+    }
+
+    private var assetSourceDismissBackdrop: some View {
+        VStack(spacing: 0) {
+            assetSourceDismissRegion
+            HStack(spacing: 0) {
+                assetSourceDismissRegion
+                Color.clear
+                    .frame(
+                        width: AssetCenterSourcePresentation.width,
+                        height: AssetCenterSourcePresentation.height
+                    )
+                assetSourceDismissRegion
+            }
+            .frame(height: AssetCenterSourcePresentation.height)
+            assetSourceDismissRegion
+        }
+        .ignoresSafeArea()
+    }
+
+    private var assetSourceDismissRegion: some View {
+        Color.black.opacity(0.22)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                dismissAssetSourceForm()
+            }
+    }
+
+    private func presentAssetSourceForm() {
+        isAssetSourceFormPresented = true
+    }
+
+    private func dismissAssetSourceForm() {
+        isAssetSourceFormPresented = false
     }
 
     private var customTrafficLights: some View {
@@ -833,7 +900,7 @@ public struct MainWindowView: View {
                 )
             }
         case .assets:
-            AssetCenterView(viewModel: appState.assetVM)
+            AssetCenterView(viewModel: appState.assetVM, onRequestAddSource: presentAssetSourceForm)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .rules:
             WorkflowCanvasView(
