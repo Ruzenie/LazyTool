@@ -74,11 +74,5 @@ public struct AssetSourceCreateForm: View {
             .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(12)
-        .background(Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
     }
 }

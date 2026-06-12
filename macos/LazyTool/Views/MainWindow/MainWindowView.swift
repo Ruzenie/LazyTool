@@ -58,6 +58,7 @@ public struct MainWindowView: View {
                         windowWidth = newWidth
                     }
             }
+            .allowsHitTesting(MainWindowPersistentChromeHitTesting.windowWidthProbeAllowsHitTesting)
         }
         .environment(\.windowWidth, windowWidth)
         .environment(\.windowWidthClass, widthClass)
@@ -263,27 +264,29 @@ public struct MainWindowView: View {
     }
 
     private var customTrafficLights: some View {
-        HStack(spacing: 9) {
-            WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
-            WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
-            WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
+        MainWindowPassThroughFrame(alignment: .topLeading) {
+            HStack(spacing: 9) {
+                WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
+                WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
+                WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
+            }
+            .padding(.top, 26)
+            .padding(.leading, 30)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 26)
-        .padding(.leading, 30)
     }
 
     private var notificationChrome: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            chromeButton
-            if isNotificationPanelVisible {
-                notificationPanel
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+        MainWindowPassThroughFrame(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 8) {
+                chromeButton
+                if isNotificationPanelVisible {
+                    notificationPanel
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .padding(.top, 22)
+            .padding(.trailing, 18)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.top, 22)
-        .padding(.trailing, 18)
         .zIndex(10)
     }
 
@@ -300,17 +303,20 @@ public struct MainWindowView: View {
     }
 
     private var toastOverlay: some View {
-        VStack(spacing: 8) {
-            ForEach(appState.toastMessages) { toast in
-                AppToastBanner(message: toast) {
-                    appState.dismissToast(toast.id)
+        MainWindowPassThroughFrame(alignment: .top) {
+            if !appState.toastMessages.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(appState.toastMessages) { toast in
+                        AppToastBanner(message: toast) {
+                            appState.dismissToast(toast.id)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .padding(.top, 22)
+                .padding(.horizontal, widthClass == .compact ? 24 : 96)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 22)
-        .padding(.horizontal, widthClass == .compact ? 24 : 96)
         .zIndex(20)
         .animation(.spring(response: 0.24, dampingFraction: 0.88), value: appState.toastMessages.map(\.id))
     }
@@ -1020,6 +1026,34 @@ public struct MainWindowView: View {
         let executor = executorID(for: process)
         let workdir = process.workingDir ?? ""
         return "\(executor)|\(URL(fileURLWithPath: workdir).standardizedFileURL.path)"
+    }
+}
+
+enum MainWindowPersistentChromeHitTesting {
+    static let usesAlignedOverlayChrome = true
+    static let disablesChromeContainerHitTesting = false
+    static let backgroundLayerAllowsHitTesting = false
+    static let interactiveContentAllowsHitTesting = true
+    static let windowWidthProbeAllowsHitTesting = false
+}
+
+private struct MainWindowPassThroughFrame<Content: View>: View {
+    let alignment: Alignment
+    private let content: () -> Content
+
+    init(alignment: Alignment, @ViewBuilder content: @escaping () -> Content) {
+        self.alignment = alignment
+        self.content = content
+    }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(MainWindowPersistentChromeHitTesting.backgroundLayerAllowsHitTesting)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .overlay(alignment: alignment) {
+                content()
+                    .allowsHitTesting(MainWindowPersistentChromeHitTesting.interactiveContentAllowsHitTesting)
+            }
     }
 }
 

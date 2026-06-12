@@ -20,6 +20,7 @@ type fakeAssetBackend struct {
 	plan        assets.OperationPlan
 	scanResult  assets.ScanResult
 	receivedReq assets.OperationPlanRequest
+	deletedID   string
 }
 
 func (b *fakeAssetBackend) ListSources(context.Context) ([]assets.Source, error) {
@@ -48,6 +49,11 @@ func (b *fakeAssetBackend) ListAssets(context.Context, assets.AssetFilters) (ass
 
 func (b *fakeAssetBackend) GetAsset(context.Context, string) (assets.AssetDetail, error) {
 	return b.detail, nil
+}
+
+func (b *fakeAssetBackend) DeleteAsset(_ context.Context, id string) (assets.OperationPlan, error) {
+	b.deletedID = id
+	return b.plan, nil
 }
 
 func (b *fakeAssetBackend) CreateOperationPlan(_ context.Context, req assets.OperationPlanRequest) (assets.OperationPlan, error) {
@@ -128,6 +134,31 @@ func TestCreateOperationPlanHandlerDecodesItems(t *testing.T) {
 	}
 	if backend.receivedReq.CreatedBy != "agent" || len(backend.receivedReq.Items) != 1 {
 		t.Fatalf("request = %#v", backend.receivedReq)
+	}
+}
+
+func TestDeleteAssetHandlerDeletesAsset(t *testing.T) {
+	backend := &fakeAssetBackend{plan: assets.OperationPlan{ID: "plan-1", Status: assets.PlanStatusCompleted}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/assets/asset-1", nil)
+	routeContext := chi.NewRouteContext()
+	routeContext.URLParams.Add("id", "asset-1")
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routeContext))
+
+	DeleteAssetHandler(backend)(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if backend.deletedID != "asset-1" {
+		t.Fatalf("deleted ID = %q", backend.deletedID)
+	}
+	var response map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response["status"] != "deleted" || response["plan_id"] != "plan-1" {
+		t.Fatalf("response = %#v", response)
 	}
 }
 

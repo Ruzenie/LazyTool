@@ -102,6 +102,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	if assetsBackend, ok := h.(AssetBackend); ok {
 		r.Get("/api/assets", ListAssetsHandler(assetsBackend))
 		r.Get("/api/assets/{id}", GetAssetHandler(assetsBackend))
+		r.Delete("/api/assets/{id}", DeleteAssetHandler(assetsBackend))
 		r.Get("/api/asset-sources", ListAssetSourcesHandler(assetsBackend))
 		r.Post("/api/asset-sources", CreateAssetSourceHandler(assetsBackend))
 		r.Delete("/api/asset-sources/{id}", DeleteAssetSourceHandler(assetsBackend))

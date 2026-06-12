@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -101,6 +102,80 @@ func TestAgentMediaPipelineGeneratesImageMedia(t *testing.T) {
 		t.Fatalf("asset origin = %#v", detail.Asset)
 	}
 	if detail.Metadata["prompt"] != "小狗的照片" || detail.Metadata["session_id"] != "session-1" {
+		t.Fatalf("metadata = %#v", detail.Metadata)
+	}
+}
+
+func TestAgentMediaPipelineStoresTemporaryImageURLAsLocalFile(t *testing.T) {
+	var temporaryURL string
+	originalClient := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v1/images/generations":
+			temporaryURL = "https://temporary-images.test/generated.png"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"url":"` + temporaryURL + `"}]}`)),
+				Request:    r,
+			}, nil
+		case "/generated.png":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/png"}},
+				Body:       io.NopCloser(strings.NewReader("temporary-image-bytes")),
+				Request:    r,
+			}, nil
+		default:
+			t.Fatalf("unexpected request path %q", r.URL.Path)
+			return nil, nil
+		}
+	})}
+	defer func() { http.DefaultClient = originalClient }()
+
+	dataDir := t.TempDir()
+	assetStore, err := assets.NewStore(filepath.Join(dataDir, "assets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer assetStore.Close()
+	server := &Server{cfg: &config.Config{
+		Providers: map[string]config.Provider{
+			"openai-image": {
+				Kind:     "image",
+				APIKey:   "sk-test",
+				BaseURL:  "https://image-provider.test",
+				Protocol: "openai_images",
+			},
+		},
+		Media: config.MediaConfig{
+			Image: config.MediaProviderConfig{Provider: "openai-image", Model: "gpt-image-1"},
+		},
+	}, assetService: assets.NewService(assetStore, assets.Options{DataDir: dataDir})}
+
+	response := server.runAgentMediaPipeline(
+		context.Background(),
+		AgentRoute{Intent: AgentIntentMedia, Query: "临时 URL 图片"},
+		agentapi.ChatRequest{SessionID: "session-url", Message: "生成一张图"},
+	)
+
+	if len(response.Media) != 1 {
+		t.Fatalf("media count = %d", len(response.Media))
+	}
+	if response.Media[0].MediaURL == temporaryURL || !strings.HasPrefix(response.Media[0].MediaURL, "file://") {
+		t.Fatalf("media URL should be local file URI, got %#v", response.Media[0])
+	}
+	if response.Media[0].AssetID == "" || response.Media[0].CaptureStatus != "stored" {
+		t.Fatalf("capture = %#v", response.Media[0])
+	}
+	detail, err := assetStore.GetAsset(response.Media[0].AssetID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(detail.Asset.ManagedPath); err != nil || string(got) != "temporary-image-bytes" {
+		t.Fatalf("managed bytes = %q err=%v", string(got), err)
+	}
+	if detail.Metadata["source_url"] != temporaryURL {
 		t.Fatalf("metadata = %#v", detail.Metadata)
 	}
 }

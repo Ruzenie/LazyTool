@@ -2913,6 +2913,10 @@ public final class APIClient {
         try await get("/api/assets/\(Self.encodePathSegment(id))")
     }
 
+    public func deleteAsset(id: String) async throws {
+        let _: EmptyResponse = try await delete("/api/assets/\(Self.encodePathSegment(id))")
+    }
+
     public func fetchAssetSources() async throws -> [AssetSource] {
         try await get("/api/asset-sources")
     }

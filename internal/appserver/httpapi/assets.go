@@ -19,6 +19,7 @@ type AssetBackend interface {
 	ScanSource(context.Context, string) (assets.ScanResult, error)
 	ListAssets(context.Context, assets.AssetFilters) (assets.AssetListResponse, error)
 	GetAsset(context.Context, string) (assets.AssetDetail, error)
+	DeleteAsset(context.Context, string) (assets.OperationPlan, error)
 	CreateOperationPlan(context.Context, assets.OperationPlanRequest) (assets.OperationPlan, error)
 	ConfirmOperationPlan(context.Context, string) (assets.OperationPlan, error)
 	ExecuteOperationPlan(context.Context, string) (assets.OperationPlan, error)
@@ -47,6 +48,24 @@ func GetAssetHandler(backend AssetBackend) http.HandlerFunc {
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, detail)
+	}
+}
+
+func DeleteAssetHandler(backend AssetBackend) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		plan, err := backend.DeleteAsset(r.Context(), chi.URLParam(r, "id"))
+		if err != nil {
+			status := http.StatusInternalServerError
+			if assets.IsAssetNotFound(err) {
+				status = http.StatusNotFound
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]string{
+			"status":  "deleted",
+			"plan_id": plan.ID,
+		})
 	}
 }
 

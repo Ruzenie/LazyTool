@@ -102,7 +102,7 @@ public struct AssetCenterView: View {
         .padding(.vertical, AssetToolbarMetrics.verticalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.raisedBackground.opacity(0.8))
-        .overlay {
+        .background {
             GeometryReader { proxy in
                 Color.clear
                     .onAppear {
@@ -112,6 +112,7 @@ public struct AssetCenterView: View {
                         toolbarWidth = newWidth
                     }
             }
+            .allowsHitTesting(AssetToolbarMetrics.widthProbeAllowsHitTesting)
         }
         .zIndex(100)
     }
@@ -144,6 +145,7 @@ public struct AssetCenterView: View {
             scanSourceButton
             deleteSourceButton
             refreshButton
+            deleteAssetButton
             fileOperationButton
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -247,13 +249,25 @@ public struct AssetCenterView: View {
 
     private var deleteSourceButton: some View {
         AssetToolbarIconButton(
-            icon: "trash",
-            help: "删除来源",
+            icon: AssetCenterDeletionPresentation.deleteSourceIcon,
+            help: AssetCenterDeletionPresentation.deleteSourceHelp,
             style: .destructive,
             isDisabled: selectedFilterSource == nil
         ) {
             guard let source = selectedFilterSource else { return }
             Task { await viewModel.deleteSource(id: source.id) }
+        }
+    }
+
+    private var deleteAssetButton: some View {
+        AssetToolbarIconButton(
+            icon: AssetCenterDeletionPresentation.deleteAssetIcon,
+            help: AssetCenterDeletionPresentation.deleteAssetHelp,
+            style: .destructive,
+            isDisabled: viewModel.selectedAsset == nil || viewModel.selectedAsset?.status == .trashed
+        ) {
+            guard let asset = viewModel.selectedAsset else { return }
+            Task { await viewModel.deleteAsset(id: asset.id) }
         }
     }
 
@@ -630,12 +644,24 @@ enum AssetCenterSourcePresentation {
     static let hasCloseButton = true
     static let usesBackdropRegionsAroundModal = true
     static let usesModalContentTapTrap = false
+    static let usesNestedDialogChrome = false
 }
 
-private enum AssetToolbarMetrics {
+enum AssetCenterDeletionPresentation {
+    static let hasDeleteAssetToolbarAction = true
+    static let deleteAssetIcon = "trash"
+    static let deleteAssetHelp = "删除资产"
+    static let deleteSourceIcon = "folder.badge.minus"
+    static let deleteSourceHelp = "删除来源"
+}
+
+enum AssetToolbarMetrics {
     static let horizontalPadding: CGFloat = 18
     static let verticalPadding: CGFloat = 12
     static let controlHeight: CGFloat = 30
+    static let widthProbeUsesOverlay = false
+    static let widthProbeUsesBackground = true
+    static let widthProbeAllowsHitTesting = false
     static let filterSpacing: CGFloat = 10
     static let iconButtonWidth: CGFloat = 30
     static let extensionWidth: CGFloat = 88

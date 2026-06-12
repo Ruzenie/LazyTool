@@ -271,6 +271,9 @@ func (s *Server) captureGeneratedMedia(ctx context.Context, media []search.Media
 		item.AssetID = captured.AssetID
 		item.CaptureStatus = string(captured.Status)
 		item.CaptureError = captured.Error
+		if captured.Status == outputcapture.StatusStored && strings.TrimSpace(captured.URI) != "" {
+			item.MediaURL = strings.TrimSpace(captured.URI)
+		}
 	}
 	return media
 }

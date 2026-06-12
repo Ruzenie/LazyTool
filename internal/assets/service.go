@@ -8,13 +8,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
 const generatedSourceID = "lazytool-generated"
+const maxGeneratedRemoteAssetBytes = 64 << 20
 
 type Service struct {
 	store      *Store
@@ -95,6 +98,7 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 	size := int64(0)
 	contentHash := ""
 	extension := extensionForGeneratedRequest(req)
+	modifiedAt := now
 
 	if req.Base64Data != "" {
 		payload, err := base64.StdEncoding.DecodeString(req.Base64Data)
@@ -110,6 +114,9 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 		if err := os.WriteFile(managedPath, payload, 0o644); err != nil {
 			return GeneratedAssetResult{}, err
 		}
+		if info, err := os.Stat(managedPath); err == nil {
+			modifiedAt = info.ModTime().UTC()
+		}
 		assetURI = fileURI(managedPath)
 	} else if req.OriginalPath != "" {
 		info, err := os.Stat(req.OriginalPath)
@@ -119,6 +126,7 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 		if info.IsDir() {
 			assetURI = fileURI(req.OriginalPath)
 			extension = ""
+			modifiedAt = info.ModTime().UTC()
 		} else if info.Mode().IsRegular() {
 			hash, err := hashFile(ctx, req.OriginalPath)
 			if err != nil {
@@ -127,12 +135,37 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 			contentHash = hash
 			size = info.Size()
 			assetURI = fileURI(req.OriginalPath)
+			modifiedAt = info.ModTime().UTC()
 			if extension == "" {
 				extension = strings.TrimPrefix(strings.ToLower(filepath.Ext(req.OriginalPath)), ".")
 			}
 		} else {
 			return GeneratedAssetResult{}, fmt.Errorf("generated asset path is not a file or directory: %s", req.OriginalPath)
 		}
+	} else if isRemoteGeneratedURI(req.URI) {
+		payload, mimeType, err := downloadGeneratedRemoteAsset(ctx, req.URI)
+		if err != nil {
+			return GeneratedAssetResult{}, err
+		}
+		if req.MIMEType == "" {
+			req.MIMEType = mimeType
+		}
+		if extension == "" {
+			extension = extensionForMIMEType(req.MIMEType)
+		}
+		contentHash = hashBytes(payload)
+		size = int64(len(payload))
+		managedPath = filepath.Join(s.options.DataDir, "generated", contentHash+generatedExtensionSuffix(extension))
+		if err := os.MkdirAll(filepath.Dir(managedPath), 0o755); err != nil {
+			return GeneratedAssetResult{}, err
+		}
+		if err := os.WriteFile(managedPath, payload, 0o644); err != nil {
+			return GeneratedAssetResult{}, err
+		}
+		if info, err := os.Stat(managedPath); err == nil {
+			modifiedAt = info.ModTime().UTC()
+		}
+		assetURI = fileURI(managedPath)
 	} else if extension == "" {
 		extension = extensionFromURI(req.URI)
 	}
@@ -144,6 +177,9 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 	metadata["generated"] = "true"
 	if req.MIMEType != "" {
 		metadata["mime_type"] = req.MIMEType
+	}
+	if isRemoteGeneratedURI(req.URI) {
+		metadata["source_url"] = req.URI
 	}
 
 	asset := Asset{
@@ -158,7 +194,7 @@ func (s *Service) RegisterGeneratedAsset(ctx context.Context, req GeneratedAsset
 		Extension:    extension,
 		Size:         size,
 		ContentHash:  contentHash,
-		ModifiedAt:   now,
+		ModifiedAt:   modifiedAt,
 		CreatedAt:    now,
 		OriginType:   req.OriginType,
 		OriginRefID:  req.OriginRefID,
@@ -230,6 +266,23 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 		return err
 	}
 	return s.store.DeleteSource(id)
+}
+
+func (s *Service) DeleteAsset(ctx context.Context, id string) (OperationPlan, error) {
+	plan, err := s.CreateOperationPlan(ctx, OperationPlanRequest{
+		CreatedBy: "user",
+		Items: []OperationPlanRequestItem{{
+			AssetID:       strings.TrimSpace(id),
+			OperationType: OperationTypeDelete,
+		}},
+	})
+	if err != nil {
+		return OperationPlan{}, err
+	}
+	if _, err := s.ConfirmOperationPlan(ctx, plan.ID); err != nil {
+		return OperationPlan{}, err
+	}
+	return s.ExecuteOperationPlan(ctx, plan.ID)
 }
 
 func (s *Service) ListAssets(ctx context.Context, filters AssetFilters) (AssetListResponse, error) {
@@ -313,10 +366,16 @@ func extensionForGeneratedRequest(req GeneratedAssetRequest) string {
 	if ext := extensionFromURI(req.URI); ext != "" {
 		return ext
 	}
-	if req.MIMEType != "" {
-		if exts, err := mime.ExtensionsByType(req.MIMEType); err == nil && len(exts) > 0 {
-			return strings.TrimPrefix(strings.ToLower(exts[0]), ".")
-		}
+	return extensionForMIMEType(req.MIMEType)
+}
+
+func extensionForMIMEType(mimeType string) string {
+	mimeType = strings.TrimSpace(mimeType)
+	if mimeType == "" {
+		return ""
+	}
+	if exts, err := mime.ExtensionsByType(mimeType); err == nil && len(exts) > 0 {
+		return strings.TrimPrefix(strings.ToLower(exts[0]), ".")
 	}
 	return ""
 }
@@ -342,6 +401,40 @@ func generatedExtensionSuffix(extension string) string {
 func hashBytes(payload []byte) string {
 	hash := sha256.Sum256(payload)
 	return hex.EncodeToString(hash[:])
+}
+
+func isRemoteGeneratedURI(uri string) bool {
+	uri = strings.ToLower(strings.TrimSpace(uri))
+	return strings.HasPrefix(uri, "http://") || strings.HasPrefix(uri, "https://")
+}
+
+func downloadGeneratedRemoteAsset(ctx context.Context, rawURL string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("create generated asset download request: %w", err)
+	}
+	req.Header.Set("Accept", "image/*,video/*,application/octet-stream;q=0.8,*/*;q=0.5")
+	req.Header.Set("User-Agent", "LazyTool/1.0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("download generated asset: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("download generated asset returned HTTP %d", resp.StatusCode)
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxGeneratedRemoteAssetBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read generated asset download: %w", err)
+	}
+	if len(payload) > maxGeneratedRemoteAssetBytes {
+		return nil, "", fmt.Errorf("generated asset download exceeds %d bytes", maxGeneratedRemoteAssetBytes)
+	}
+	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if parsed, _, err := mime.ParseMediaType(mimeType); err == nil {
+		mimeType = parsed
+	}
+	return payload, mimeType, nil
 }
 
 func cloneMetadata(metadata map[string]string) map[string]string {
