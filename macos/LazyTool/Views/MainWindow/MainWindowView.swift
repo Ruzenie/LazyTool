@@ -23,8 +23,13 @@ public struct MainWindowView: View {
     public var body: some View {
         ZStack(alignment: .top) {
             HStack(spacing: 8) {
-                NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44) {
-                    listColumn(embedded: true)
+                if appState.currentPage == .settings {
+                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: false)
+                    listColumn(embedded: false)
+                } else {
+                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44) {
+                        listColumn(embedded: true)
+                    }
                 }
                 detailColumn
                     .padding(.top, Theme.titlebarInsetHeight)
