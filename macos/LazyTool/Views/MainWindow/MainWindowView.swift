@@ -23,8 +23,9 @@ public struct MainWindowView: View {
     public var body: some View {
         ZStack(alignment: .top) {
             HStack(spacing: 8) {
-                NavigationSidebar(appState: appState)
-                listColumn
+                NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44) {
+                    listColumn(embedded: true)
+                }
                 detailColumn
                     .padding(.top, Theme.titlebarInsetHeight)
             }
@@ -405,13 +406,14 @@ public struct MainWindowView: View {
     }
 
     @ViewBuilder
-    private var listColumn: some View {
+    private func listColumn(embedded: Bool) -> some View {
         ListSidebar(
             title: currentListTitle,
             count: currentListCount,
             isCollapsed: manualListCollapseBinding,
             searchText: $listSearchText,
-            isSearchVisible: appState.currentPage != .settings
+            isSearchVisible: appState.currentPage != .settings,
+            embedded: embedded
         ) {
             switch appState.currentPage {
             case .home:
