@@ -27,7 +27,6 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
-	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
 
 type Server struct {
@@ -50,23 +49,13 @@ type Server struct {
 	resultsStore                 *results.Store
 	searchStore                  *search.Store
 	researchRuns                 *ResearchRunStore
-	researchCache                *ResearchTTLCache
-	researchCacheMu              sync.Mutex
-	openAIWebSearchCache         *openAIWebSearchCapabilityCache
-	openAIWebSearchCacheMu       sync.Mutex
-	deepSeekWebSearchCache       *openAIWebSearchCapabilityCache
-	deepSeekWebSearchCacheMu     sync.Mutex
+	research                     researchCaches
 	researchRunner               func(context.Context, string, researchrun.CreateRequest)
 	researchProvider             webSearchProvider
 	researchFetcher              webFetcherClient
 	researchRenderer             browserRenderClient
 	localFileSearchProvider      search.LocalFileSearchProvider
-	workflowRunsMu               sync.Mutex
-	workflowRuns                 *workflow.RunStore
-	workflowRunCancelMu          sync.Mutex
-	workflowRunCancels           map[string]workflowRunCancelEntry
-	workflowCronMu               sync.Mutex
-	workflowCronLastFire         map[string]string
+	workflowRun                  workflowRunState
 	disableWorkflowRunAsync      bool
 	disableWorkflowCronScheduler bool
 	cancel                       context.CancelFunc
@@ -76,9 +65,7 @@ type Server struct {
 	runCancelMu sync.Mutex
 	runCancels  map[string]context.CancelFunc
 
-	deviceCacheMu   sync.Mutex
-	deviceCacheTime time.Time
-	deviceCacheVal  string
+	device deviceCache
 
 	// agentRuntimeOnce guards lazy construction of the unified agent runtime so the
 	// router, pipeline registry, and handlers are built once and reused across
@@ -98,7 +85,36 @@ type DiscussionCfg struct {
 
 var testAutomationDirectoryCounter uint64
 
+// Deps groups the cross-cutting dependencies needed to construct a Server.
+// New code should prefer NewServerWithDeps(Deps{...}) over the positional
+// NewServer shim so that adding a future dependency does not churn every caller.
+type Deps struct {
+	Store      *core.Store
+	Bus        *core.EventBus
+	ExecMgr    *executors.Manager
+	Discussion DiscussionCfg
+	Cfg        *config.Config
+	CfgPath    string
+	LLMClient  discussion.LLMClient
+}
+
+// NewServer is the backward-compatible positional constructor. It delegates to
+// NewServerWithDeps; prefer the latter for new call sites.
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	return NewServerWithDeps(Deps{
+		Store:      store,
+		Bus:        bus,
+		ExecMgr:    execMgr,
+		Discussion: dcfg,
+		Cfg:        cfg,
+		CfgPath:    cfgPath,
+		LLMClient:  llm,
+	})
+}
+
+func NewServerWithDeps(d Deps) *Server {
+	store, bus, execMgr, dcfg, cfg, cfgPath, llm :=
+		d.Store, d.Bus, d.ExecMgr, d.Discussion, d.Cfg, d.CfgPath, d.LLMClient
 	if bus == nil {
 		bus = core.NewEventBus()
 	}
@@ -153,11 +169,13 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		resultsStore:           resultsStore,
 		searchStore:            searchStore,
 		researchRuns:           researchRuns,
-		researchCache:          NewResearchTTLCache(5 * time.Minute),
-		openAIWebSearchCache:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
-		deepSeekWebSearchCache: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
-		researchRenderer:       defaultBrowserRenderer(),
-		runCancels:             map[string]context.CancelFunc{},
+		research: researchCaches{
+			fetch:       NewResearchTTLCache(5 * time.Minute),
+			openAIWeb:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+			deepSeekWeb: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+		},
+		researchRenderer: defaultBrowserRenderer(),
+		runCancels:       map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = agentcatalog.NewStore(automationDir)
 	s.skillStore = skills.NewStore(filepath.Join(automationDir, "skills"))

@@ -15,7 +15,7 @@ func newWorkflowForEachTestServer(t *testing.T) *Server {
 		t.Fatalf("NewStore: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return &Server{store: store, workflowRuns: workflow.NewRunStore(), disableWorkflowRunAsync: true}
+	return &Server{store: store, workflowRun: workflowRunState{runs: workflow.NewRunStore()}, disableWorkflowRunAsync: true}
 }
 
 func createForEachChildWorkflow(t *testing.T, server *Server, id string) {

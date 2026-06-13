@@ -2649,26 +2649,26 @@ func defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web config.Re
 	return provider
 }
 func (s *Server) ensureOpenAIWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
-	if s.openAIWebSearchCache != nil {
-		return s.openAIWebSearchCache
+	if s.research.openAIWeb != nil {
+		return s.research.openAIWeb
 	}
-	s.openAIWebSearchCacheMu.Lock()
-	defer s.openAIWebSearchCacheMu.Unlock()
-	if s.openAIWebSearchCache == nil {
-		s.openAIWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	s.research.openAIWebMu.Lock()
+	defer s.research.openAIWebMu.Unlock()
+	if s.research.openAIWeb == nil {
+		s.research.openAIWeb = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
 	}
-	return s.openAIWebSearchCache
+	return s.research.openAIWeb
 }
 func (s *Server) ensureDeepSeekWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
-	if s.deepSeekWebSearchCache != nil {
-		return s.deepSeekWebSearchCache
+	if s.research.deepSeekWeb != nil {
+		return s.research.deepSeekWeb
 	}
-	s.deepSeekWebSearchCacheMu.Lock()
-	defer s.deepSeekWebSearchCacheMu.Unlock()
-	if s.deepSeekWebSearchCache == nil {
-		s.deepSeekWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	s.research.deepSeekWebMu.Lock()
+	defer s.research.deepSeekWebMu.Unlock()
+	if s.research.deepSeekWeb == nil {
+		s.research.deepSeekWeb = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
 	}
-	return s.deepSeekWebSearchCache
+	return s.research.deepSeekWeb
 }
 func shouldEnableOpenAIWebSearch(provider config.Provider, model string) bool {
 	return strings.TrimSpace(provider.APIKey) != "" && isGPTModel(model)
@@ -2893,15 +2893,15 @@ func (s *Server) webFetcher() webFetcherClient {
 	return cachedResearchFetcher{inner: fetcher, cache: s.ensureResearchCache()}
 }
 func (s *Server) ensureResearchCache() *ResearchTTLCache {
-	if s.researchCache != nil {
-		return s.researchCache
+	if s.research.fetch != nil {
+		return s.research.fetch
 	}
-	s.researchCacheMu.Lock()
-	defer s.researchCacheMu.Unlock()
-	if s.researchCache == nil {
-		s.researchCache = NewResearchTTLCache(5 * time.Minute)
+	s.research.fetchMu.Lock()
+	defer s.research.fetchMu.Unlock()
+	if s.research.fetch == nil {
+		s.research.fetch = NewResearchTTLCache(5 * time.Minute)
 	}
-	return s.researchCache
+	return s.research.fetch
 }
 func (s *Server) researchSourcePolicy() config.ResearchSourcePolicyConfig {
 	s.cfgMu.RLock()

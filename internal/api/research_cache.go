@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+// researchCaches groups the lazily-initialised caches used by the research
+// pipeline, each with its own guarding mutex, so the Server struct carries one
+// field instead of six. Accessed only through the ensure* getters below.
+type researchCaches struct {
+	fetch         *ResearchTTLCache
+	fetchMu       sync.Mutex
+	openAIWeb     *openAIWebSearchCapabilityCache
+	openAIWebMu   sync.Mutex
+	deepSeekWeb   *openAIWebSearchCapabilityCache
+	deepSeekWebMu sync.Mutex
+}
+
 type ResearchTTLCache struct {
 	mu     sync.RWMutex
 	ttl    time.Duration

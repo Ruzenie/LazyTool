@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +24,18 @@ type workflowRunCancelEntry struct {
 	token   uint64
 	restart bool
 	done    bool
+}
+
+// workflowRunState groups the workflow run store, in-flight cancel registry, and
+// cron de-dup map (each with its own mutex) so the Server struct carries one
+// field instead of six. All access goes through methods in this file.
+type workflowRunState struct {
+	runs         *workflow.RunStore
+	runsMu       sync.Mutex
+	cancels      map[string]workflowRunCancelEntry
+	cancelsMu    sync.Mutex
+	cronLastFire map[string]string
+	cronMu       sync.Mutex
 }
 
 func (s *Server) ListWorkflows(ctx context.Context) ([]workflow.Workflow, error) {
@@ -141,9 +154,9 @@ func (s *Server) workflowRunStore() *workflow.RunStore {
 }
 
 func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
-	s.workflowRunsMu.Lock()
-	defer s.workflowRunsMu.Unlock()
-	if s.workflowRuns == nil {
+	s.workflowRun.runsMu.Lock()
+	defer s.workflowRun.runsMu.Unlock()
+	if s.workflowRun.runs == nil {
 		var initialRuns []workflow.Run
 		if s.store != nil {
 			records, err := s.store.ListAllWorkflowRunRecords()
@@ -169,12 +182,12 @@ func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
 				}
 			}
 		}
-		s.workflowRuns = workflow.NewRunStore(workflow.RunStoreOptions{
+		s.workflowRun.runs = workflow.NewRunStore(workflow.RunStoreOptions{
 			InitialRuns: initialRuns,
 			OnChange:    onChange,
 		})
 	}
-	return s.workflowRuns, nil
+	return s.workflowRun.runs, nil
 }
 
 func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (workflow.Run, bool, error) {
@@ -299,15 +312,15 @@ func (s *Server) runWorkflowCronScheduler(ctx context.Context) {
 }
 
 func (s *Server) markWorkflowCronFire(key, minuteKey string) bool {
-	s.workflowCronMu.Lock()
-	defer s.workflowCronMu.Unlock()
-	if s.workflowCronLastFire == nil {
-		s.workflowCronLastFire = map[string]string{}
+	s.workflowRun.cronMu.Lock()
+	defer s.workflowRun.cronMu.Unlock()
+	if s.workflowRun.cronLastFire == nil {
+		s.workflowRun.cronLastFire = map[string]string{}
 	}
-	if s.workflowCronLastFire[key] == minuteKey {
+	if s.workflowRun.cronLastFire[key] == minuteKey {
 		return false
 	}
-	s.workflowCronLastFire[key] = minuteKey
+	s.workflowRun.cronLastFire[key] = minuteKey
 	return true
 }
 
@@ -741,39 +754,39 @@ func (s *Server) startWorkflowRunAsync(runID string) {
 		return
 	}
 	run, runOK := store.GetRun(runID)
-	s.workflowRunCancelMu.Lock()
-	if s.workflowRunCancels == nil {
-		s.workflowRunCancels = map[string]workflowRunCancelEntry{}
+	s.workflowRun.cancelsMu.Lock()
+	if s.workflowRun.cancels == nil {
+		s.workflowRun.cancels = map[string]workflowRunCancelEntry{}
 	}
-	if existing, exists := s.workflowRunCancels[runID]; exists {
+	if existing, exists := s.workflowRun.cancels[runID]; exists {
 		if runOK && run.Status == workflow.RunStatusQueued {
 			if existing.done {
 				// Replace an entry left behind by a goroutine that has already exited.
 			} else {
 				existing.restart = true
-				s.workflowRunCancels[runID] = existing
-				s.workflowRunCancelMu.Unlock()
+				s.workflowRun.cancels[runID] = existing
+				s.workflowRun.cancelsMu.Unlock()
 				return
 			}
 		} else {
-			s.workflowRunCancelMu.Unlock()
+			s.workflowRun.cancelsMu.Unlock()
 			return
 		}
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	token := atomic.AddUint64(&workflowRunCancelTokenCounter, 1)
-	s.workflowRunCancels[runID] = workflowRunCancelEntry{cancel: cancel, token: token}
-	s.workflowRunCancelMu.Unlock()
+	s.workflowRun.cancels[runID] = workflowRunCancelEntry{cancel: cancel, token: token}
+	s.workflowRun.cancelsMu.Unlock()
 
 	go func() {
 		defer func() {
 			var restart bool
-			s.workflowRunCancelMu.Lock()
-			if current, ok := s.workflowRunCancels[runID]; ok && current.token == token {
+			s.workflowRun.cancelsMu.Lock()
+			if current, ok := s.workflowRun.cancels[runID]; ok && current.token == token {
 				restart = current.restart
-				delete(s.workflowRunCancels, runID)
+				delete(s.workflowRun.cancels, runID)
 			}
-			s.workflowRunCancelMu.Unlock()
+			s.workflowRun.cancelsMu.Unlock()
 			if restart {
 				if snapshot, ok := store.GetRun(runID); ok && snapshot.Status == workflow.RunStatusQueued {
 					s.startWorkflowRunAsync(runID)
@@ -788,10 +801,10 @@ func (s *Server) cancelWorkflowRunContext(runID string) {
 	if s == nil {
 		return
 	}
-	s.workflowRunCancelMu.Lock()
-	entry := s.workflowRunCancels[runID]
-	delete(s.workflowRunCancels, runID)
-	s.workflowRunCancelMu.Unlock()
+	s.workflowRun.cancelsMu.Lock()
+	entry := s.workflowRun.cancels[runID]
+	delete(s.workflowRun.cancels, runID)
+	s.workflowRun.cancelsMu.Unlock()
 	if entry.cancel != nil {
 		entry.cancel()
 	}

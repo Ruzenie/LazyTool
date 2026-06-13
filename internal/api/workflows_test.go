@@ -481,11 +481,11 @@ func TestResumeWorkflowRunNodeStartsContinuationWithStaleCancelEntry(t *testing.
 		t.Fatal(err)
 	}
 	server.disableWorkflowRunAsync = false
-	server.workflowRunCancelMu.Lock()
-	server.workflowRunCancels = map[string]workflowRunCancelEntry{
+	server.workflowRun.cancelsMu.Lock()
+	server.workflowRun.cancels = map[string]workflowRunCancelEntry{
 		run.ID: {cancel: func() {}, token: 1, done: true},
 	}
-	server.workflowRunCancelMu.Unlock()
+	server.workflowRun.cancelsMu.Unlock()
 
 	if _, ok, err := server.ResumeWorkflowRunNode(context.Background(), run.ID, "node-confirm", workflow.ResumeNodeRequest{Approved: true}); err != nil || !ok {
 		t.Fatalf("resume ok=%v err=%v", ok, err)

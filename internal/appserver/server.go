@@ -33,19 +33,19 @@ type Server struct {
 
 func New(opts Options) *Server {
 	return &Server{
-		apiServer: api.NewServer(
-			opts.Store,
-			opts.Bus,
-			opts.ExecutorManager,
-			api.DiscussionCfg{
+		apiServer: api.NewServerWithDeps(api.Deps{
+			Store:   opts.Store,
+			Bus:     opts.Bus,
+			ExecMgr: opts.ExecutorManager,
+			Discussion: api.DiscussionCfg{
 				MaxRounds:        opts.Discussion.MaxRounds,
 				MaxTokensPerTurn: opts.Discussion.MaxTokensPerTurn,
 				ConsensusThresh:  opts.Discussion.ConsensusThresh,
 			},
-			opts.Config,
-			opts.ConfigPath,
-			opts.LLMClient,
-		),
+			Cfg:       opts.Config,
+			CfgPath:   opts.ConfigPath,
+			LLMClient: opts.LLMClient,
+		}),
 	}
 }
 
