@@ -27,7 +27,7 @@ public struct MainWindowView: View {
                     NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: false)
                     listColumn(embedded: false)
                 } else {
-                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44) {
+                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: appState.currentPage != .assets) {
                         listColumn(embedded: true)
                     }
                 }

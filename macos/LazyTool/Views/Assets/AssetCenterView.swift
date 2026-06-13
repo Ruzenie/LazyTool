@@ -68,7 +68,6 @@ public struct AssetCenterView: View {
     private var workspace: some View {
         VStack(spacing: 0) {
             topbar
-            Divider()
             contentArea
         }
     }

@@ -123,7 +123,7 @@ struct APISettingsView: View {
     }
 
     private var defaultModelDashboard: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], alignment: .leading, spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 380), spacing: 14)], alignment: .leading, spacing: 14) {
             agentDefaultCard
             mediaDefaultCard
         }
@@ -132,7 +132,7 @@ struct APISettingsView: View {
     }
 
     private var apiOverviewBlock: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 10)], alignment: .leading, spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 12)], alignment: .leading, spacing: 12) {
             SettingsMetricTile(
                 title: "应用驱动 AI",
                 value: agentConfig?.ready == true ? "已启用" : "未启用",
