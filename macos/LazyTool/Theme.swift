@@ -140,11 +140,13 @@ public struct StatusPill: View {
     private let title: String
     private let color: Color
     private let icon: String?
+    private let fontSize: CGFloat
 
-    public init(_ title: String, color: Color, icon: String? = nil) {
+    public init(_ title: String, color: Color, icon: String? = nil, fontSize: CGFloat = 11) {
         self.title = title
         self.color = color
         self.icon = icon
+        self.fontSize = fontSize
     }
 
     public var body: some View {
@@ -154,7 +156,7 @@ public struct StatusPill: View {
                     .font(.system(size: 9, weight: .semibold))
             }
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: fontSize, weight: .medium))
         }
         .foregroundStyle(color)
         .padding(.horizontal, 8)

@@ -37,7 +37,8 @@ public struct DeviceListItem: View {
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
             StatusPill(
                 device.isOnline ? "在线" : "离线",
                 color: device.isOnline ? Theme.success : Theme.textTertiary

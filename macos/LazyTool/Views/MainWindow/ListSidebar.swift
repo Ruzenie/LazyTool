@@ -5,6 +5,7 @@ public struct ListSidebar<Content: View>: View {
     public let count: Int
     public let isSearchVisible: Bool
     public let embedded: Bool
+    public let showsHeader: Bool
     @Binding public var isCollapsed: Bool
     @Binding public var searchText: String
     @ViewBuilder public let content: () -> Content
@@ -16,12 +17,14 @@ public struct ListSidebar<Content: View>: View {
         searchText: Binding<String>,
         isSearchVisible: Bool = true,
         embedded: Bool = false,
+        showsHeader: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.count = count
         self.isSearchVisible = isSearchVisible
         self.embedded = embedded
+        self.showsHeader = showsHeader
         self._isCollapsed = isCollapsed
         self._searchText = searchText
         self.content = content
@@ -29,16 +32,18 @@ public struct ListSidebar<Content: View>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if !embedded {
-                if !isCollapsed {
-                    header
-                        .padding(.top, Theme.titlebarInsetHeight - 14)
+            if showsHeader {
+                if !embedded {
+                    if !isCollapsed {
+                        header
+                            .padding(.top, Theme.titlebarInsetHeight - 14)
+                    } else {
+                        Color.clear
+                            .frame(height: Theme.titlebarInsetHeight)
+                    }
                 } else {
-                    Color.clear
-                        .frame(height: Theme.titlebarInsetHeight)
+                    header
                 }
-            } else {
-                header
             }
             content()
                 .padding(.horizontal, embedded ? 0 : 8)

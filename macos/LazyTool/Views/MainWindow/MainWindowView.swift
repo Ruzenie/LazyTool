@@ -417,8 +417,9 @@ public struct MainWindowView: View {
             count: currentListCount,
             isCollapsed: manualListCollapseBinding,
             searchText: $listSearchText,
-            isSearchVisible: appState.currentPage != .settings,
-            embedded: embedded
+            isSearchVisible: appState.currentPage != .settings && appState.currentPage != .assets,
+            embedded: embedded,
+            showsHeader: appState.currentPage != .assets
         ) {
             switch appState.currentPage {
             case .home:
@@ -476,32 +477,7 @@ public struct MainWindowView: View {
                     }
                 }
             case .assets:
-                if filteredAssets.isEmpty && !appState.isListCollapsed {
-                    ListColumnEmptyState(
-                        icon: "shippingbox",
-                        title: "暂无资产",
-                        message: "添加来源或生成文件后会显示在这里。"
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.top, 12)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredAssets) { asset in
-                                AssetListItem(
-                                    asset: asset,
-                                    isSelected: appState.assetVM.selectedAssetID == asset.id,
-                                    isCollapsed: appState.isListCollapsed
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    appState.assetVM.selectAsset(asset.id)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 10)
-                    }
-                }
+                Color.clear
             case .rules:
                 VStack(spacing: 8) {
                     workflowCreateButton
@@ -626,6 +602,8 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
+            case .assets:
+                Color.clear
             }
         }
         .onChange(of: appState.currentPage) { _, _ in

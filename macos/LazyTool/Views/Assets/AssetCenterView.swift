@@ -1,13 +1,19 @@
+import AppKit
 import SwiftUI
 
 public struct AssetCenterView: View {
     @Bindable public var viewModel: AssetViewModel
     public let onRequestAddSource: () -> Void
-    @State private var selectedTab: AssetCenterTab = .overview
+
+    @State private var mode: AssetCenterMode = .products
+    @State private var productScope: String = AssetCenterScopeID.all
+    @State private var fileScope: String = AssetCenterScopeID.all
+    @State private var viewMode: AssetCenterViewMode = .grid
+    @State private var searchText = ""
+
     @State private var isPlanSheetPresented = false
     @State private var planType: AssetOperationType = .rename
     @State private var planTargetPath = ""
-    @State private var toolbarWidth: CGFloat = 0
 
     public init(viewModel: AssetViewModel, onRequestAddSource: @escaping () -> Void = {}) {
         self.viewModel = viewModel
@@ -15,476 +21,512 @@ public struct AssetCenterView: View {
     }
 
     public var body: some View {
-        detailArea
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.workspace)
-        .task {
-            await viewModel.loadSources()
-            await viewModel.loadAssets()
-            await viewModel.loadSelectedAssetDetail()
-        }
-        .onChange(of: viewModel.selectedAssetID) { _, _ in
-            Task { await viewModel.loadSelectedAssetDetail() }
-        }
-        .ltModal(isPresented: $isPlanSheetPresented, width: 460) {
-            AssetOperationPlanSheet(
-                asset: viewModel.selectedAsset,
-                operationType: $planType,
-                targetPath: $planTargetPath,
-                isPlanning: viewModel.isPlanningOperation,
-                onCreate: {
-                    Task {
-                        await viewModel.createOperationPlan(type: planType, targetPath: planTargetPath)
-                        if viewModel.pendingPlan != nil {
-                            isPlanSheetPresented = false
-                        }
-                    }
-                },
-                onCancel: {
-                    isPlanSheetPresented = false
-                }
-            )
-        }
-    }
-
-    private var detailArea: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            if let asset = viewModel.selectedAsset {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        assetHeader(asset)
-                        LTSegmentedControl(
-                            selection: $selectedTab,
-                            options: AssetCenterTab.allCases.map { LTDropdownOption($0, title: $0.title) },
-                            width: 360
-                        )
-
-                        switch selectedTab {
-                        case .overview:
-                            overview(asset)
-                        case .metadata:
-                            metadataPanel
-                        case .activity:
-                            activityPanel
-                        }
-
-                        if let pendingPlan = viewModel.pendingPlan {
-                            pendingPlanPanel(pendingPlan)
-                        }
-                    }
-                    .padding(22)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
-            } else {
-                EmptyStateView(
-                    icon: "shippingbox",
-                    title: "还没有资产",
-                    message: "添加来源或等待生成任务完成后，文档、图片、视频和其他文件会统一显示在这里。"
-                )
-            }
-        }
-    }
-
-    private var toolbar: some View {
-        let contentWidth = max(0, toolbarWidth - AssetToolbarMetrics.horizontalPadding * 2)
-        let useSingleRow = contentWidth >= AssetToolbarMetrics.minimumSingleRowContentWidth
-
-        return Group {
-            if useSingleRow {
-                toolbarSingleRow(contentWidth: contentWidth)
-            } else {
-                toolbarTwoRows(contentWidth: contentWidth)
-            }
-        }
-        .padding(.horizontal, AssetToolbarMetrics.horizontalPadding)
-        .padding(.vertical, AssetToolbarMetrics.verticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.raisedBackground.opacity(0.8))
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear {
-                        toolbarWidth = proxy.size.width
-                    }
-                    .onChange(of: proxy.size.width) { _, newWidth in
-                        toolbarWidth = newWidth
-                    }
-            }
-            .allowsHitTesting(AssetToolbarMetrics.widthProbeAllowsHitTesting)
-        }
-        .zIndex(100)
-    }
-
-    private func toolbarSingleRow(contentWidth: CGFloat) -> some View {
-        HStack(spacing: 12) {
-            toolbarFilterControls(contentWidth: contentWidth, dropdownMaxWidth: 150)
-            Spacer(minLength: 0)
-            toolbarActionControls
-        }
-        .frame(maxWidth: .infinity, minHeight: AssetToolbarMetrics.controlHeight, alignment: .leading)
-    }
-
-    private func toolbarTwoRows(contentWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                toolbarActionControls
-            }
-            .frame(maxWidth: .infinity, minHeight: AssetToolbarMetrics.controlHeight, alignment: .trailing)
-
-            toolbarFilterControls(contentWidth: contentWidth, dropdownMaxWidth: 132)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var toolbarActionControls: some View {
-        HStack(spacing: 8) {
-            clearFiltersButton
-            scanSourceButton
-            deleteSourceButton
-            refreshButton
-            deleteAssetButton
-            fileOperationButton
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func toolbarFilterControls(contentWidth: CGFloat, dropdownMaxWidth: CGFloat) -> some View {
-        let metrics = filterMetrics(contentWidth: contentWidth, dropdownMaxWidth: dropdownMaxWidth)
-
-        return HStack(spacing: AssetToolbarMetrics.filterSpacing) {
-            sourceFilter(width: metrics.dropdownWidth)
-            originFilter(width: metrics.dropdownWidth)
-            kindFilter(width: metrics.dropdownWidth)
-            statusFilter(width: metrics.dropdownWidth)
-            extensionFilter(width: metrics.extensionWidth)
-            addSourceButton
-        }
-        .frame(height: AssetToolbarMetrics.controlHeight)
-    }
-
-    private func filterMetrics(contentWidth: CGFloat, dropdownMaxWidth: CGFloat) -> (dropdownWidth: CGFloat, extensionWidth: CGFloat) {
-        let extensionWidth = contentWidth < 760 ? AssetToolbarMetrics.compactExtensionWidth : AssetToolbarMetrics.extensionWidth
-        let occupiedWidth = extensionWidth + AssetToolbarMetrics.iconButtonWidth + AssetToolbarMetrics.filterSpacing * 5
-        let dropdownWidth = (contentWidth - occupiedWidth) / 4
-
-        return (
-            max(AssetToolbarMetrics.minimumDropdownWidth, min(dropdownMaxWidth, dropdownWidth)),
-            extensionWidth
-        )
-    }
-
-    private func sourceFilter(width: CGFloat) -> some View {
-        LTDropdown(
-            "来源",
-            selection: $viewModel.filters.sourceID,
-            options: [LTDropdownOption("", title: "全部来源")] + viewModel.sources.map {
-                LTDropdownOption($0.id, title: $0.title, subtitle: $0.path, icon: sourceIcon($0.type))
-            },
-            width: width
-        ) {
-            viewModel.selectFirstVisibleAssetIfNeeded()
-        }
-    }
-
-    private func kindFilter(width: CGFloat) -> some View {
-        LTDropdown(
-            "类型",
-            selection: $viewModel.filters.kind,
-            options: [LTDropdownOption(Optional<AssetKind>.none, title: "全部类型")] + AssetKind.allCases.map {
-                LTDropdownOption(Optional($0), title: kindTitle($0), icon: kindIcon($0))
-            },
-            width: width
-        ) {
-            viewModel.selectFirstVisibleAssetIfNeeded()
-        }
-    }
-
-    private func originFilter(width: CGFloat) -> some View {
-        LTDropdown(
-            "产出来源",
-            selection: $viewModel.filters.originType,
-            options: [LTDropdownOption(Optional<AssetOriginType>.none, title: "全部产出")] + AssetOriginType.allCases.map {
-                LTDropdownOption(Optional($0), title: originTitle($0), icon: originIcon($0))
-            },
-            width: width
-        ) {
-            viewModel.selectFirstVisibleAssetIfNeeded()
-        }
-    }
-
-    private func statusFilter(width: CGFloat) -> some View {
-        LTDropdown(
-            "状态",
-            selection: $viewModel.filters.status,
-            options: [LTDropdownOption(Optional<AssetStatus>.none, title: "全部状态")] + AssetStatus.allCases.map {
-                LTDropdownOption(Optional($0), title: statusTitle($0))
-            },
-            width: width
-        ) {
-            viewModel.selectFirstVisibleAssetIfNeeded()
-        }
-    }
-
-    private func extensionFilter(width: CGFloat) -> some View {
-        LTTextInput("扩展名", text: $viewModel.filters.extensionName, width: width) {
-            viewModel.selectFirstVisibleAssetIfNeeded()
-        }
-    }
-
-    private var clearFiltersButton: some View {
-        AssetToolbarIconButton(icon: "line.3.horizontal.decrease.circle", help: "清除筛选") {
-            viewModel.clearFilters()
-        }
-    }
-
-    private var scanSourceButton: some View {
-        AssetToolbarIconButton(icon: "arrow.triangle.2.circlepath", help: "扫描来源", isDisabled: selectedFilterSource == nil) {
-            guard let source = selectedFilterSource else { return }
-            Task { await viewModel.scanSource(id: source.id) }
-        }
-    }
-
-    private var deleteSourceButton: some View {
-        AssetToolbarIconButton(
-            icon: AssetCenterDeletionPresentation.deleteSourceIcon,
-            help: AssetCenterDeletionPresentation.deleteSourceHelp,
-            style: .destructive,
-            isDisabled: selectedFilterSource == nil
-        ) {
-            guard let source = selectedFilterSource else { return }
-            Task { await viewModel.deleteSource(id: source.id) }
-        }
-    }
-
-    private var deleteAssetButton: some View {
-        AssetToolbarIconButton(
-            icon: AssetCenterDeletionPresentation.deleteAssetIcon,
-            help: AssetCenterDeletionPresentation.deleteAssetHelp,
-            style: .destructive,
-            isDisabled: viewModel.selectedAsset == nil || viewModel.selectedAsset?.status == .trashed
-        ) {
-            guard let asset = viewModel.selectedAsset else { return }
-            Task { await viewModel.deleteAsset(id: asset.id) }
-        }
-    }
-
-    private var addSourceButton: some View {
-        AssetToolbarIconButton(icon: "plus", help: "添加来源") {
-            onRequestAddSource()
-        }
-    }
-
-    private var refreshButton: some View {
-        AssetToolbarIconButton(icon: "arrow.clockwise", help: "刷新") {
-            Task {
+        workspace
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.workspace)
+            .task {
                 await viewModel.loadSources()
                 await viewModel.loadAssets()
                 await viewModel.loadSelectedAssetDetail()
             }
+            .onChange(of: viewModel.selectedAssetID) { _, _ in
+                Task { await viewModel.loadSelectedAssetDetail() }
+            }
+            .onChange(of: mode) { _, _ in
+                searchText = ""
+                viewModel.selectedAssetID = filteredAssets.first?.id
+            }
+            .onChange(of: currentScopeID) { _, _ in
+                viewModel.selectedAssetID = filteredAssets.first?.id
+            }
+            .onChange(of: searchText) { _, _ in
+                viewModel.selectedAssetID = filteredAssets.first?.id
+            }
+            .ltModal(isPresented: $isPlanSheetPresented, width: 460) {
+                AssetOperationPlanSheet(
+                    asset: viewModel.selectedAsset,
+                    operationType: $planType,
+                    targetPath: $planTargetPath,
+                    isPlanning: viewModel.isPlanningOperation,
+                    onCreate: {
+                        Task {
+                            await viewModel.createOperationPlan(type: planType, targetPath: planTargetPath)
+                            if viewModel.pendingPlan != nil {
+                                isPlanSheetPresented = false
+                            }
+                        }
+                    },
+                    onCancel: {
+                        isPlanSheetPresented = false
+                    }
+                )
+            }
+    }
+
+    // MARK: - Layout
+
+    private var workspace: some View {
+        VStack(spacing: 0) {
+            topbar
+            Divider()
+            contentArea
         }
     }
 
-    private var fileOperationButton: some View {
-        AssetToolbarIconButton(
-            icon: "wand.and.stars",
-            help: "文件操作",
-            style: .primary,
-            isDisabled: viewModel.selectedAsset == nil
-        ) {
-            preparePlanSheet()
+    private var contentArea: some View {
+        HStack(spacing: 0) {
+            mainContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if viewModel.selectedAsset != nil {
+                Divider()
+                previewPanel
+                    .frame(width: 300)
+                    .frame(maxHeight: .infinity)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var selectedFilterSource: AssetSource? {
-        let sourceID = viewModel.filters.sourceID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sourceID.isEmpty else { return nil }
-        return viewModel.sources.first { $0.id == sourceID }
-    }
+    // MARK: - Topbar
 
-    private func assetHeader(_ asset: AssetSummary) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: kindIcon(asset.kind))
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(kindColor(asset.kind))
-                .frame(width: 54, height: 54)
-                .background(kindColor(asset.kind).opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(asset.title)
-                    .font(.system(size: 19, weight: .semibold))
+    private var topbar: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                Text("资产中心")
+                    .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                Text(asset.managedPath.isEmpty ? asset.originalPath : asset.managedPath)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(2)
-                    .textSelection(.enabled)
-                HStack(spacing: 6) {
-                    StatusPill(kindTitle(asset.kind), color: kindColor(asset.kind))
-                    StatusPill(originTitle(asset.originType), color: Theme.textTertiary, icon: originIcon(asset.originType))
-                    StatusPill(statusTitle(asset.status), color: statusColor(asset.status))
-                    StatusPill(formatByteCount(asset.size), color: Theme.textTertiary)
+
+                LTSegmentedControl(
+                    selection: $mode,
+                    options: [
+                        LTDropdownOption(.products, title: "我的产物"),
+                        LTDropdownOption(.files, title: "本地文件")
+                    ]
+                )
+
+                LTSearchInput("搜索名称、来源、路径", text: $searchText)
+                    .frame(minWidth: 180, maxWidth: 260)
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 8) {
+                    AssetToolbarIconButton(icon: "trash", help: "回收站", isDisabled: true) {}
+                    AssetToolbarIconButton(icon: "plus", help: "添加", style: .primary) {
+                        onRequestAddSource()
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .frame(height: 32)
+
+            HStack(spacing: 0) {
+                scopeBar
+                Spacer(minLength: 12)
+                viewModeSwitch
+            }
         }
-        .padding(18)
-        .feishuPanel()
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(Theme.panelBackground)
     }
 
-    private func overview(_ asset: AssetSummary) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 12)], spacing: 12) {
-                AssetMetricTile(title: "来源", value: asset.sourceTitle.isEmpty ? "未命名来源" : asset.sourceTitle, icon: "folder")
-                AssetMetricTile(title: "扩展名", value: asset.extensionName.isEmpty ? "-" : asset.extensionName.uppercased(), icon: "doc")
-                AssetMetricTile(title: "修改时间", value: formatDate(asset.modifiedAt), icon: "calendar")
-                AssetMetricTile(title: "内容哈希", value: asset.contentHash.isEmpty ? "-" : asset.contentHash, icon: "number")
-            }
-
-            AssetInfoPanel(title: "路径") {
-                AssetInfoRow(title: "原始路径", value: asset.originalPath)
-                AssetInfoRow(title: "管理路径", value: asset.managedPath)
-                AssetInfoRow(title: "URI", value: asset.uri)
-                AssetInfoRow(title: "MIME", value: asset.mimeType)
-            }
-
-            AssetInfoPanel(title: "标签") {
-                if asset.tags.isEmpty {
-                    AssetEmptyInlineState(icon: "tag", title: "暂无标签")
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 6, alignment: .leading)], alignment: .leading, spacing: 6) {
-                        ForEach(asset.tags) { tag in
-                            StatusPill(tag.name, color: tagColor(tag))
+    private var scopeBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(currentScopeOptions, id: \.id) { option in
+                    ScopeChip(
+                        title: option.title,
+                        count: count(for: option.id),
+                        isSelected: currentScopeID == option.id
+                    ) {
+                        withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                            setScope(option.id)
                         }
                     }
-                    .padding(12)
                 }
             }
         }
     }
 
-    private var metadataPanel: some View {
-        AssetInfoPanel(title: "元数据") {
-            if let detail = viewModel.selectedAssetDetail {
-                if detail.metadata.isEmpty {
-                    AssetEmptyInlineState(icon: "doc.text.magnifyingglass", title: "暂无元数据")
-                } else {
-                    ForEach(detail.metadata.keys.sorted(), id: \.self) { key in
-                        AssetInfoRow(title: key, value: detail.metadata[key] ?? "")
+    private var viewModeSwitch: some View {
+        HStack(spacing: 2) {
+            ForEach(AssetCenterViewMode.allCases) { vm in
+                Button {
+                    withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                        viewMode = vm
                     }
+                } label: {
+                    Image(systemName: vm.icon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(viewMode == vm ? Theme.primary : Theme.textTertiary)
+                        .frame(width: 28, height: 26)
+                        .background(viewMode == vm ? Theme.panelBackground : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                if !detail.versions.isEmpty {
-                    Divider()
-                    ForEach(detail.versions) { version in
-                        AssetInfoRow(title: formatDate(version.createdAt), value: version.path)
-                    }
-                }
-            } else if viewModel.isLoadingDetail {
-                AssetLoadingInlineState(title: "正在加载元数据")
-            } else {
-                AssetEmptyInlineState(icon: "doc.text.magnifyingglass", title: "选择资产后加载元数据")
+                .buttonStyle(.plain)
             }
         }
+        .padding(2)
+        .background(Theme.hoverBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private var activityPanel: some View {
-        AssetInfoPanel(title: "操作记录") {
-            if let detail = viewModel.selectedAssetDetail, !detail.audit.isEmpty {
-                ForEach(detail.audit) { entry in
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.primary)
-                            .frame(width: 26, height: 26)
-                            .background(Theme.primarySoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.message)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                                .lineLimit(2)
-                            Text("\(entry.type.rawValue) · \(entry.status.isEmpty ? "recorded" : entry.status) · \(formatDate(entry.createdAt))")
-                                .font(Theme.metadataFont())
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(12)
-                    if entry.id != detail.audit.last?.id {
-                        Divider()
-                    }
-                }
-            } else if viewModel.isLoadingDetail {
-                AssetLoadingInlineState(title: "正在加载操作记录")
-            } else {
-                AssetEmptyInlineState(icon: "clock.arrow.circlepath", title: "暂无操作记录")
-            }
-        }
-    }
+    // MARK: - Main content
 
-    private func pendingPlanPanel(_ plan: AssetOperationPlan) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("待处理操作计划")
-                        .font(Theme.sectionTitleFont())
+    private var mainContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text(mode.title)
+                        .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(Theme.textPrimary)
-                    Text(plan.summary)
+                    Text("\(filteredAssets.count) 项")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(2)
+                    Spacer(minLength: 0)
                 }
-                Spacer()
-                StatusPill(statusTitle(plan.status), color: planRiskColor(plan.risk))
-            }
 
-            VStack(spacing: 0) {
-                ForEach(Array(plan.items.enumerated()), id: \.offset) { index, item in
-                    AssetInfoRow(title: item.action.isEmpty ? item.operationType : item.action, value: item.to.isEmpty ? item.from : item.to)
-                    if index != plan.items.count - 1 {
-                        Divider()
-                    }
+                if filteredAssets.isEmpty {
+                    emptyState
+                } else if viewMode == .grid {
+                    gridView
+                } else {
+                    listView
                 }
             }
-            .background(Theme.raisedBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .background(Theme.workspace)
+    }
 
-            HStack {
-                Button {
-                    viewModel.clearPendingPlan()
-                } label: {
-                    Label("关闭", systemImage: "xmark")
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 56, height: 56)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text("没有找到")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text("尝试切换范围或清除搜索")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, minHeight: 240)
+    }
+
+    private var gridView: some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 150), spacing: 16)],
+            spacing: 16
+        ) {
+            ForEach(filteredAssets) { asset in
+                AssetCard(
+                    asset: asset,
+                    isSelected: viewModel.selectedAssetID == asset.id,
+                    mode: mode
+                ) {
+                    viewModel.selectedAssetID = asset.id
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                Spacer()
-                Button {
-                    Task { await viewModel.confirmPendingPlan() }
-                } label: {
-                    Label("确认", systemImage: "checkmark.circle")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(plan.status != .draft && plan.status != .ready)
-                Button {
-                    Task { await viewModel.executePendingPlan() }
-                } label: {
-                    Label("执行", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(Theme.primary)
-                .disabled(plan.status != .confirmed || viewModel.isExecutingOperation)
             }
         }
-        .padding(16)
-        .feishuPanel()
+    }
+
+    private var listView: some View {
+        LazyVStack(spacing: 2) {
+            ForEach(filteredAssets) { asset in
+                AssetListRow(
+                    asset: asset,
+                    isSelected: viewModel.selectedAssetID == asset.id,
+                    mode: mode
+                ) {
+                    viewModel.selectedAssetID = asset.id
+                }
+            }
+        }
+    }
+
+    // MARK: - Preview panel
+
+    private var previewPanel: some View {
+        Group {
+            if let asset = viewModel.selectedAsset {
+                VStack(spacing: 0) {
+                    previewStage(for: asset)
+                    ScrollView {
+                        previewBody(for: asset)
+                            .padding(16)
+                    }
+                }
+                .background(Theme.panelBackground)
+            } else {
+                previewEmpty
+            }
+        }
+    }
+
+    private var previewEmpty: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "square.on.square.dashed")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(Theme.primary)
+                .frame(width: 56, height: 56)
+                .background(Theme.primarySoft)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Text("选择一个对象")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text("点击左侧资产查看预览和可执行操作")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 220)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.panelBackground)
+    }
+
+    private func previewStage(for asset: AssetSummary) -> some View {
+        ZStack {
+            Theme.workspace
+            if asset.kind == .image {
+                imagePreviewArt
+            } else {
+                docPreviewArt
+            }
+        }
+        .frame(height: 220)
+    }
+
+    private var imagePreviewArt: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Theme.primary.opacity(0.92), Theme.success.opacity(0.78)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .frame(maxWidth: 240, maxHeight: 180)
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .overlay(
+                    AssetChartShape()
+                        .fill(Color.black.opacity(0.5))
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 28)
+                )
+                .overlay(
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 16, height: 16)
+                        .offset(x: 60, y: -52)
+                )
+                .shadow(color: Theme.shadowColor(0.10), radius: 24, x: 0, y: 12)
+        }
+    }
+
+    private var docPreviewArt: some View {
+        GeometryReader { geo in
+            VStack(alignment: .leading, spacing: 8) {
+                docLine(width: geo.size.width * 0.60)
+                docLine(width: geo.size.width * 0.80)
+                docLine(width: geo.size.width * 0.50)
+                Spacer().frame(height: 8)
+                docLine(width: geo.size.width * 0.90)
+                docLine(width: geo.size.width * 0.70)
+                docLine(width: geo.size.width * 0.80)
+                docLine(width: geo.size.width * 0.55)
+                Spacer()
+                docLine(width: geo.size.width * 0.65)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 20)
+        }
+        .frame(maxWidth: 170, maxHeight: 220)
+        .aspectRatio(3 / 4, contentMode: .fit)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+        .shadow(color: Theme.shadowColor(0.08), radius: 18, x: 0, y: 10)
+    }
+
+    private func docLine(width: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(Theme.separator)
+            .frame(width: width, height: 6)
+    }
+
+    private func previewBody(for asset: AssetSummary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(asset.title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(nil)
+
+            Text(previewSubtitle(for: asset))
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(2)
+
+            VStack(spacing: 0) {
+                PreviewPropRow(title: "状态", value: statusTitle(asset.status))
+                PreviewPropRow(title: "来源", value: asset.sourceTitle.isEmpty ? originTitle(asset.originType) : asset.sourceTitle)
+                if !assetProject(for: asset).isEmpty {
+                    PreviewPropRow(title: "项目", value: assetProject(for: asset))
+                }
+                PreviewPropRow(title: "大小", value: formatByteCount(asset.size))
+                PreviewPropRow(title: "路径", value: effectivePath(for: asset))
+            }
+            .padding(.top, 12)
+            .overlay(alignment: .top) {
+                Divider()
+            }
+
+            VStack(spacing: 8) {
+                PreviewActionButton(title: "打开", style: .primary, isDisabled: !canOpen(asset)) {
+                    openAsset(asset)
+                }
+                PreviewActionButton(title: "在 Finder 显示", isDisabled: effectivePath(for: asset).isEmpty) {
+                    revealAsset(asset)
+                }
+                PreviewActionButton(title: mode == .products ? "导出" : "文件操作") {
+                    preparePlanSheet()
+                }
+                PreviewActionButton(title: "复制路径") {
+                    copyPath(of: asset)
+                }
+                PreviewActionButton(
+                    title: mode == .products ? "删除产物" : "移除索引",
+                    style: .danger
+                ) {
+                    Task { await viewModel.deleteAsset(id: asset.id) }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    // MARK: - Filtering
+
+    private var currentScopeID: String {
+        mode == .products ? productScope : fileScope
+    }
+
+    private var currentScopeOptions: [(id: String, title: String)] {
+        mode == .products ? AssetCenterScopeID.products : AssetCenterScopeID.files
+    }
+
+    private func setScope(_ id: String) {
+        if mode == .products {
+            productScope = id
+        } else {
+            fileScope = id
+        }
+    }
+
+    private var filteredAssets: [AssetSummary] {
+        viewModel.assets.filter { asset in
+            mode == .products ? asset.originType != .folder : asset.originType == .folder
+        }
+        .filter { asset in
+            isScopeMatch(asset, scopeID: currentScopeID)
+        }
+        .filter { asset in
+            matchesSearch(asset)
+        }
+    }
+
+    private func isScopeMatch(_ asset: AssetSummary, scopeID: String) -> Bool {
+        guard scopeID != AssetCenterScopeID.all else { return true }
+        if mode == .products {
+            guard let originType = AssetOriginType(rawValue: scopeID) else { return false }
+            return asset.originType == originType
+        }
+        // files mode
+        if let sourceType = AssetSourceType(rawValue: scopeID) {
+            guard let source = viewModel.sources.first(where: { $0.id == asset.sourceID }) else { return false }
+            return source.type == sourceType
+        }
+        if let status = AssetStatus(rawValue: scopeID) {
+            return asset.status == status
+        }
+        return false
+    }
+
+    private func matchesSearch(_ asset: AssetSummary) -> Bool {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return true }
+        let haystack = [
+            asset.title,
+            asset.originalPath,
+            asset.managedPath,
+            asset.uri,
+            asset.sourceTitle,
+            asset.extensionName,
+            asset.kind.rawValue,
+            asset.tags.map(\.name).joined(separator: " ")
+        ].joined(separator: " ")
+        return haystack.localizedCaseInsensitiveContains(query)
+    }
+
+    private func count(for scopeID: String) -> Int {
+        let base = viewModel.assets.filter { asset in
+            mode == .products ? asset.originType != .folder : asset.originType == .folder
+        }
+        return base.filter { isScopeMatch($0, scopeID: scopeID) }.count
+    }
+
+    // MARK: - Helpers
+
+    private func effectivePath(for asset: AssetSummary) -> String {
+        asset.managedPath.isEmpty ? (asset.originalPath.isEmpty ? asset.uri : asset.originalPath) : asset.managedPath
+    }
+
+    private func previewSubtitle(for asset: AssetSummary) -> String {
+        if mode == .products {
+            let source = asset.sourceTitle.isEmpty ? originTitle(asset.originType) : asset.sourceTitle
+            return "\(originTitle(asset.originType)) · \(source)"
+        }
+        return asset.managedPath.isEmpty ? asset.originalPath : asset.managedPath
+    }
+
+    private func assetProject(for asset: AssetSummary) -> String {
+        // AssetSummary does not carry a project field yet; keep empty to hide the row.
+        ""
+    }
+
+    private func canOpen(_ asset: AssetSummary) -> Bool {
+        !asset.uri.isEmpty || !effectivePath(for: asset).isEmpty
+    }
+
+    private func openAsset(_ asset: AssetSummary) {
+        if !asset.uri.isEmpty, let url = URL(string: asset.uri) {
+            NSWorkspace.shared.open(url)
+        } else {
+            let path = effectivePath(for: asset)
+            guard !path.isEmpty else { return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
+    private func revealAsset(_ asset: AssetSummary) {
+        let path = effectivePath(for: asset)
+        guard !path.isEmpty else { return }
+        NSWorkspace.shared.selectFile(path, inFileViewerRootedAtPath: path)
+    }
+
+    private func copyPath(of asset: AssetSummary) {
+        let path = effectivePath(for: asset)
+        guard !path.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
     }
 
     private func preparePlanSheet() {
@@ -495,14 +537,6 @@ public struct AssetCenterView: View {
         isPlanSheetPresented = true
     }
 
-    private func sourceIcon(_ type: AssetSourceType) -> String {
-        switch type {
-        case .generated: return "sparkles"
-        case .manualImport: return "tray.and.arrow.down"
-        case .watchedFolder: return "folder"
-        }
-    }
-
     private func kindIcon(_ kind: AssetKind) -> String {
         switch kind {
         case .document: return "doc.text"
@@ -511,17 +545,6 @@ public struct AssetCenterView: View {
         case .audio: return "waveform"
         case .archive: return "archivebox"
         case .other: return "doc"
-        }
-    }
-
-    private func kindTitle(_ kind: AssetKind) -> String {
-        switch kind {
-        case .document: return "文档"
-        case .image: return "图片"
-        case .video: return "视频"
-        case .audio: return "音频"
-        case .archive: return "归档"
-        case .other: return "其他"
         }
     }
 
@@ -542,21 +565,9 @@ public struct AssetCenterView: View {
         case .workflow: return "工作流"
         case .agent: return "Agent"
         case .media: return "对话媒体"
-        case .research: return "研究"
+        case .research: return "研究任务"
         case .manual: return "手动"
         case .folder: return "文件夹"
-        }
-    }
-
-    private func originIcon(_ origin: AssetOriginType) -> String {
-        switch origin {
-        case .discussion: return "bubble.left.and.bubble.right"
-        case .workflow: return "point.3.connected.trianglepath.dotted"
-        case .agent: return "person.crop.circle.badge.checkmark"
-        case .media: return "photo.on.rectangle"
-        case .research: return "magnifyingglass"
-        case .manual: return "hand.point.up.left"
-        case .folder: return "folder"
         }
     }
 
@@ -570,42 +581,14 @@ public struct AssetCenterView: View {
         }
     }
 
-    private func statusTitle(_ status: AssetOperationPlanStatus) -> String {
-        switch status {
-        case .draft: return "草稿"
-        case .ready: return "待确认"
-        case .confirmed: return "已确认"
-        case .executing, .running: return "执行中"
-        case .completed: return "已完成"
-        case .failed: return "失败"
-        case .cancelled: return "已取消"
-        }
-    }
-
-    private func statusColor(_ status: AssetStatus) -> Color {
+    private func statusDotColor(_ status: AssetStatus) -> Color {
         switch status {
         case .available: return Theme.success
-        case .missing: return Theme.warning
+        case .missing: return Theme.danger
         case .indexError: return Theme.danger
-        case .operationPending: return Theme.primary
+        case .operationPending: return Theme.warning
         case .trashed: return Theme.textTertiary
         }
-    }
-
-    private func planRiskColor(_ risk: AssetOperationRisk) -> Color {
-        switch risk {
-        case .low: return Theme.success
-        case .medium: return Theme.warning
-        case .high: return Theme.danger
-        }
-    }
-
-    private func tagColor(_ tag: AssetTag) -> Color {
-        let value = tag.color.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("#"), let hex = UInt(value.dropFirst(), radix: 16) {
-            return Color(hex: hex)
-        }
-        return Theme.primary
     }
 
     private func formatByteCount(_ value: Int64) -> String {
@@ -617,58 +600,405 @@ public struct AssetCenterView: View {
     }
 }
 
-private enum AssetCenterTab: String, CaseIterable, Identifiable {
-    case overview
-    case metadata
-    case activity
+// MARK: - Local enums
 
-    var id: String { rawValue }
+private enum AssetCenterMode: String, CaseIterable, Hashable {
+    case products
+    case files
 
     var title: String {
         switch self {
-        case .overview: return "概览"
-        case .metadata: return "元数据"
-        case .activity: return "记录"
+        case .products: return "我的产物"
+        case .files: return "本地文件"
         }
     }
 }
 
-enum AssetCenterSourcePresentation {
-    static let usesMainWindowOverlay = true
-    static let usesLocalOverlay = false
-    static let usesWindowModal = false
-    static let participatesInToolbarLayout = false
-    static let width: CGFloat = 360
-    static let height: CGFloat = 236
-    static let dismissesOnBackgroundTap = true
-    static let hasCloseButton = true
-    static let usesBackdropRegionsAroundModal = true
-    static let usesModalContentTapTrap = false
-    static let usesNestedDialogChrome = false
+private enum AssetCenterViewMode: String, CaseIterable, Identifiable {
+    case grid
+    case list
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .grid: return "square.grid.2x2"
+        case .list: return "list.bullet"
+        }
+    }
 }
 
-enum AssetCenterDeletionPresentation {
-    static let hasDeleteAssetToolbarAction = true
-    static let deleteAssetIcon = "trash"
-    static let deleteAssetHelp = "删除资产"
-    static let deleteSourceIcon = "folder.badge.minus"
-    static let deleteSourceHelp = "删除来源"
+private enum AssetCenterScopeID {
+    static let all = "all"
+    static let products: [(id: String, title: String)] = [
+        ("all", "全部"),
+        ("agent", "Agent"),
+        ("workflow", "工作流"),
+        ("research", "研究任务"),
+        ("discussion", "讨论室"),
+        ("manual", "手动")
+    ]
+    static let files: [(id: String, title: String)] = [
+        ("all", "全部"),
+        ("watched_folder", "监控目录"),
+        ("manual_import", "手动导入"),
+        ("available", "可用"),
+        ("missing", "缺失"),
+        ("index_error", "索引异常")
+    ]
 }
 
-enum AssetToolbarMetrics {
-    static let horizontalPadding: CGFloat = 18
-    static let verticalPadding: CGFloat = 12
-    static let controlHeight: CGFloat = 30
-    static let widthProbeUsesOverlay = false
-    static let widthProbeUsesBackground = true
-    static let widthProbeAllowsHitTesting = false
-    static let filterSpacing: CGFloat = 10
-    static let iconButtonWidth: CGFloat = 30
-    static let extensionWidth: CGFloat = 88
-    static let compactExtensionWidth: CGFloat = 76
-    static let minimumDropdownWidth: CGFloat = 112
-    static let minimumSingleRowContentWidth: CGFloat = 676
+// MARK: - Subviews
+
+private struct ScopeChip: View {
+    let title: String
+    let count: Int
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(count)")
+                    .font(.system(size: 11, weight: .bold))
+            }
+            .foregroundStyle(isSelected ? Theme.primary : Theme.textSecondary)
+            .padding(.horizontal, 11)
+            .frame(height: 26)
+            .background(isSelected ? Theme.selectedBackground : Color.clear)
+            .clipShape(Capsule())
+            .overlay {
+                Capsule()
+                    .stroke(isSelected ? Theme.primary.opacity(0.22) : Color.clear, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+    }
 }
+
+private struct AssetCard: View {
+    let asset: AssetSummary
+    let isSelected: Bool
+    let mode: AssetCenterMode
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            cardThumb
+                .frame(maxWidth: .infinity)
+                .aspectRatio(1, contentMode: .fit)
+                .padding(.bottom, 9)
+
+            Text(asset.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                .lineLimit(1)
+
+            Text(cardSubtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+                .padding(.top, 3)
+        }
+        .padding(10)
+        .background(isSelected ? Theme.selectedBackground : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.28) : Color.clear, lineWidth: Theme.hairline)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .onTapGesture(perform: action)
+    }
+
+    private var cardThumb: some View {
+        ZStack {
+            if asset.kind == .image {
+                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Theme.primary.opacity(0.7), Theme.success.opacity(0.7)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                AssetChartShape()
+                    .fill(Color.black.opacity(0.5))
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+            } else {
+                RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                    .fill(Theme.hoverBackground)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+                Image(systemName: kindIcon(asset.kind))
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(kindColor(asset.kind))
+            }
+
+            Circle()
+                .fill(statusDotColor(asset.status))
+                .frame(width: 8, height: 8)
+                .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 2))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(8)
+        }
+    }
+
+    private var cardSubtitle: String {
+        if mode == .products {
+            let source = asset.sourceTitle.isEmpty ? originTitle(asset.originType) : asset.sourceTitle
+            return "\(originTitle(asset.originType)) · \(source)"
+        }
+        return asset.managedPath.isEmpty ? asset.originalPath : asset.managedPath
+    }
+
+    private func kindIcon(_ kind: AssetKind) -> String {
+        switch kind {
+        case .document: return "doc.text"
+        case .image: return "photo"
+        case .video: return "film"
+        case .audio: return "waveform"
+        case .archive: return "archivebox"
+        case .other: return "doc"
+        }
+    }
+
+    private func kindColor(_ kind: AssetKind) -> Color {
+        switch kind {
+        case .document: return Theme.primary
+        case .image: return Theme.success
+        case .video: return Theme.videoAccent
+        case .audio: return Theme.audioAccent
+        case .archive: return Theme.warning
+        case .other: return Theme.textTertiary
+        }
+    }
+
+    private func originTitle(_ origin: AssetOriginType) -> String {
+        switch origin {
+        case .discussion: return "讨论室"
+        case .workflow: return "工作流"
+        case .agent: return "Agent"
+        case .media: return "对话媒体"
+        case .research: return "研究任务"
+        case .manual: return "手动"
+        case .folder: return "文件夹"
+        }
+    }
+
+    private func statusDotColor(_ status: AssetStatus) -> Color {
+        switch status {
+        case .available: return Theme.success
+        case .missing: return Theme.danger
+        case .indexError: return Theme.danger
+        case .operationPending: return Theme.warning
+        case .trashed: return Theme.textTertiary
+        }
+    }
+}
+
+private struct AssetListRow: View {
+    let asset: AssetSummary
+    let isSelected: Bool
+    let mode: AssetCenterMode
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: kindIcon(asset.kind))
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(kindColor(asset.kind))
+                .frame(width: 28, height: 28)
+                .background(kindColor(asset.kind).opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(asset.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
+                    .lineLimit(1)
+                Text(listSubtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(originLabel)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .frame(width: 120, alignment: .leading)
+
+            Text(ByteCountFormatter.string(fromByteCount: asset.size, countStyle: .file))
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .frame(width: 80, alignment: .leading)
+
+            Text(formatDate(asset.modifiedAt))
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .frame(width: 90, alignment: .leading)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(isSelected ? Theme.selectedBackground : Color.clear)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.28) : Color.clear, lineWidth: Theme.hairline)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
+        .onTapGesture(perform: action)
+    }
+
+    private var listSubtitle: String {
+        asset.managedPath.isEmpty ? asset.originalPath : asset.managedPath
+    }
+
+    private var originLabel: String {
+        if mode == .products {
+            return originTitle(asset.originType)
+        }
+        return asset.sourceTitle.isEmpty ? originTitle(asset.originType) : asset.sourceTitle
+    }
+
+    private func kindIcon(_ kind: AssetKind) -> String {
+        switch kind {
+        case .document: return "doc.text"
+        case .image: return "photo"
+        case .video: return "film"
+        case .audio: return "waveform"
+        case .archive: return "archivebox"
+        case .other: return "doc"
+        }
+    }
+
+    private func kindColor(_ kind: AssetKind) -> Color {
+        switch kind {
+        case .document: return Theme.primary
+        case .image: return Theme.success
+        case .video: return Theme.videoAccent
+        case .audio: return Theme.audioAccent
+        case .archive: return Theme.warning
+        case .other: return Theme.textTertiary
+        }
+    }
+
+    private func originTitle(_ origin: AssetOriginType) -> String {
+        switch origin {
+        case .discussion: return "讨论室"
+        case .workflow: return "工作流"
+        case .agent: return "Agent"
+        case .media: return "对话媒体"
+        case .research: return "研究任务"
+        case .manual: return "手动"
+        case .folder: return "文件夹"
+        }
+    }
+
+    private func formatDate(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+private struct AssetChartShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let points = [
+            CGPoint(x: rect.minX, y: rect.maxY),
+            CGPoint(x: rect.minX + rect.width * 0.30, y: rect.minY + rect.height * 0.56),
+            CGPoint(x: rect.minX + rect.width * 0.48, y: rect.minY + rect.height * 0.68),
+            CGPoint(x: rect.minX + rect.width * 0.70, y: rect.minY + rect.height * 0.28),
+            CGPoint(x: rect.maxX, y: rect.maxY)
+        ]
+        var path = Path()
+        path.move(to: points[0])
+        for point in points.dropFirst() {
+            path.addLine(to: point)
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct PreviewPropRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+            Spacer(minLength: 12)
+            Text(value.isEmpty ? "-" : value)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 160, alignment: .trailing)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private struct PreviewActionButton: View {
+    let title: String
+    var style: PreviewActionStyle = .normal
+    var isDisabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(foregroundColor)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(backgroundColor)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+    }
+
+    private var foregroundColor: Color {
+        if isDisabled { return Theme.textTertiary.opacity(0.55) }
+        switch style {
+        case .primary: return Theme.onPrimary
+        case .danger: return Theme.danger
+        case .normal: return Theme.textPrimary
+        }
+    }
+
+    private var backgroundColor: Color {
+        if isDisabled { return Theme.hoverBackground.opacity(0.6) }
+        switch style {
+        case .primary: return Theme.primary
+        case .danger: return Theme.danger.opacity(0.08)
+        case .normal: return Theme.hoverBackground
+        }
+    }
+}
+
+private enum PreviewActionStyle {
+    case normal
+    case primary
+    case danger
+}
+
+// MARK: - Toolbar button
 
 private enum AssetToolbarButtonStyle: Equatable {
     case secondary
@@ -688,7 +1018,7 @@ private struct AssetToolbarIconButton: View {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(foregroundColor)
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
                 .background(backgroundColor)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay {
@@ -731,139 +1061,41 @@ private struct AssetToolbarIconButton: View {
     }
 }
 
-private struct AssetMetricTile: View {
-    let title: String
-    let value: String
-    let icon: String
+// MARK: - Test-referenced constants (kept unchanged)
 
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-                .frame(width: 28, height: 28)
-                .background(Theme.primarySoft)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textTertiary)
-                    .textCase(.uppercase)
-                Text(value)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .frame(minHeight: 72, alignment: .topLeading)
-        .background(Theme.panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
-    }
+enum AssetCenterSourcePresentation {
+    static let usesMainWindowOverlay = true
+    static let usesLocalOverlay = false
+    static let usesWindowModal = false
+    static let participatesInToolbarLayout = false
+    static let width: CGFloat = 360
+    static let height: CGFloat = 236
+    static let dismissesOnBackgroundTap = true
+    static let hasCloseButton = true
+    static let usesBackdropRegionsAroundModal = true
+    static let usesModalContentTapTrap = false
+    static let usesNestedDialogChrome = false
 }
 
-private struct AssetInfoPanel<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(Theme.sectionTitleFont())
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.horizontal, 2)
-            VStack(alignment: .leading, spacing: 0) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Theme.separator, lineWidth: Theme.hairline)
-            }
-        }
-    }
+enum AssetCenterDeletionPresentation {
+    static let hasDeleteAssetToolbarAction = true
+    static let deleteAssetIcon = "trash"
+    static let deleteAssetHelp = "删除资产"
+    static let deleteSourceIcon = "folder.badge.minus"
+    static let deleteSourceHelp = "删除来源"
 }
 
-private struct AssetInfoRow: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 96, alignment: .leading)
-            Text(value.isEmpty ? "-" : value)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(3)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-    }
-}
-
-private struct AssetStatusMessage: View {
-    let message: String
-    let color: Color
-    let icon: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-            Text(message)
-                .font(.system(size: 12))
-                .lineLimit(3)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(color)
-        .padding(10)
-        .background(color.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-}
-
-private struct AssetEmptyInlineState: View {
-    let icon: String
-    let title: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-            Text(title)
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(Theme.textTertiary)
-        .padding(14)
-    }
-}
-
-private struct AssetLoadingInlineState: View {
-    let title: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text(title)
-            Spacer(minLength: 0)
-        }
-        .font(.system(size: 12))
-        .foregroundStyle(Theme.textTertiary)
-        .padding(14)
-    }
+enum AssetToolbarMetrics {
+    static let horizontalPadding: CGFloat = 18
+    static let verticalPadding: CGFloat = 12
+    static let controlHeight: CGFloat = 30
+    static let widthProbeUsesOverlay = false
+    static let widthProbeUsesBackground = true
+    static let widthProbeAllowsHitTesting = false
+    static let filterSpacing: CGFloat = 10
+    static let iconButtonWidth: CGFloat = 30
+    static let extensionWidth: CGFloat = 88
+    static let compactExtensionWidth: CGFloat = 76
+    static let minimumDropdownWidth: CGFloat = 112
+    static let minimumSingleRowContentWidth: CGFloat = 676
 }
