@@ -450,32 +450,39 @@ public struct AgentHomeView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 12) {
-                LTTextInput("让 LazyTool 做什么", text: draftBinding, axis: .vertical, height: 36, onSubmit: send)
+            HStack(spacing: 12) {
+                TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
+                    .textFieldStyle(.plain)
                     .focused($isInputFocused)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .onSubmit { send() }
 
                 Button(action: inputButtonAction) {
                     Image(systemName: isInputBusy ? "stop.fill" : "paperplane.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isInputBusy ? .white : Theme.textPrimary)
+                        .frame(width: 44, height: 44)
                         .background(inputButtonBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(!isInputBusy && !canSend)
                 .help(isInputBusy ? "中止回复" : "发送")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.all, 12)
             .frame(maxWidth: .infinity)
             .background(Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isInputFocused ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
             }
-            .shadow(color: Theme.shadowColor(0.08), radius: 22, x: 0, y: 12)
+            .shadow(color: Theme.shadowColor(0.08), radius: 24, x: 0, y: 12)
 
             inputControlBar
         }
@@ -560,7 +567,7 @@ public struct AgentHomeView: View {
         if isInputBusy {
             return Theme.danger
         }
-        return canSend ? Theme.primary : Theme.textTertiary.opacity(0.4)
+        return canSend ? Theme.hoverBackground : Theme.textTertiary.opacity(0.25)
     }
 
     private var draftBinding: Binding<String> {
