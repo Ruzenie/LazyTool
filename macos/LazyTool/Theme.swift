@@ -50,6 +50,17 @@ public enum Theme {
     public static let hairline: CGFloat = 1
     public static let titlebarInsetHeight: CGFloat = 58
 
+    /// App-window edge inset around the persistent chrome columns.
+    public static let windowPadding: CGFloat = 14
+    /// Standard inset for the main content area inside each page/detail column.
+    public static let contentPadding: CGFloat = 18
+    /// Horizontal gap between the main window columns (rail / list / detail).
+    public static let columnGap: CGFloat = 12
+    /// Internal horizontal inset for sidebar content.
+    public static let sidebarContentInset: CGFloat = 12
+    /// Outer radius used by persistent main-window columns.
+    public static let columnSurfaceRadius: CGFloat = 18
+
     // 4pt-based spacing scale.
     public static let space1: CGFloat = 4
     public static let space2: CGFloat = 8

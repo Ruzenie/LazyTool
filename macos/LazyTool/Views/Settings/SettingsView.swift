@@ -24,7 +24,7 @@ public struct SettingsView: View {
                 header
                 selectedSection
             }
-            .padding(24)
+            .padding(Theme.contentPadding)
             .frame(maxWidth: contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: section == .api ? .center : .leading)
         }

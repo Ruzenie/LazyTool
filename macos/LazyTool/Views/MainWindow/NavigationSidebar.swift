@@ -43,13 +43,13 @@ public struct NavigationSidebar<Content: View>: View {
             Spacer(minLength: 0)
         }
         .padding(.top, Theme.titlebarInsetHeight)
-        .padding(.bottom, 14)
-        .padding(.horizontal, 12)
+        .padding(.bottom, Theme.windowPadding)
+        .padding(.horizontal, Theme.sidebarContentInset)
         .frame(width: width)
         .background(Theme.sidebarBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }

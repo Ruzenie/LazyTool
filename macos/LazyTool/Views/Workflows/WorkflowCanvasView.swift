@@ -29,7 +29,7 @@ public struct WorkflowCanvasView: View {
             if isInspectorVisible {
                 inspector
                     .padding(.vertical, 14)
-                    .padding(.trailing, 14)
+                    .padding(.trailing, Theme.contentPadding)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
                     .shadow(color: Theme.shadowColor(0.08), radius: 18, x: -6, y: 0)
             }
@@ -87,7 +87,7 @@ public struct WorkflowCanvasView: View {
 
                     workflowHeader(workflow)
                         .padding(.top, 16)
-                        .padding(.leading, 18)
+                        .padding(.leading, Theme.contentPadding)
                         .allowsHitTesting(false)
 
                     ForEach(workflow.nodes) { node in
@@ -126,8 +126,8 @@ public struct WorkflowCanvasView: View {
                         Spacer()
                         HStack(alignment: .bottom) {
                             minimap(workflow: workflow, canvasSize: proxy.size)
-                                .padding(.leading, 18)
-                                .padding(.bottom, 18)
+                                .padding(.leading, Theme.contentPadding)
+                                .padding(.bottom, Theme.contentPadding)
                             Spacer(minLength: 0)
                         }
                     }
@@ -141,7 +141,7 @@ public struct WorkflowCanvasView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.trailing, isInspectorVisible ? inspectorToolbarAvoidance : 0)
-                            .padding(.bottom, 18)
+                            .padding(.bottom, Theme.contentPadding)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {

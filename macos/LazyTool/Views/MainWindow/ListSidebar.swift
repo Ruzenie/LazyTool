@@ -46,19 +46,25 @@ public struct ListSidebar<Content: View>: View {
                 }
             }
             content()
-                .padding(.horizontal, embedded ? 0 : 8)
+                .padding(.horizontal, embedded ? 0 : Theme.sidebarContentInset)
             Spacer(minLength: 0)
             if !embedded {
                 collapseButton
             }
         }
         .frame(width: embedded ? nil : (isCollapsed ? Theme.listCollapsedWidth : Theme.listExpandedWidth))
-        .background(embedded ? Color.clear : Theme.raisedBackground.opacity(0.68))
-        .overlay(alignment: .trailing) {
+        .background {
+            if embedded {
+                Color.clear
+            } else {
+                Theme.sidebarBackground
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
+            }
+        }
+        .overlay {
             if !embedded {
-                Rectangle()
-                    .fill(Theme.separator)
-                    .frame(width: Theme.hairline)
+                RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
             }
         }
     }

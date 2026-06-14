@@ -123,7 +123,7 @@ public struct AssetCenterView: View {
                 viewModeSwitch
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Theme.contentPadding)
         .padding(.vertical, 14)
         .background(Theme.panelBackground)
     }
@@ -192,7 +192,7 @@ public struct AssetCenterView: View {
                     listView
                 }
             }
-            .padding(18)
+            .padding(Theme.contentPadding)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Theme.workspace)
@@ -257,7 +257,7 @@ public struct AssetCenterView: View {
                     previewStage(for: asset)
                     ScrollView {
                         previewBody(for: asset)
-                            .padding(16)
+                            .padding(Theme.contentPadding)
                     }
                 }
                 .background(Theme.panelBackground)

@@ -46,7 +46,7 @@ public struct DiscussionChatView: View {
                     artifactColumn(snapshot, width: nil)
                 }
             }
-            .padding(12)
+            .padding(Theme.contentPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.workspace)
         case .dual(let artifactWidth):
@@ -55,7 +55,7 @@ public struct DiscussionChatView: View {
                 chatColumn(snapshot)
                 artifactColumn(snapshot, width: artifactWidth)
             }
-            .padding(12)
+            .padding(Theme.contentPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.workspace)
         case .triple(let participantWidth, let artifactWidth):
@@ -64,7 +64,7 @@ public struct DiscussionChatView: View {
                 chatColumn(snapshot)
                 artifactColumn(snapshot, width: artifactWidth)
             }
-            .padding(12)
+            .padding(Theme.contentPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Theme.workspace)
         }
@@ -113,7 +113,7 @@ public struct DiscussionChatView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Theme.contentPadding)
         .padding(.vertical, 14)
         .background(Theme.panelBackground)
         .overlay(alignment: .bottom) {

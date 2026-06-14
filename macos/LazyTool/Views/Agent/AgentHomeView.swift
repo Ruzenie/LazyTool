@@ -36,8 +36,8 @@ public struct AgentHomeView: View {
                 header
                 conversationArea
             }
-            .padding(.trailing, 18)
-            .padding(.bottom, 18)
+            .padding(.trailing, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
 
             if shouldShowSearchResults {
                 GeometryReader { geo in
@@ -327,9 +327,9 @@ public struct AgentHomeView: View {
                     }
                 }
                 .frame(maxWidth: 820)
-                .padding(.horizontal, 28)
-                .padding(.top, 18)
-                .padding(.bottom, 18)
+                .padding(.horizontal, Theme.contentPadding)
+                .padding(.top, Theme.contentPadding)
+                .padding(.bottom, Theme.contentPadding)
                 .frame(maxWidth: .infinity)
             }
             .coordinateSpace(name: AgentMessageScrollCoordinateSpace.name)
@@ -390,9 +390,9 @@ public struct AgentHomeView: View {
                 }
             }
             .frame(maxWidth: 820)
-            .padding(.horizontal, 28)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
+            .padding(.horizontal, Theme.contentPadding)
+            .padding(.top, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
@@ -427,9 +427,9 @@ public struct AgentHomeView: View {
                 }
             }
             .frame(maxWidth: 820)
-            .padding(.horizontal, 28)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
+            .padding(.horizontal, Theme.contentPadding)
+            .padding(.top, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
@@ -487,7 +487,7 @@ public struct AgentHomeView: View {
             inputControlBar
         }
         .frame(maxWidth: 820)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, Theme.contentPadding)
         .padding(.bottom, 8)
         .offset(y: AgentInputBarLayout.verticalOffset)
         .frame(maxWidth: .infinity)

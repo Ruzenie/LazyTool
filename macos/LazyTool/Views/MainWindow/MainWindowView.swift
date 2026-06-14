@@ -22,7 +22,7 @@ public struct MainWindowView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            HStack(spacing: 8) {
+            HStack(spacing: Theme.columnGap) {
                 if appState.currentPage == .settings {
                     NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: false)
                     listColumn(embedded: false)
@@ -35,9 +35,9 @@ public struct MainWindowView: View {
                     .padding(.top, Theme.titlebarInsetHeight)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.leading, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 14)
+            .padding(.leading, Theme.windowPadding)
+            .padding(.top, Theme.windowPadding)
+            .padding(.bottom, Theme.windowPadding)
             WindowDragRegion()
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titlebarInsetHeight)
@@ -602,8 +602,6 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
-            case .assets:
-                Color.clear
             }
         }
         .onChange(of: appState.currentPage) { _, _ in
@@ -872,10 +870,16 @@ public struct MainWindowView: View {
 
     @ViewBuilder
     private var detailColumn: some View {
+        MainDetailSurface {
+            detailContent
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
         switch appState.currentPage {
         case .home:
             AgentHomeView(appState: appState)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .devices:
             if let device = appState.deviceVM.selectedDevice {
                 DeviceDetailView(
@@ -892,7 +896,6 @@ public struct MainWindowView: View {
             }
         case .assets:
             AssetCenterView(viewModel: appState.assetVM, onRequestAddSource: presentAssetSourceForm)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .rules:
             WorkflowCanvasView(
                 viewModel: appState.workflowVM,
@@ -903,9 +906,9 @@ public struct MainWindowView: View {
                     appState.applyAgentActions(actions)
                 }
             )
-                .task {
-                    await appState.workflowVM.loadWorkflows()
-                }
+            .task {
+                await appState.workflowVM.loadWorkflows()
+            }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
                 NewDiscussionView(
@@ -925,7 +928,7 @@ public struct MainWindowView: View {
                     actionTitle: "新建讨论"
                 ) {
                     appState.discussionVM.startNewDiscussion()
-            }
+                }
             }
         case .agents:
             HostedAgentSessionsView(
@@ -940,7 +943,6 @@ public struct MainWindowView: View {
                     await appState.deviceVM.loadDevices()
                 }
             )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tasks:
             if let task = appState.taskVM.selectedTask {
                 TaskDetailView(task: task) {
@@ -963,7 +965,6 @@ public struct MainWindowView: View {
                     appState.showToast(message, level: level)
                 }
             }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1039,6 +1040,22 @@ private struct MainWindowPassThroughFrame<Content: View>: View {
                 content()
                     .allowsHitTesting(MainWindowPersistentChromeHitTesting.interactiveContentAllowsHitTesting)
             }
+    }
+}
+
+private struct MainDetailSurface<Content: View>: View {
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.workspace)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
     }
 }
 
