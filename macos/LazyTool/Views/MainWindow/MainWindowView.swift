@@ -8,6 +8,7 @@ public struct MainWindowView: View {
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
     @State private var pendingWorkflowDeletion: Workflow?
+    @State private var pendingRuleDeletion: Rule?
     @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
     @State private var isAssetSourceFormPresented = false
@@ -110,6 +111,19 @@ public struct MainWindowView: View {
                 }
             ]
         )
+        .ltConfirmationDialog(
+            "删除规则？",
+            isPresented: ruleDeletionConfirmation,
+            message: pendingRuleDeletion.map { "将删除“\($0.name)”。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let rule = pendingRuleDeletion {
+                        appState.ruleVM.deleteRule(id: rule.id)
+                    }
+                    pendingRuleDeletion = nil
+                }
+            ]
+        )
         .ltModal(isPresented: workflowEditPresentation, width: 420) {
             if let workflow = workflowBeingEdited {
                 WorkflowEditSheet(
@@ -127,6 +141,16 @@ public struct MainWindowView: View {
                         workflowBeingEdited = nil
                     }
                 )
+            }
+        }
+        .onAppear {
+            let workflowVM = appState.workflowVM
+            let ruleVM = appState.ruleVM
+            appState.ruleVM.onRuleConfirmed = { [weak workflowVM, weak ruleVM] rule in
+                Task { @MainActor in
+                    guard let created = await workflowVM?.createWorkflowFromDescription(rule.triggerSummary) else { return }
+                    ruleVM?.updateWorkflowID(ruleID: rule.id, workflowID: created.id)
+                }
             }
         }
     }
@@ -193,6 +217,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingWorkflowDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var ruleDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingRuleDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingRuleDeletion = nil
                 }
             }
         )
@@ -478,6 +513,7 @@ public struct MainWindowView: View {
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .devices:
                 VStack(spacing: 0) {
@@ -517,6 +553,7 @@ public struct MainWindowView: View {
                             }
                             .padding(.vertical, 10)
                         }
+                        .frame(maxHeight: .infinity)
                     }
                 }
             case .assets:
@@ -524,15 +561,17 @@ public struct MainWindowView: View {
             case .rules:
                 VStack(spacing: 8) {
                     workflowCreateButton
+                    ruleCreateButton
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(filteredWorkflows) { workflow in
                                 WorkflowListItem(
                                     workflow: workflow,
-                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
+                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id && !appState.ruleVM.isCreatingNew,
                                     isCollapsed: appState.isListCollapsed,
                                     onEdit: {
                                         appState.workflowVM.selectWorkflow(workflow.id)
+                                        appState.ruleVM.isCreatingNew = false
                                         workflowBeingEdited = workflow
                                     },
                                     onDelete: {
@@ -542,11 +581,50 @@ public struct MainWindowView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     appState.workflowVM.selectWorkflow(workflow.id)
+                                    appState.ruleVM.isCreatingNew = false
+                                }
+                            }
+                            if !filteredRules.isEmpty {
+                                if !appState.isListCollapsed {
+                                    HStack {
+                                        Text("规则")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Theme.textTertiary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 8)
+                                }
+                                ForEach(filteredRules) { rule in
+                                    RuleListItem(
+                                        rule: rule,
+                                        isSelected: appState.ruleVM.selectedRuleID == rule.id && !appState.ruleVM.isCreatingNew,
+                                        isCollapsed: appState.isListCollapsed,
+                                        onToggle: {
+                                            appState.ruleVM.toggleRule(id: rule.id)
+                                        },
+                                        onDelete: {
+                                            pendingRuleDeletion = rule
+                                        },
+                                        onRun: rule.workflowID.map { workflowID in
+                                            {
+                                                Task { @MainActor in
+                                                    await appState.workflowVM.runWorkflow(id: workflowID)
+                                                }
+                                            }
+                                        }
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.ruleVM.selectedRuleID = rule.id
+                                        appState.ruleVM.isCreatingNew = false
+                                    }
                                 }
                             }
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .discussion:
                 VStack(spacing: 8) {
@@ -574,6 +652,7 @@ public struct MainWindowView: View {
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .agents:
                 ScrollView {
@@ -604,6 +683,7 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
+                .frame(maxHeight: .infinity)
             case .tasks:
                 VStack(spacing: 0) {
                     if let errorMessage = appState.taskVM.errorMessage {
@@ -641,6 +721,7 @@ public struct MainWindowView: View {
                             }
                             .padding(.vertical, 10)
                         }
+                        .frame(maxHeight: .infinity)
                     }
                 }
             case .settings:
@@ -660,6 +741,7 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
+                .frame(maxHeight: .infinity)
             }
         }
         .onChange(of: appState.currentPage) { _, _ in
@@ -732,6 +814,37 @@ public struct MainWindowView: View {
         .help("新建工作流")
     }
 
+    private var ruleCreateButton: some View {
+        Button {
+            appState.ruleVM.startNewRule()
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "bolt.badge.a")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.success)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.success.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.badge.a")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建规则")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.success)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.success.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .help("新建规则")
+    }
+
     private var currentListTitle: String {
         if appState.currentPage == .home {
             return "会话"
@@ -792,6 +905,12 @@ public struct MainWindowView: View {
         appState.workflowVM.workflows.filter { workflow in
             let nodeValues = workflow.nodes.flatMap { [$0.title, $0.summary, $0.type.rawValue, $0.status.rawValue] }
             return matches([workflow.name, workflow.description, workflow.status.rawValue, workflow.source.rawValue] + nodeValues)
+        }
+    }
+
+    private var filteredRules: [Rule] {
+        appState.ruleVM.rules.filter { rule in
+            matches([rule.name, rule.triggerSummary, rule.actionSummary])
         }
     }
 
@@ -955,17 +1074,24 @@ public struct MainWindowView: View {
         case .assets:
             AssetCenterView(viewModel: appState.assetVM, onRequestAddSource: presentAssetSourceForm)
         case .rules:
-            WorkflowCanvasView(
-                viewModel: appState.workflowVM,
-                onDeleteWorkflow: { workflow in
-                    pendingWorkflowDeletion = workflow
-                },
-                onRunWorkflowActions: { actions in
-                    appState.applyAgentActions(actions)
+            if appState.ruleVM.isCreatingNew {
+                RuleChatView(viewModel: appState.ruleVM)
+                    .task {
+                        await appState.workflowVM.loadWorkflows()
+                    }
+            } else {
+                WorkflowCanvasView(
+                    viewModel: appState.workflowVM,
+                    onDeleteWorkflow: { workflow in
+                        pendingWorkflowDeletion = workflow
+                    },
+                    onRunWorkflowActions: { actions in
+                        appState.applyAgentActions(actions)
+                    }
+                )
+                .task {
+                    await appState.workflowVM.loadWorkflows()
                 }
-            )
-            .task {
-                await appState.workflowVM.loadWorkflows()
             }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {

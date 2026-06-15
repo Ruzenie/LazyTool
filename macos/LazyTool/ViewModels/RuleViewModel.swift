@@ -17,12 +17,36 @@ public final class RuleViewModel {
         rules.first { $0.id == selectedRuleID }
     }
 
+    /// Called when a rule card is confirmed. The owner (e.g. MainWindowView) can
+    /// wire this to create a workflow or execute the rule's action.
+    public var onRuleConfirmed: ((Rule) -> Void)?
+
     public func startNewRule() {
+        startNewRule(with: "")
+    }
+
+    public func startNewRule(with description: String) {
         isCreatingNew = true
         selectedRuleID = nil
-        chatMessages = [
-            ChatMessage(role: .assistant, content: "你好！告诉我你想自动化什么任务，我来帮你创建规则。\n\n比如：\u{201C}Xcode 运行超过 30 分钟就帮我跑测试\u{201D}")
-        ]
+        let prompt = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        if prompt.isEmpty {
+            chatMessages = [
+                ChatMessage(role: .assistant, content: "你好！告诉我你想自动化什么任务，我来帮你创建规则。\n\n比如：\u{201C}Xcode 运行超过 30 分钟就帮我跑测试\u{201D}")
+            ]
+        } else {
+            chatMessages = [
+                ChatMessage(role: .user, content: prompt),
+                ChatMessage(role: .assistant, content: "好的，我理解了。我为你生成了以下规则：", ruleCard: Rule(
+                    id: UUID().uuidString,
+                    name: "自动化规则",
+                    isEnabled: true,
+                    triggerSummary: prompt,
+                    actionSummary: "执行相关任务",
+                    lastTriggered: nil,
+                    createdAt: Date()
+                ))
+            ]
+        }
     }
 
     public func sendMessage() {
@@ -46,5 +70,23 @@ public final class RuleViewModel {
         rules.append(rule)
         isCreatingNew = false
         selectedRuleID = rule.id
+        onRuleConfirmed?(rule)
+    }
+
+    public func toggleRule(id: String) {
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        rules[index].isEnabled.toggle()
+    }
+
+    public func deleteRule(id: String) {
+        rules.removeAll { $0.id == id }
+        if selectedRuleID == id {
+            selectedRuleID = nil
+        }
+    }
+
+    public func updateWorkflowID(ruleID: String, workflowID: String) {
+        guard let index = rules.firstIndex(where: { $0.id == ruleID }) else { return }
+        rules[index].workflowID = workflowID
     }
 }

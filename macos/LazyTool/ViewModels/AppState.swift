@@ -164,6 +164,7 @@ public final class AppState {
     public let taskVM: TaskViewModel
     public let agentVM: AppAgentViewModel
     public let assetVM: AssetViewModel
+    public let ruleVM: RuleViewModel
 
     public init() {
         let execURL = Bundle.main.executableURL!
@@ -215,6 +216,7 @@ public final class AppState {
         taskVM = TaskViewModel(apiClient: apiClient)
         agentVM = AppAgentViewModel(apiClient: apiClient)
         assetVM = AssetViewModel(apiClient: apiClient)
+        ruleVM = RuleViewModel(apiClient: apiClient)
     }
 
     public func bootstrapIfNeeded() async {
@@ -302,6 +304,12 @@ public final class AppState {
                     level: level,
                     page: .home
                 )
+            }
+            wsClient.onUIAction = { [weak self] event in
+                Task { @MainActor in
+                    guard let self else { return }
+                    UIActionService().handle(event, appState: self)
+                }
             }
             wsClient.onAgentSessionEvent = { [weak self] event in
                 Task { @MainActor in
@@ -446,6 +454,37 @@ public final class AppState {
     @MainActor
     public func dismissToast(_ id: UUID) {
         toastMessages.removeAll { $0.id == id }
+    }
+
+    @MainActor
+    public func addProvider(name: String, apiKey: String, baseURL: String, defaultModel: String, kind: ProviderKind = .text) async {
+        do {
+            _ = try await apiClient.createProvider(ProviderConfigPayload(
+                name: name,
+                kind: kind,
+                apiKey: apiKey,
+                baseURL: baseURL,
+                defaultModel: defaultModel,
+                protocol: kind.rawValue,
+                models: [defaultModel],
+                setAsAgentDefault: false
+            ))
+            addNotification(
+                title: "Provider 已添加",
+                message: name,
+                level: .success,
+                page: .settings,
+                sendSystemNotification: false
+            )
+        } catch {
+            addNotification(
+                title: "添加 Provider 失败",
+                message: error.localizedDescription,
+                level: .error,
+                page: .settings,
+                sendSystemNotification: false
+            )
+        }
     }
 
     @MainActor

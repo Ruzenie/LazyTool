@@ -46,6 +46,13 @@ public final class WebSocketClient {
     public var onAgentSessionEvent: ((HostedAgentSessionEvent) -> Void)?
     public var onWorkflowRunCompleted: ((WorkflowRun) -> Void)?
     public var onAutomationExecuted: ((AutomationExecutedEvent) -> Void)?
+    public var onUIAction: ((UIActionEvent) -> Void)?
+
+    public struct UIActionEvent: Codable {
+        public let action: String
+        public let target: String
+        public let params: [String: String]?
+    }
 
     public struct AutomationExecutedEvent: Codable {
         public let id: String
@@ -119,6 +126,11 @@ public final class WebSocketClient {
             if let data = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
                let event = try? decoder.decode(AutomationExecutedEvent.self, from: data) {
                 Task { @MainActor in self.onAutomationExecuted?(event) }
+            }
+        case "ui.action":
+            if let data = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
+               let event = try? decoder.decode(UIActionEvent.self, from: data) {
+                Task { @MainActor in self.onUIAction?(event) }
             }
         case "agent.started", "agent.output", "agent.input", "agent.waiting_input", "agent.message", "agent.completed", "agent.failed", "agent.cancelled":
             if let eventData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),

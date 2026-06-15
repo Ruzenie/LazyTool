@@ -46,8 +46,8 @@ public struct ListSidebar<Content: View>: View {
                 }
             }
             content()
+                .frame(maxHeight: .infinity)
                 .padding(.horizontal, embedded ? 0 : Theme.sidebarContentInset)
-            Spacer(minLength: 0)
             if !embedded {
                 collapseButton
             }

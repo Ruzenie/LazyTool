@@ -125,8 +125,9 @@ public final class WorkflowViewModel {
     }
 
     @MainActor
-    public func createWorkflow(from draft: Workflow) async {
-        guard !isSaving else { return }
+    @discardableResult
+    public func createWorkflow(from draft: Workflow) async -> Workflow? {
+        guard !isSaving else { return nil }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -138,18 +139,30 @@ public final class WorkflowViewModel {
             selectedNodeID = created.nodes.first?.id
             previewPlan = nil
             errorMessage = nil
+            return created
         } catch {
             errorMessage = error.localizedDescription
+            return nil
         }
     }
 
     @MainActor
     public func createManualWorkflow() async {
+        await createWorkflowFromDescription("")
+    }
+
+    @MainActor
+    @discardableResult
+    public func createWorkflowFromDescription(_ description: String) async -> Workflow? {
         let now = Date()
-        await createWorkflow(from: Workflow(
+        let name = description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "手动工作流"
+            : String(description.prefix(40))
+        let summary = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        return await createWorkflow(from: Workflow(
             id: "workflow-draft-\(UUID().uuidString)",
-            name: "手动工作流",
-            description: "",
+            name: name,
+            description: summary,
             status: .draft,
             source: .manual,
             nodes: [
@@ -166,6 +179,12 @@ public final class WorkflowViewModel {
             createdAt: now,
             updatedAt: now
         ))
+    }
+
+    @MainActor
+    public func runWorkflow(id: String) async {
+        selectWorkflow(id)
+        await startSelectedWorkflowRun()
     }
 
     @MainActor
