@@ -300,10 +300,31 @@ func (p Provider) SupportsVision(model string) bool {
 		return false
 	}
 	if len(p.VisionModels) == 0 {
-		return p.Multimodal
+		return p.Multimodal || IsKnownVisionModel(model)
 	}
 	for _, m := range p.VisionModels {
 		if strings.EqualFold(strings.TrimSpace(m), model) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsKnownVisionModel reports whether a model name is recognised as commonly
+// supporting vision inputs. It is a best-effort heuristic for providers that
+// have not set the explicit multimodal flag or vision_models list.
+func IsKnownVisionModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return false
+	}
+	patterns := []string{
+		"gpt-4o", "gpt-4-turbo", "gpt-4.5", "gpt-4.1", "gpt-4-vision",
+		"claude-3", "claude-sonnet", "claude-opus", "claude-haiku",
+		"gemini", "kimi-k2", "glm-4v", "qwen-vl",
+	}
+	for _, p := range patterns {
+		if strings.Contains(model, p) {
 			return true
 		}
 	}

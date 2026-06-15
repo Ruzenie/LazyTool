@@ -390,8 +390,8 @@ func (s *Server) saveProviderWithOptionsLocked(name string, provider config.Prov
 }
 
 func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Provider) error {
-	if config.NormalizeProviderKind(provider.Kind) != "text" {
-		return errString("agent provider must be text")
+	if !isAgentProviderAllowed(provider) {
+		return errString("agent provider must support chat")
 	}
 	if strings.TrimSpace(provider.APIKey) == "" {
 		return errString("agent provider has no API key")
@@ -406,7 +406,7 @@ func (s *Server) setAgentDefaultProviderLocked(name string, provider config.Prov
 }
 
 func (s *Server) ensureAgentDefaultProviderLocked(name string, provider config.Provider) {
-	if config.NormalizeProviderKind(provider.Kind) != "text" {
+	if !isAgentProviderAllowed(provider) {
 		return
 	}
 	if strings.TrimSpace(provider.APIKey) == "" || strings.TrimSpace(provider.DefaultModel) == "" {
@@ -428,7 +428,7 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 	}
 	names := make([]string, 0, len(s.cfg.Providers))
 	for name, provider := range s.cfg.Providers {
-		if config.NormalizeProviderKind(provider.Kind) == "text" && strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
+		if isAgentProviderAllowed(provider) && strings.TrimSpace(provider.APIKey) != "" && strings.TrimSpace(provider.DefaultModel) != "" {
 			names = append(names, name)
 		}
 	}
@@ -449,15 +449,15 @@ func (s *Server) ensureAgentDefaultFromProvidersLocked() (bool, error) {
 }
 
 func (s *Server) rebuildLLMClientLocked() {
-	textProviders := map[string]config.Provider{}
+	chatProviders := map[string]config.Provider{}
 	for name, provider := range s.cfg.Providers {
-		if config.NormalizeProviderKind(provider.Kind) == "text" {
-			textProviders[name] = provider
+		if isAgentProviderAllowed(provider) {
+			chatProviders[name] = provider
 		}
 	}
-	if len(textProviders) == 0 {
+	if len(chatProviders) == 0 {
 		s.llmClient = nil
 		return
 	}
-	s.llmClient = discussion.NewMultiLLMClient(textProviders)
+	s.llmClient = discussion.NewMultiLLMClient(chatProviders)
 }

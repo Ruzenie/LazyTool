@@ -10,6 +10,7 @@ type ChatMessage = contract.AgentMessage
 type ChatRequest struct {
 	SessionID string        `json:"session_id,omitempty"`
 	Message   string        `json:"message"`
+	Images    []string      `json:"images,omitempty"`
 	History   []ChatMessage `json:"history"`
 	Memory    SessionMemory `json:"memory,omitempty"`
 }

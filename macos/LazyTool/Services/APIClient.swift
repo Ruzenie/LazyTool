@@ -748,17 +748,23 @@ public struct AgentCommandSuggestion: Decodable, Equatable, Identifiable {
 public struct AppAgentHistoryItem {
     public let role: String
     public let content: String
+    public let images: [String]
 
-    public init(role: String, content: String) {
+    public init(role: String, content: String, images: [String] = []) {
         self.role = role
         self.content = content
+        self.images = images
     }
 
     var body: [String: Any] {
-        [
+        var dict: [String: Any] = [
             "role": role,
             "content": content
         ]
+        if !images.isEmpty {
+            dict["images"] = images
+        }
+        return dict
     }
 }
 
@@ -2753,6 +2759,7 @@ public final class APIClient {
 
     public func streamAgentTurn(
         _ message: String,
+        images: [String] = [],
         sessionID: String? = nil,
         history: [AppAgentHistoryItem] = [],
         memory: AppAgentMemory = AppAgentMemory(),
@@ -2775,6 +2782,9 @@ public final class APIClient {
             "history": history.map(\.body),
             "memory": try jsonObject(from: memory)
         ]
+        if !images.isEmpty {
+            body["images"] = images
+        }
         if let sessionID, !sessionID.isEmpty {
             body["session_id"] = sessionID
         }

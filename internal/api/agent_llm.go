@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"github.com/ruzenie/lazy-tool/internal/agentapi"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 
+	"github.com/ruzenie/lazy-tool/internal/agentapi"
+	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 )
 
 type searchQueryExpansion struct {
@@ -149,7 +154,31 @@ func (s *Server) llmAgentQAResponse(ctx context.Context, req agentapi.ChatReques
 	useAppContext := qaNeedsAppContext(req)
 	system := qaSystemPrompt(useAppContext)
 
-	text, err := llmClient.Chat(ctx, providerName, model, system, buildAgentQAPrompt(req, knowledge, useAppContext), 900)
+	var text string
+	var err error
+	prompt := buildAgentQAPrompt(req, knowledge, useAppContext)
+	if len(req.Images) > 0 && llmClient.IsMultimodal(providerName) {
+		images, parseErr := parseAgentImages(req.Images)
+		if parseErr != nil {
+			prompt = prompt + "\n\n" + imageUnavailableContext(len(req.Images), "无法解析图片数据")
+		} else {
+			text, err = llmClient.ChatWithImages(ctx, providerName, model, system, prompt, 900, images)
+		}
+	}
+	if len(req.Images) > 0 && (text == "" || err != nil) {
+		// For non-multimodal providers, build a textual understanding layer from
+		// local Vision analysis (OCR, tags, scenes, rectangles, barcodes, faces).
+		imageContext := s.buildImageContext(ctx, req.Images)
+		if imageContext != "" {
+			prompt = injectImageUnderstanding(prompt, imageContext)
+		} else {
+			prompt = prompt + "\n\n[用户上传了图片，但当前模型无法识别图片中的内容。请根据已有文字信息回答，或建议用户上传文字描述。]"
+		}
+		text, err = llmClient.Chat(ctx, providerName, model, system, prompt, 900)
+	}
+	if text == "" && err == nil {
+		text, err = llmClient.Chat(ctx, providerName, model, system, prompt, 900)
+	}
 	if err != nil {
 		return agentapi.ChatResponse{}, false
 	}
@@ -184,7 +213,16 @@ func qaSystemPrompt(useAppContext bool) string {
 - 可以使用简洁 Markdown；需要代码时使用 fenced code block。
 - 不要把普通概念题、架构题、写作题或闲聊自动套进某个具体产品、应用、本机工具、规则、任务或工作流。
 - 历史回答如果曾把普通问题套进产品语境，除非用户当前输入明确要求，否则忽略这种套用。
-- 用户问概念、架构、落地方法、写作或闲聊时，按问题本身给出简洁可执行的解释。`
+- 用户问概念、架构、落地方法、写作或闲聊时，按问题本身给出简洁可执行的解释。
+- 如果对话上下文中提供了【系统图片分析】，请把它当作你“看到”的图片内容来回答用户问题，不要质疑它的来源。`
+}
+
+func injectImageUnderstanding(prompt, imageSummary string) string {
+	marker := "\n用户当前输入："
+	if idx := strings.LastIndex(prompt, marker); idx != -1 {
+		return prompt[:idx] + "\n\n【系统图片分析】\n" + imageSummary + prompt[idx:]
+	}
+	return prompt + "\n\n【系统图片分析】\n" + imageSummary
 }
 
 func buildAgentQAPrompt(req agentapi.ChatRequest, knowledge []agentapi.KnowledgeItem, includeAppContext bool) string {
@@ -312,7 +350,7 @@ func configuredAgentProvider(agent config.AgentConfig, providers map[string]conf
 	if !ok || strings.TrimSpace(provider.APIKey) == "" {
 		return "", config.Provider{}, ""
 	}
-	if config.NormalizeProviderKind(provider.Kind) != "text" {
+	if !isAgentProviderAllowed(provider) {
 		return "", config.Provider{}, ""
 	}
 	model := strings.TrimSpace(agent.Model)
@@ -322,6 +360,14 @@ func configuredAgentProvider(agent config.AgentConfig, providers map[string]conf
 	return providerName, provider, model
 }
 
+// isAgentProviderAllowed reports whether a provider may be used as the Agent
+// chat provider. Text providers are always allowed; explicitly multimodal
+// providers are also allowed because they can handle plain-text turns and
+// support image inputs.
+func isAgentProviderAllowed(p config.Provider) bool {
+	return config.NormalizeProviderKind(p.Kind) == "text" || p.Multimodal
+}
+
 func agentConfigResponse(agent config.AgentConfig, providers map[string]config.Provider) AgentConfigResponse {
 	providerName, _, model := configuredAgentProvider(agent, providers)
 	return AgentConfigResponse{
@@ -329,4 +375,301 @@ func agentConfigResponse(agent config.AgentConfig, providers map[string]config.P
 		Model:    strings.TrimSpace(agent.Model),
 		Ready:    providerName != "" && model != "",
 	}
+}
+
+func parseAgentImages(dataURLs []string) ([]discussion.ImageContent, error) {
+	var images []discussion.ImageContent
+	for _, dataURL := range dataURLs {
+		if !strings.HasPrefix(dataURL, "data:") {
+			return nil, fmt.Errorf("invalid image data URL")
+		}
+		comma := strings.Index(dataURL, ",")
+		if comma == -1 {
+			return nil, fmt.Errorf("invalid image data URL")
+		}
+		header := dataURL[:comma]
+		data := dataURL[comma+1:]
+		mime := "image/png"
+		if idx := strings.Index(header, ";"); idx != -1 {
+			mime = strings.TrimPrefix(header[:idx], "data:")
+		} else {
+			mime = strings.TrimPrefix(header, "data:")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			return nil, fmt.Errorf("invalid image base64: %w", err)
+		}
+		images = append(images, discussion.ImageContent{MIMEType: mime, Data: decoded})
+	}
+	return images, nil
+}
+
+func (s *Server) ocrImagesForAgent(ctx context.Context, dataURLs []string) (string, error) {
+	if s == nil || s.screenCaptureAdapter == nil {
+		return "", fmt.Errorf("screen capture adapter is not configured")
+	}
+	var parts []string
+	for index, dataURL := range dataURLs {
+		if !strings.HasPrefix(dataURL, "data:") {
+			continue
+		}
+		comma := strings.Index(dataURL, ",")
+		if comma == -1 {
+			continue
+		}
+		data := dataURL[comma+1:]
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			continue
+		}
+		text, err := s.screenCaptureAdapter.RecognizeImage(ctx, decoded, []string{"zh-Hans", "en-US"})
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(text) == "" {
+			parts = append(parts, fmt.Sprintf("[图片%d（未识别到文字）]", index+1))
+		} else {
+			parts = append(parts, fmt.Sprintf("[图片%d识别内容]\n%s", index+1, text))
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// buildImageContext runs local Vision analysis over the attached images and
+// returns a structured, text-only context that non-multimodal providers can
+// read directly. It includes OCR text with layout, tags, scenes, detected
+// rectangles, barcodes and faces.
+func (s *Server) buildImageContext(ctx context.Context, dataURLs []string) string {
+	if s == nil || s.screenCaptureAdapter == nil || len(dataURLs) == 0 {
+		return ""
+	}
+	images, err := parseAgentImages(dataURLs)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for i, img := range images {
+		understanding, uErr := s.screenCaptureAdapter.UnderstandImage(ctx, img.Data, []string{"zh-Hans", "en-US"})
+		if uErr != nil {
+			continue
+		}
+		part := formatImageUnderstanding(understanding, i)
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func formatImageUnderstanding(u automation.ImageUnderstanding, index int) string {
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("[图片%d]", index+1))
+	if len(u.Tags) > 0 {
+		b.WriteString("\n标签：")
+		b.WriteString(strings.Join(u.Tags, ", "))
+	}
+	if len(u.Scenes) > 0 {
+		b.WriteString("\n场景：")
+		b.WriteString(strings.Join(u.Scenes, ", "))
+	}
+	if u.Rectangles > 0 {
+		b.WriteString(fmt.Sprintf("\n检测到 %d 个矩形区域（可能是窗口、卡片或表格）", u.Rectangles))
+	}
+	if u.Faces > 0 {
+		b.WriteString(fmt.Sprintf("\n检测到 %d 张人脸", u.Faces))
+	}
+	if len(u.Barcodes) > 0 {
+		b.WriteString("\n条码/二维码：")
+		b.WriteString(strings.Join(u.Barcodes, ", "))
+	}
+	if len(u.OCRBlocks) > 0 {
+		b.WriteString("\n结构化文字：\n")
+		b.WriteString(analyzeOCRLayout(u.OCRBlocks))
+	} else if u.Text != "" {
+		b.WriteString("\n文字：")
+		b.WriteString(u.Text)
+	}
+	if b.String() == fmt.Sprintf("[图片%d]", index+1) {
+		return ""
+	}
+	return b.String()
+}
+
+// analyzeOCRLayout groups OCR blocks into rows, detects simple tables,
+// multi-column layouts, and heading levels, then returns a Markdown-ish
+// representation that non-multimodal models can read more accurately.
+func analyzeOCRLayout(blocks []automation.OCRBlock) string {
+	if len(blocks) == 0 {
+		return ""
+	}
+	rows := groupOCRBlocksIntoRows(blocks)
+	// Tables have priority over multi-column documents.
+	if isOCRTable(rows) {
+		return formatOCRTable(rows)
+	}
+	columns := detectColumns(blocks)
+	if len(columns) >= 2 {
+		return formatColumns(columns)
+	}
+	return formatOCRParagraphsWithHeadings(rows)
+}
+
+func detectColumns(blocks []automation.OCRBlock) [][]automation.OCRBlock {
+	if len(blocks) < 4 {
+		return [][]automation.OCRBlock{blocks}
+	}
+	sorted := make([]automation.OCRBlock, len(blocks))
+	copy(sorted, blocks)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].X < sorted[j].X })
+
+	var splitIndices []int
+	for i := 1; i < len(sorted); i++ {
+		gap := sorted[i].X - sorted[i-1].X
+		if gap > 0.18 { // 18% of image width
+			splitIndices = append(splitIndices, i)
+		}
+	}
+	if len(splitIndices) == 0 {
+		return [][]automation.OCRBlock{blocks}
+	}
+
+	var columns [][]automation.OCRBlock
+	start := 0
+	for _, idx := range splitIndices {
+		columns = append(columns, sorted[start:idx])
+		start = idx
+	}
+	columns = append(columns, sorted[start:])
+
+	var valid [][]automation.OCRBlock
+	for _, col := range columns {
+		if len(col) >= 2 {
+			valid = append(valid, col)
+		}
+	}
+	if len(valid) < 2 {
+		return [][]automation.OCRBlock{blocks}
+	}
+	return valid
+}
+
+func formatColumns(columns [][]automation.OCRBlock) string {
+	var b strings.Builder
+	b.WriteString("[多栏文档]\n")
+	for i, col := range columns {
+		b.WriteString(fmt.Sprintf("--- 第%d栏 ---\n", i+1))
+		// Sort top-to-bottom within the column.
+		sort.Slice(col, func(a, b int) bool { return col[a].Y > col[b].Y })
+		rows := groupOCRBlocksIntoRows(col)
+		b.WriteString(formatOCRParagraphsWithHeadings(rows))
+		if i < len(columns)-1 {
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+func groupOCRBlocksIntoRows(blocks []automation.OCRBlock) [][]automation.OCRBlock {
+	var rows [][]automation.OCRBlock
+	current := []automation.OCRBlock{blocks[0]}
+	for i := 1; i < len(blocks); i++ {
+		prev := current[0]
+		curr := blocks[i]
+		threshold := math.Max(prev.Height, curr.Height) * 0.8
+		if math.Abs(curr.Y-prev.Y) <= threshold {
+			current = append(current, curr)
+		} else {
+			rows = append(rows, current)
+			current = []automation.OCRBlock{curr}
+		}
+	}
+	if len(current) > 0 {
+		rows = append(rows, current)
+	}
+	for i := range rows {
+		sort.Slice(rows[i], func(a, b int) bool { return rows[i][a].X < rows[i][b].X })
+	}
+	return rows
+}
+
+func isOCRTable(rows [][]automation.OCRBlock) bool {
+	if len(rows) < 2 {
+		return false
+	}
+	counts := make(map[int]int)
+	for _, row := range rows {
+		counts[len(row)]++
+	}
+	maxCount := 0
+	maxCols := 0
+	for cols, count := range counts {
+		if count > maxCount && cols >= 2 {
+			maxCount = count
+			maxCols = cols
+		}
+	}
+	return maxCols >= 2 && maxCount >= 2 && maxCount*2 >= len(rows)
+}
+
+func formatOCRTable(rows [][]automation.OCRBlock) string {
+	var b strings.Builder
+	b.WriteString("[表格内容]\n")
+	for i, row := range rows {
+		cells := make([]string, len(row))
+		for j, block := range row {
+			cells[j] = strings.TrimSpace(block.Text)
+		}
+		b.WriteString(fmt.Sprintf("第%d行：%s\n", i+1, strings.Join(cells, " | ")))
+	}
+	return b.String()
+}
+
+func formatOCRParagraphsWithHeadings(rows [][]automation.OCRBlock) string {
+	avgHeight := averageBlockHeight(rows)
+	var lines []string
+	for _, row := range rows {
+		texts := make([]string, len(row))
+		maxHeight := 0.0
+		for i, block := range row {
+			texts[i] = block.Text
+			if block.Height > maxHeight {
+				maxHeight = block.Height
+			}
+		}
+		line := strings.Join(texts, " ")
+		if maxHeight > avgHeight*1.4 {
+			line = "# " + line
+		} else if maxHeight > avgHeight*1.15 {
+			line = "## " + line
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func averageBlockHeight(rows [][]automation.OCRBlock) float64 {
+	var sum, count float64
+	for _, row := range rows {
+		for _, b := range row {
+			sum += b.Height
+			count++
+		}
+	}
+	if count == 0 {
+		return 1
+	}
+	return sum / count
+}
+
+// imageUnavailableContext produces a user-visible note that images were
+// attached but could not be fed to the model. It keeps the LLM aware of the
+// attachments instead of silently dropping them.
+func imageUnavailableContext(count int, reason string) string {
+	return fmt.Sprintf("[用户上传了 %d 张图片，但当前模型不支持直接识图且 %s，无法提取图片内容。请根据已有文字信息回答，或建议用户更换支持多模态的模型。]", count, reason)
 }

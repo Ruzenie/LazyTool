@@ -129,7 +129,10 @@ func (c *MultiLLMClient) IsMultimodal(provider string) bool {
 	if !ok {
 		return false
 	}
-	return p.Multimodal
+	if p.Multimodal {
+		return true
+	}
+	return config.IsKnownVisionModel(p.DefaultModel)
 }
 
 func (c *MultiLLMClient) ChatStream(ctx context.Context, provider, model, system, prompt string, maxTokens int, onDelta func(string) error) (string, error) {

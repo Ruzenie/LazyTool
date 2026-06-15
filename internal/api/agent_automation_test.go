@@ -860,7 +860,7 @@ func TestUpdateAgentConfigRejectsImageProvider(t *testing.T) {
 	}
 
 	_, _, _, err := server.UpdateAgentConfigSelection("openai-image", "gpt-image-1")
-	if err == nil || err.Error() != "agent provider must be text" {
+	if err == nil || err.Error() != "agent provider must support chat" {
 		t.Fatalf("err=%v", err)
 	}
 }

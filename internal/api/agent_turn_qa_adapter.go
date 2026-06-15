@@ -14,7 +14,7 @@ import (
 // a real answer without agentruntime importing this package.
 func (s *Server) AnswerQA(ctx context.Context, query string, turn pipeline.Turn) (handlers.QAResult, error) {
 	knowledge := s.safeAgentKnowledge()
-	req := agentapi.ChatRequest{Message: strings.TrimSpace(query)}
+	req := agentapi.ChatRequest{Message: strings.TrimSpace(query), Images: turn.Request.Images}
 	if req.Message == "" {
 		req.Message = strings.TrimSpace(turn.Request.Message)
 	}
