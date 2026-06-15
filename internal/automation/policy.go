@@ -55,6 +55,12 @@ var policies = map[string]ActionPolicy{
 		Permissions:  []Permission{PermissionShell, PermissionAutomation},
 		CanWhitelist: false,
 	},
+	"macos.ocr": {
+		Action:       "macos.ocr",
+		Risk:         RiskHigh,
+		Permissions:  []Permission{PermissionScreenRecording},
+		CanWhitelist: false,
+	},
 }
 
 func PolicyFor(action string) (ActionPolicy, bool) {
@@ -74,5 +80,6 @@ func SupportedActions() []string {
 		"dev.run_cli_task",
 		"lark.open_search",
 		"shortcut.run",
+		"macos.ocr",
 	}
 }

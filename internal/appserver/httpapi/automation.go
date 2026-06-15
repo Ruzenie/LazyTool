@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -16,6 +17,7 @@ type AutomationBackend interface {
 	RunAutomation(context.Context, automation.ExecuteRequest) (automation.Receipt, *tools.ToolError, error)
 	AutomationPermissions() []automation.PermissionStatus
 	AutomationAudit(int) ([]automation.AuditEntry, error)
+	HandleOCRCallback(ctx context.Context, body io.Reader) error
 }
 
 type automationPreviewRequest struct {
@@ -145,6 +147,16 @@ func statusForHTTPToolError(toolErr tools.ToolError) int {
 		return http.StatusInternalServerError
 	default:
 		return http.StatusInternalServerError
+	}
+}
+
+func CreateOCRCallbackHandler(backend AutomationBackend) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := backend.HandleOCRCallback(r.Context(), r.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
 

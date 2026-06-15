@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/tools"
@@ -50,4 +51,14 @@ func (s *Server) AutomationAudit(limit int) ([]automation.AuditEntry, error) {
 		return nil, automation.ErrBridgeNotConfigured
 	}
 	return s.automationBridge.Audit(limit)
+}
+
+func (s *Server) HandleOCRCallback(ctx context.Context, body io.Reader) error {
+	if s == nil || s.screenCaptureAdapter == nil {
+		return automation.ErrBridgeNotConfigured
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.screenCaptureAdapter.HandleHelperCallback(body)
 }

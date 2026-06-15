@@ -8,6 +8,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ThemeManager.shared.applyAppearance()
         configureApplicationIcon()
         showMainWindowSoon()
+        Task {
+            await ScreenCapturePermissionService.requestIfNeeded()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

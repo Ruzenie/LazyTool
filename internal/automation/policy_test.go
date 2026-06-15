@@ -15,6 +15,7 @@ func TestPolicyForSupportedActions(t *testing.T) {
 		{"dev.run_cli_task", RiskMedium, []Permission{PermissionShell}, false},
 		{"lark.open_search", RiskMedium, []Permission{PermissionAutomation, PermissionAccessibility}, false},
 		{"shortcut.run", RiskMedium, []Permission{PermissionShell, PermissionAutomation}, false},
+		{"macos.ocr", RiskHigh, []Permission{PermissionScreenRecording}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.action, func(t *testing.T) {

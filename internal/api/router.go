@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
+	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 )
 
 type Server struct {
@@ -41,6 +43,8 @@ type Server struct {
 	cfgPath                      string
 	cfgMu                        sync.RWMutex
 	automationBridge             *automation.Bridge
+	screenCaptureAdapter         *automation.ScreenCaptureAdapter
+	outputCapture                *outputcapture.Service
 	toolService                  *tools.Service
 	agentSessions                *agenthost.Manager
 	agentCatalog                 *agentcatalog.Store
@@ -128,6 +132,7 @@ func NewServerWithDeps(d Deps) *Server {
 	var assetStore *assets.Store
 	var assetService *assets.Service
 	var resultsStore *results.Store
+	var outputCapture *outputcapture.Service
 	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
 		if store, err := search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db")); err != nil {
@@ -146,6 +151,10 @@ func NewServerWithDeps(d Deps) *Server {
 		} else {
 			resultsStore = store
 		}
+		outputCapture = outputcapture.NewService(outputcapture.Options{
+			Assets:  assetService,
+			Results: resultsStore,
+		})
 		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
 			researchRuns = store
 		} else {
@@ -169,6 +178,7 @@ func NewServerWithDeps(d Deps) *Server {
 		resultsStore:           resultsStore,
 		searchStore:            searchStore,
 		researchRuns:           researchRuns,
+		outputCapture:          outputCapture,
 		research: researchCaches{
 			fetch:       NewResearchTTLCache(5 * time.Minute),
 			openAIWeb:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
@@ -183,6 +193,18 @@ func NewServerWithDeps(d Deps) *Server {
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)
 	permissionChecker := automation.NewMacPermissionChecker()
+	screenCaptureCallbacks := automation.NewScreenCaptureCallbackManager()
+	serverPort := 8080
+	if cfg != nil && cfg.Server.Port > 0 {
+		serverPort = cfg.Server.Port
+	}
+	screenCaptureBaseURL := fmt.Sprintf("http://127.0.0.1:%d", serverPort)
+	s.screenCaptureAdapter = automation.NewScreenCaptureAdapter(
+		"",
+		screenCaptureBaseURL,
+		screenCaptureCallbacks,
+		s.outputCapture,
+	)
 	s.automationBridge = automation.NewBridge(
 		automationStore,
 		permissionChecker,
@@ -193,6 +215,7 @@ func NewServerWithDeps(d Deps) *Server {
 			"lark.open_search":             commandAdapter,
 			"shortcut.run":                 commandAdapter,
 			"dev.run_cli_task":             devTaskAdapter,
+			"macos.ocr":                    s.screenCaptureAdapter,
 		},
 	)
 	toolRegistry := tools.NewRegistry()

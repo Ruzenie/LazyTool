@@ -20,6 +20,8 @@
     <string>14.0</string>
     <key>LSUIElement</key>
     <false/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>LazyTool 需要屏幕录制权限来执行截图和 OCR 自动化任务。数据仅保存在本地。</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

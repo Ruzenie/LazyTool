@@ -94,6 +94,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
 	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))
 	r.Get("/api/automation/audit", ListAutomationAuditHandler(h))
+	r.Post("/api/automation/ocr-callback", CreateOCRCallbackHandler(h))
 	r.Get("/api/tools", ListToolsHandler(h))
 	r.Get("/api/tools/audit", ListToolAuditHandler(h))
 	r.Get("/api/tools/{name}", GetToolHandler(h))

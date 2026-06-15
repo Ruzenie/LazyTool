@@ -1,5 +1,6 @@
 GO_SRC := ../cmd/server
 GO_BIN := LazyTool/Resources/lazy-tool-server
+SCREEN_CAPTURE_BIN := LazyToolScreenCapture
 APP_BUNDLE := build/LazyTool.app
 APP_LOGO := LazyTool/Assets/AppLogo.png
 APP_ICON := LazyTool/Resources/AppIcon.icns
@@ -23,6 +24,7 @@ build-icon:
 
 build: build-go-dev
 	swift build
+	swift build --target LazyToolScreenCapture
 
 bundle: build-icon build
 	mkdir -p $(APP_BUNDLE)/Contents/MacOS
@@ -36,6 +38,7 @@ bundle: build-icon build
 	cp $(APP_AGENT_AVATARS)/*.png $(APP_BUNDLE)/Contents/Resources/AgentAvatars/
 	rm -f $(APP_BUNDLE)/Contents/Resources/AppLogo.png
 	cp $(GO_BIN) $(APP_BUNDLE)/Contents/Resources/lazy-tool-server
+	cp .build/arm64-apple-macosx/debug/$(SCREEN_CAPTURE_BIN) $(APP_BUNDLE)/Contents/Resources/$(SCREEN_CAPTURE_BIN)
 	cp ../configs/server.yaml $(APP_BUNDLE)/Contents/Resources/configs/server.yaml
 	cp ../configs/rules.yaml $(APP_BUNDLE)/Contents/Resources/configs/rules.yaml
 	cp Info.plist $(APP_BUNDLE)/Contents/Info.plist
