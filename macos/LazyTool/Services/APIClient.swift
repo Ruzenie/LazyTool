@@ -35,6 +35,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
     public let `protocol`: String
     public let models: [String]
     public let available: Bool
+    public let multimodal: Bool
 
     public var id: String { name }
 
@@ -47,6 +48,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
         case `protocol`
         case models
         case available
+        case multimodal
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +61,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
         `protocol` = try container.decode(String.self, forKey: .protocol)
         models = try container.decode([String].self, forKey: .models)
         available = try container.decode(Bool.self, forKey: .available)
+        multimodal = try container.decodeIfPresent(Bool.self, forKey: .multimodal) ?? false
     }
 }
 

@@ -11,6 +11,7 @@ struct Arguments {
     var previewID: String = ""
     var outputDir: String = ""
     var mode: String = "screen"
+    var imagePath: String = ""
     var languages: [String] = ["zh-Hans", "en-US"]
 }
 
@@ -87,6 +88,10 @@ struct LazyToolScreenCapture {
                 index += 1
                 guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--mode") }
                 args.mode = arguments[index]
+            case "--image-path":
+                index += 1
+                guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--image-path") }
+                args.imagePath = arguments[index]
             case "--lang":
                 index += 1
                 guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--lang") }
@@ -105,10 +110,27 @@ struct LazyToolScreenCapture {
     }
 
     static func captureAndRecognize(args: Arguments) async throws -> OCRResult {
-        let image = try await captureScreen(mode: args.mode)
+        let image: CGImage
+        if !args.imagePath.isEmpty {
+            image = try loadImage(from: args.imagePath)
+        } else {
+            image = try await captureScreen(mode: args.mode)
+        }
         let fileURL = try savePNG(image: image, to: args.outputDir)
         let text = try recognizeText(image: image, languages: args.languages)
         return OCRResult(text: text, image_path: fileURL.path, mime_type: "image/png")
+    }
+
+    static func loadImage(from path: String) throws -> CGImage {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw ScreenCaptureError.captureFailed("image file not found: \(path)")
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ScreenCaptureError.captureFailed("failed to load image: \(path)")
+        }
+        return cgImage
     }
 
     static func captureScreen(mode: String) async throws -> CGImage {

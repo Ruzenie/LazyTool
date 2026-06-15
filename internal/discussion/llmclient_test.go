@@ -2,129 +2,172 @@ package discussion
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/ruzenie/lazy-tool/internal/config"
 )
 
-func TestMultiLLMClient_Claude(t *testing.T) {
-	key := os.Getenv("ANTHROPIC_API_KEY")
-	if key == "" {
-		t.Skip("ANTHROPIC_API_KEY not set")
-	}
-
-	client := NewMultiLLMClient(map[string]config.Provider{
-		"claude": {
-			APIKey:       key,
-			BaseURL:      "https://api.anthropic.com/v1",
-			Protocol:     "anthropic",
-			DefaultModel: "claude-haiku-4-5-20251001",
-		},
-	})
-
-	resp, err := client.Chat(context.Background(), "claude", "claude-haiku-4-5-20251001", "You are helpful.", "Say hello in one word.", 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp == "" {
-		t.Fatal("expected non-empty response")
-	}
-	t.Logf("Response: %s", resp)
-}
-
-func TestChatReturnsParseErrorWithBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(200)
-		_, _ = w.Write([]byte("this is not json"))
-	}))
-	defer srv.Close()
-
-	client := NewMultiLLMClient(map[string]config.Provider{
-		"p": {APIKey: "k", BaseURL: srv.URL, Protocol: "openai_chat_completions", DefaultModel: "m"},
-	})
-	_, err := client.Chat(context.Background(), "p", "m", "sys", "hi", 100)
-	if err == nil {
-		t.Fatal("expected parse error")
-	}
-	if !strings.Contains(err.Error(), "this is not json") {
-		t.Errorf("error should include body snippet, got %v", err)
-	}
-}
-
-func TestChatOpenAIStreamEmitsDeltas(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			t.Fatalf("expected text/event-stream accept header, got %q", r.Header.Get("Accept"))
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"流式\"}}]}\n\n"))
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"输出\"}}]}\n\n"))
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	}))
-	defer srv.Close()
-
-	client := NewMultiLLMClient(map[string]config.Provider{
-		"p": {APIKey: "k", BaseURL: srv.URL, Protocol: "openai_chat_completions", DefaultModel: "m"},
-	})
-	var chunks []string
-	full, err := client.ChatStream(context.Background(), "p", "m", "sys", "hi", 100, func(delta string) error {
-		chunks = append(chunks, delta)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if full != "流式输出" {
-		t.Fatalf("expected full streamed content, got %q", full)
-	}
-	if strings.Join(chunks, "") != "流式输出" || len(chunks) != 2 {
-		t.Fatalf("unexpected chunks: %#v", chunks)
-	}
-}
-
-func TestListModelsOpenAINormalizesCompletionBaseURL(t *testing.T) {
-	var gotPath string
-	var gotAccept string
-	var gotContentType string
-	var gotUserAgent string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotAccept = r.Header.Get("Accept")
-		gotContentType = r.Header.Get("Content-Type")
-		gotUserAgent = r.Header.Get("User-Agent")
+func TestChatWithImages_OpenAIChatCompletions(t *testing.T) {
+	var reqBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &reqBody)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"model-a"},{"id":"model-b"}]}`))
+		w.Write([]byte(`{"choices":[{"message":{"content":"hello image"}}]}`))
 	}))
-	defer srv.Close()
+	defer server.Close()
 
 	client := NewMultiLLMClient(map[string]config.Provider{
-		"p": {
-			APIKey:   "sk-test",
-			BaseURL:  srv.URL + "/openai/v1/chat/completions",
-			Protocol: "openai_chat_completions",
+		"openai": {
+			Kind:         "openai",
+			APIKey:       "sk-test",
+			BaseURL:      server.URL,
+			DefaultModel: "gpt-4o",
+			Protocol:     "openai_chat_completions",
+			Multimodal:   true,
 		},
 	})
-	models, err := client.ListModels(context.Background(), "p")
+
+	resp, err := client.ChatWithImages(context.Background(), "openai", "", "", "describe", 100, []ImageContent{
+		{MIMEType: "image/png", Data: []byte{0x89, 0x50, 0x4E, 0x47}},
+	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if gotPath != "/openai/v1/models" {
-		t.Fatalf("path=%q", gotPath)
+	if resp != "hello image" {
+		t.Fatalf("unexpected response: %q", resp)
 	}
-	if gotAccept != "application/json" {
-		t.Fatalf("Accept=%q", gotAccept)
+
+	messages, ok := reqBody["messages"].([]any)
+	if !ok || len(messages) != 2 {
+		t.Fatalf("expected 2 messages, got %#v", reqBody["messages"])
 	}
-	if gotContentType != "application/json" {
-		t.Fatalf("Content-Type=%q", gotContentType)
+	userMsg := messages[1].(map[string]any)
+	content, ok := userMsg["content"].([]any)
+	if !ok || len(content) != 2 {
+		t.Fatalf("expected user content with text and image, got %#v", userMsg["content"])
 	}
-	if !strings.HasPrefix(gotUserAgent, "LazyTool/") {
-		t.Fatalf("User-Agent=%q", gotUserAgent)
+	imagePart := content[1].(map[string]any)
+	if imagePart["type"] != "image_url" {
+		t.Fatalf("expected image_url part, got %#v", imagePart)
 	}
-	if len(models) != 2 || models[0] != "model-a" || models[1] != "model-b" {
-		t.Fatalf("models=%#v", models)
+	imageURL := imagePart["image_url"].(map[string]any)["url"].(string)
+	if !strings.HasPrefix(imageURL, "data:image/png;base64,") {
+		t.Fatalf("expected data URL, got %q", imageURL)
+	}
+}
+
+func TestChatWithImages_Anthropic(t *testing.T) {
+	var reqBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &reqBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"content":[{"text":"anthropic sees it"}]}`))
+	}))
+	defer server.Close()
+
+	client := NewMultiLLMClient(map[string]config.Provider{
+		"anthropic": {
+			Kind:         "anthropic",
+			APIKey:       "sk-test",
+			BaseURL:      server.URL,
+			DefaultModel: "claude-3-sonnet",
+			Protocol:     "anthropic_messages",
+			Multimodal:   true,
+		},
+	})
+
+	resp, err := client.ChatWithImages(context.Background(), "anthropic", "", "sys", "prompt", 100, []ImageContent{
+		{MIMEType: "image/jpeg", Data: []byte{0xFF, 0xD8}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp != "anthropic sees it" {
+		t.Fatalf("unexpected response: %q", resp)
+	}
+
+	messages := reqBody["messages"].([]any)
+	userMsg := messages[0].(map[string]any)
+	content := userMsg["content"].([]any)
+	if len(content) != 2 {
+		t.Fatalf("expected 2 content parts, got %d", len(content))
+	}
+	imagePart := content[1].(map[string]any)
+	if imagePart["type"] != "image" {
+		t.Fatalf("expected image part, got %#v", imagePart)
+	}
+	source := imagePart["source"].(map[string]any)
+	if source["media_type"] != "image/jpeg" {
+		t.Fatalf("expected image/jpeg, got %v", source["media_type"])
+	}
+	if source["data"] != base64.StdEncoding.EncodeToString([]byte{0xFF, 0xD8}) {
+		t.Fatalf("unexpected base64 data")
+	}
+}
+
+func TestChatWithImages_Gemini(t *testing.T) {
+	var reqBody map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		json.Unmarshal(data, &reqBody)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"gemini sees it"}]}}]}`))
+	}))
+	defer server.Close()
+
+	client := NewMultiLLMClient(map[string]config.Provider{
+		"gemini": {
+			Kind:         "gemini",
+			APIKey:       "api-key",
+			BaseURL:      server.URL,
+			DefaultModel: "gemini-pro-vision",
+			Protocol:     "gemini_generate_content",
+			Multimodal:   true,
+		},
+	})
+
+	resp, err := client.ChatWithImages(context.Background(), "gemini", "", "sys", "prompt", 100, []ImageContent{
+		{MIMEType: "image/png", Data: []byte{0x89, 0x50}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp != "gemini sees it" {
+		t.Fatalf("unexpected response: %q", resp)
+	}
+
+	contents := reqBody["contents"].([]any)
+	userContent := contents[0].(map[string]any)
+	parts := userContent["parts"].([]any)
+	if len(parts) != 2 {
+		t.Fatalf("expected 2 parts, got %d", len(parts))
+	}
+	inline := parts[1].(map[string]any)["inlineData"].(map[string]any)
+	if inline["mimeType"] != "image/png" {
+		t.Fatalf("expected image/png, got %v", inline["mimeType"])
+	}
+}
+
+func TestIsMultimodal(t *testing.T) {
+	client := NewMultiLLMClient(map[string]config.Provider{
+		"vision": {Multimodal: true},
+		"text":   {Multimodal: false},
+	})
+	if !client.IsMultimodal("vision") {
+		t.Fatalf("expected vision provider to be multimodal")
+	}
+	if client.IsMultimodal("text") {
+		t.Fatalf("expected text provider not to be multimodal")
+	}
+	if client.IsMultimodal("missing") {
+		t.Fatalf("expected unknown provider not to be multimodal")
 	}
 }

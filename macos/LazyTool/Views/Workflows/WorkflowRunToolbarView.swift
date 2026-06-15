@@ -44,4 +44,14 @@ public struct WorkflowRunToolbarView: View {
         guard let selectedRunID else { return nil }
         return runs.first { $0.id == selectedRunID }
     }
+
+    public static func menuLabel(for run: WorkflowRun, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm"
+        let time = formatter.string(from: run.createdAt)
+        let total = run.nodes.count
+        let completed = run.nodes.filter { $0.status == .succeeded }.count
+        return "\(time) · \(run.status.label) · \(completed)/\(total)"
+    }
 }

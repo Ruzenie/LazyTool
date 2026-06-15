@@ -113,6 +113,14 @@ func (m *discussionMockLLM) ListModels(ctx context.Context, provider string) ([]
 	return nil, nil
 }
 
+func (m *discussionMockLLM) ChatWithImages(ctx context.Context, provider, model, system, prompt string, maxTokens int, images []discussion.ImageContent) (string, error) {
+	return m.Chat(ctx, provider, model, system, prompt, maxTokens)
+}
+
+func (m *discussionMockLLM) IsMultimodal(provider string) bool {
+	return false
+}
+
 func (m *discussionMockLLM) lastCalls() []discussionLLMCall {
 	m.mu.Lock()
 	defer m.mu.Unlock()

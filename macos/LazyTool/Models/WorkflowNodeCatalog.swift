@@ -6,6 +6,7 @@ public enum WorkflowConfigFieldKind: String, Codable, Equatable {
     case picker
     case number
     case keyValue
+    case images
 }
 
 public struct WorkflowConfigOption: Identifiable, Codable, Equatable {
@@ -259,6 +260,7 @@ public enum WorkflowNodeCatalog {
                     field("model", "模型", "默认模型"),
                     field("system", "系统提示", "你是一个有用的助手", kind: .multiline),
                     field("prompt", "提示词", "需要模型完成的任务，可用 {{nodes.x.output.y}} 引用上游", kind: .multiline, required: true),
+                    field("images", "图片", "", kind: .images),
                     field("max_tokens", "最大 token", "800", kind: .number)
                 ],
                 required: ["prompt"]

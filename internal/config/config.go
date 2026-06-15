@@ -33,6 +33,8 @@ type Provider struct {
 	DefaultModel string   `yaml:"default_model"`
 	Protocol     string   `yaml:"protocol"`
 	Models       []string `yaml:"models"`
+	Multimodal   bool     `yaml:"multimodal"`
+	VisionModels []string `yaml:"vision_models"`
 }
 
 type MediaConfig struct {
@@ -290,6 +292,22 @@ func normalizeProviderKinds(providers map[string]Provider) {
 		provider.Kind = NormalizeProviderKind(provider.Kind)
 		providers[name] = provider
 	}
+}
+
+func (p Provider) SupportsVision(model string) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	if len(p.VisionModels) == 0 {
+		return p.Multimodal
+	}
+	for _, m := range p.VisionModels {
+		if strings.EqualFold(strings.TrimSpace(m), model) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeAgentConfig(agent *AgentConfig) {
