@@ -34,6 +34,18 @@ public struct RuleChatView: View {
             }
             Spacer()
             StatusPill(viewModel.isCreatingNew ? "创建中" : "编辑中", color: Theme.primary)
+            Button {
+                viewModel.cancelRuleCreation()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 28, height: 28)
+                    .background(Theme.hoverBackground)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("关闭")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)

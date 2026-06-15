@@ -194,7 +194,6 @@ public struct LTDropdown<Value: Hashable>: View {
     public var width: CGFloat
     public var isDisabled: Bool
     public var onChange: (() -> Void)?
-    @State private var isExpanded = false
 
     public init(
         _ title: String = "",
@@ -213,61 +212,12 @@ public struct LTDropdown<Value: Hashable>: View {
     }
 
     public var body: some View {
-        Button {
-            guard !isDisabled else { return }
-            withAnimation(.easeInOut(duration: Theme.durationFast)) {
-                isExpanded.toggle()
-            }
-        } label: {
-            HStack(spacing: 8) {
-                if let icon = selectedOption?.icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                Text(selectedOption?.title ?? title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isDisabled ? Theme.textTertiary : Theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.textTertiary)
-            }
-            .padding(.horizontal, 10)
-            .frame(width: width, height: 30)
-            .background(isDisabled ? Theme.hoverBackground : Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isExpanded ? Theme.primary.opacity(0.32) : Theme.separator, lineWidth: Theme.hairline)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .overlay(alignment: .topLeading) {
-            if isExpanded {
-                dropdownPanel
-                    .offset(y: 34)
-                    .zIndex(1000)
-            }
-        }
-        .zIndex(isExpanded ? 1000 : 0)
-    }
-
-    private var selectedOption: LTDropdownOption<Value>? {
-        options.first { $0.value == selection }
-    }
-
-    private var dropdownPanel: some View {
-        VStack(spacing: 2) {
+        Menu {
             ForEach(options) { option in
                 Button {
-                    selection = option.value
-                    onChange?()
-                    withAnimation(.easeInOut(duration: Theme.durationFast)) {
-                        isExpanded = false
+                    if selection != option.value {
+                        selection = option.value
+                        onChange?()
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -302,16 +252,39 @@ public struct LTDropdown<Value: Hashable>: View {
                 }
                 .buttonStyle(.plain)
             }
+        } label: {
+            HStack(spacing: 8) {
+                if let icon = selectedOption?.icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                Text(selectedOption?.title ?? title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isDisabled ? Theme.textTertiary : Theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.horizontal, 10)
+            .frame(width: width, height: 30)
+            .background(isDisabled ? Theme.hoverBackground : Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
         }
-        .padding(6)
+        .menuStyle(.borderlessButton)
+        .disabled(isDisabled)
         .frame(width: width)
-        .background(Theme.panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.separator, lineWidth: Theme.hairline)
-        }
-        .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
+    }
+
+    private var selectedOption: LTDropdownOption<Value>? {
+        options.first { $0.value == selection }
     }
 }
 
@@ -563,12 +536,14 @@ public struct LTActionMenu: View {
     public var icon: String
     public var actions: [LTMenuAction]
     public var width: CGFloat
+    public var expandsToRight: Bool
     @State private var isExpanded = false
 
-    public init(_ title: String, icon: String = "ellipsis.circle", width: CGFloat = 180, actions: [LTMenuAction]) {
+    public init(_ title: String, icon: String = "ellipsis.circle", width: CGFloat = 180, expandsToRight: Bool = false, actions: [LTMenuAction]) {
         self.title = title
         self.icon = icon
         self.width = width
+        self.expandsToRight = expandsToRight
         self.actions = actions
     }
 
@@ -578,20 +553,33 @@ public struct LTActionMenu: View {
                 isExpanded.toggle()
             }
         } label: {
-            Label(title, systemImage: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(Theme.panelBackground)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.separator, lineWidth: Theme.hairline)
-                }
+            if title.isEmpty {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.panelBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+            } else {
+                Label(title, systemImage: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .background(Theme.panelBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Theme.separator, lineWidth: Theme.hairline)
+                    }
+            }
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: expandsToRight ? .trailing : .bottomTrailing) {
             if isExpanded {
                 VStack(spacing: 2) {
                     ForEach(actions) { item in
@@ -631,7 +619,7 @@ public struct LTActionMenu: View {
                         .stroke(Theme.separator, lineWidth: Theme.hairline)
                 }
                 .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
-                .offset(y: 34)
+                .offset(x: expandsToRight ? 58 : 0, y: expandsToRight ? 0 : -38)
                 .zIndex(1000)
             }
         }

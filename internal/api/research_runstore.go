@@ -92,7 +92,7 @@ type persistentResearchRunState struct {
 
 func (s *ResearchRunStore) Create(req researchrun.CreateRequest) researchrun.Run {
 	now := time.Now().UTC()
-	run := researchrun.Run{ID: "research-run-" + uuid.NewString(), SessionID: strings.TrimSpace(req.SessionID), MessageID: strings.TrimSpace(req.MessageID), Query: strings.TrimSpace(req.Query), Status: researchrun.StatusQueued, Mode: "network_research", StartedAt: now}
+	run := researchrun.Run{ID: "research-run-" + uuid.NewString(), SessionID: strings.TrimSpace(req.SessionID), MessageID: strings.TrimSpace(req.MessageID), Query: strings.TrimSpace(req.Query), Provider: strings.TrimSpace(req.Provider), Model: strings.TrimSpace(req.Model), Status: researchrun.StatusQueued, Mode: "network_research", StartedAt: now}
 	state := &researchRunState{run: run, events: []researchrun.Event{}, done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[run.ID] = state

@@ -67,6 +67,7 @@ public struct WorkflowAddNodeSheet: View {
     private func templateRow(_ template: WorkflowNodeTemplate) -> some View {
         Button {
             onSelect(template)
+            dismiss()
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: template.icon)

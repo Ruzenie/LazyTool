@@ -126,7 +126,9 @@ func (s *Server) executeWorkflowSearchNode(ctx context.Context, req workflow.Nod
 		return nil, errString("query is required")
 	}
 
-	created, err := s.CreateResearchRun(ctx, researchrun.CreateRequest{Query: query})
+	provider := workflowNodeConfigString(req, "provider")
+	model := workflowNodeConfigString(req, "model")
+	created, err := s.CreateResearchRun(ctx, researchrun.CreateRequest{Query: query, Provider: provider, Model: model})
 	if err != nil {
 		return nil, err
 	}

@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 public enum WorkflowStatus: String, Codable, Equatable, CaseIterable {
     case draft
@@ -253,6 +254,94 @@ public enum WorkflowRunNodeStatus: String, Codable, Equatable {
     case blocked
     case skipped
     case cancelled
+}
+
+extension WorkflowRunStatus {
+    public var label: String {
+        switch self {
+        case .queued: return "等待"
+        case .running: return "运行中"
+        case .waiting: return "待确认"
+        case .succeeded: return "完成"
+        case .failed: return "失败"
+        case .blocked: return "阻塞"
+        case .cancelled: return "取消"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .queued: return "clock"
+        case .running: return "play.fill"
+        case .waiting: return "questionmark.circle.fill"
+        case .succeeded: return "checkmark.circle.fill"
+        case .failed: return "xmark.octagon.fill"
+        case .blocked: return "exclamationmark.triangle.fill"
+        case .cancelled: return "stop.circle.fill"
+        }
+    }
+
+    public var color: Color {
+        switch self {
+        case .queued: return Theme.textTertiary
+        case .running: return Theme.primary
+        case .waiting: return Theme.warning
+        case .succeeded: return Theme.success
+        case .failed: return Theme.danger
+        case .blocked: return Theme.warning
+        case .cancelled: return Theme.textTertiary
+        }
+    }
+
+    public var isCancelable: Bool {
+        switch self {
+        case .queued, .running, .waiting:
+            return true
+        case .succeeded, .failed, .blocked, .cancelled:
+            return false
+        }
+    }
+}
+
+extension WorkflowRunNodeStatus {
+    public var label: String {
+        switch self {
+        case .pending: return "等待"
+        case .running: return "运行中"
+        case .waiting: return "待确认"
+        case .succeeded: return "完成"
+        case .failed: return "失败"
+        case .blocked: return "阻塞"
+        case .skipped: return "跳过"
+        case .cancelled: return "取消"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .pending: return "clock"
+        case .running: return "play.fill"
+        case .waiting: return "questionmark.circle.fill"
+        case .succeeded: return "checkmark.circle.fill"
+        case .failed: return "xmark.octagon.fill"
+        case .blocked: return "exclamationmark.triangle.fill"
+        case .skipped: return "forward.fill"
+        case .cancelled: return "stop.circle.fill"
+        }
+    }
+
+    public var color: Color {
+        switch self {
+        case .pending: return Theme.textTertiary
+        case .running: return Theme.primary
+        case .waiting: return Theme.warning
+        case .succeeded: return Theme.success
+        case .failed: return Theme.danger
+        case .blocked: return Theme.warning
+        case .skipped: return Theme.textTertiary
+        case .cancelled: return Theme.textTertiary
+        }
+    }
 }
 
 public struct WorkflowRun: Codable, Equatable, Identifiable {

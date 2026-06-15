@@ -25,6 +25,11 @@ public final class RuleViewModel {
         startNewRule(with: "")
     }
 
+    public func cancelRuleCreation() {
+        isCreatingNew = false
+        inputText = ""
+    }
+
     public func startNewRule(with description: String) {
         isCreatingNew = true
         selectedRuleID = nil

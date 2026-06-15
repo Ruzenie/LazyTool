@@ -335,10 +335,18 @@ public enum WorkflowNodeCatalog {
                 title: "联网调研",
                 summary: "联网检索并综合回答",
                 icon: "network",
-                defaults: ["capability": .string("search.web"), "query": .string(""), "max_results": .string("")],
+                defaults: [
+                    "capability": .string("search.web"),
+                    "query": .string(""),
+                    "max_results": .string(""),
+                    "provider": .string(""),
+                    "model": .string("")
+                ],
                 fields: [
                     field("query", "调研问题", "调研主题", kind: .multiline, required: true),
-                    field("max_results", "来源上限", "10", kind: .number)
+                    field("max_results", "来源上限", "10", kind: .number),
+                    field("provider", "模型服务", "默认 Agent 服务"),
+                    field("model", "模型", "默认模型")
                 ],
                 required: ["query"]
             )
@@ -510,6 +518,9 @@ public enum WorkflowNodeCatalog {
         }
         if node.type == .searchStep, let capability = stringValue(node.config["capability"]) {
             return template(id: capability)
+        }
+        if node.type == .llmChat {
+            return template(id: "llm.chat")
         }
         return nil
     }

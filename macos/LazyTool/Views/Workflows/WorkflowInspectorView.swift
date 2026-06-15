@@ -218,11 +218,22 @@ public struct WorkflowInspectorView: View {
         }
     }
 
+    private var isLLMConfigurableNode: (WorkflowNode) -> Bool {
+        { node in
+            if node.type == .llmChat { return true }
+            if node.type == .searchStep {
+                let capability = workflowJSONDisplayString(node.config["capability"])
+                return capability == "search.web"
+            }
+            return false
+        }
+    }
+
     @ViewBuilder
     private func catalogConfigField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
-        if node.type == .llmChat, field.key == "provider" {
+        if isLLMConfigurableNode(node), field.key == "provider" {
             llmProviderField(field, node: node)
-        } else if node.type == .llmChat, field.key == "model" {
+        } else if isLLMConfigurableNode(node), field.key == "model" {
             llmModelField(field, node: node)
         } else if node.type == .forEach, field.key == "parallel" || field.key == "continue_on_error" {
             boolConfigField(field.label, key: field.key, node: node)
