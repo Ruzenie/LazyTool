@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
 
@@ -22,6 +24,18 @@ type workflowRunCancelEntry struct {
 	token   uint64
 	restart bool
 	done    bool
+}
+
+// workflowRunState groups the workflow run store, in-flight cancel registry, and
+// cron de-dup map (each with its own mutex) so the Server struct carries one
+// field instead of six. All access goes through methods in this file.
+type workflowRunState struct {
+	runs         *workflow.RunStore
+	runsMu       sync.Mutex
+	cancels      map[string]workflowRunCancelEntry
+	cancelsMu    sync.Mutex
+	cronLastFire map[string]string
+	cronMu       sync.Mutex
 }
 
 func (s *Server) ListWorkflows(ctx context.Context) ([]workflow.Workflow, error) {
@@ -140,9 +154,9 @@ func (s *Server) workflowRunStore() *workflow.RunStore {
 }
 
 func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
-	s.workflowRunsMu.Lock()
-	defer s.workflowRunsMu.Unlock()
-	if s.workflowRuns == nil {
+	s.workflowRun.runsMu.Lock()
+	defer s.workflowRun.runsMu.Unlock()
+	if s.workflowRun.runs == nil {
 		var initialRuns []workflow.Run
 		if s.store != nil {
 			records, err := s.store.ListAllWorkflowRunRecords()
@@ -168,12 +182,12 @@ func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
 				}
 			}
 		}
-		s.workflowRuns = workflow.NewRunStore(workflow.RunStoreOptions{
+		s.workflowRun.runs = workflow.NewRunStore(workflow.RunStoreOptions{
 			InitialRuns: initialRuns,
 			OnChange:    onChange,
 		})
 	}
-	return s.workflowRuns, nil
+	return s.workflowRun.runs, nil
 }
 
 func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (workflow.Run, bool, error) {
@@ -298,15 +312,15 @@ func (s *Server) runWorkflowCronScheduler(ctx context.Context) {
 }
 
 func (s *Server) markWorkflowCronFire(key, minuteKey string) bool {
-	s.workflowCronMu.Lock()
-	defer s.workflowCronMu.Unlock()
-	if s.workflowCronLastFire == nil {
-		s.workflowCronLastFire = map[string]string{}
+	s.workflowRun.cronMu.Lock()
+	defer s.workflowRun.cronMu.Unlock()
+	if s.workflowRun.cronLastFire == nil {
+		s.workflowRun.cronLastFire = map[string]string{}
 	}
-	if s.workflowCronLastFire[key] == minuteKey {
+	if s.workflowRun.cronLastFire[key] == minuteKey {
 		return false
 	}
-	s.workflowCronLastFire[key] = minuteKey
+	s.workflowRun.cronLastFire[key] = minuteKey
 	return true
 }
 
@@ -335,8 +349,229 @@ const workflowRunMaxParallel = 8
 // child runs alike.
 func (s *Server) newWorkflowRunEngine(store *workflow.RunStore) *workflow.RunEngine {
 	return workflow.NewRunEngineWithOptions(store, s.workflowExecutorRegistry(), workflow.RunEngineOptions{
-		MaxParallel: workflowRunMaxParallel,
+		MaxParallel:   workflowRunMaxParallel,
+		OutputCapture: s.captureWorkflowOutput,
 	})
+}
+
+func (s *Server) captureWorkflowOutput(ctx context.Context, req workflow.OutputCaptureRequest) workflow.OutputRef {
+	var assetRegistrar outputcapture.AssetRegistrar
+	if s != nil && s.assetService != nil {
+		assetRegistrar = s.assetService
+	}
+	var resultStore outputcapture.ResultStore
+	if s != nil && s.resultsStore != nil {
+		resultStore = s.resultsStore
+	}
+	capture := outputcapture.NewService(outputcapture.Options{
+		Assets:  assetRegistrar,
+		Results: resultStore,
+	})
+	captured := capture.Capture(ctx, outputcapture.Request{
+		Type:         outputCaptureType(req.Port.Type),
+		Title:        workflowOutputTitle(req),
+		Content:      workflowOutputContent(req.Port.Type, req.Value),
+		Summary:      workflowOutputSummary(req.Value),
+		URI:          workflowOutputURI(req.Port.Type, req.Value),
+		Base64Data:   workflowOutputBase64(req.Value),
+		OriginalPath: workflowOutputPath(req.Value),
+		MIMEType:     workflowOutputMIMEType(req.Value),
+		Source: outputcapture.Source{
+			Type:   outputcapture.SourceTypeWorkflow,
+			ID:     req.WorkflowID,
+			RunID:  req.RunID,
+			NodeID: req.Node.ID,
+		},
+		Metadata: map[string]string{
+			"workflow_id": req.WorkflowID,
+			"node_id":     req.Node.ID,
+			"node_title":  req.Node.Title,
+			"port_id":     req.Port.ID,
+			"port_name":   req.Port.Name,
+		},
+	})
+	return workflow.OutputRef{
+		PortID:   req.Port.ID,
+		Type:     req.Port.Type,
+		Status:   workflow.OutputCaptureStatus(captured.Status),
+		AssetID:  captured.AssetID,
+		ResultID: captured.ResultID,
+		URI:      captured.URI,
+		Error:    captured.Error,
+	}
+}
+
+func outputCaptureType(ioType workflow.IOType) outputcapture.OutputType {
+	switch ioType {
+	case workflow.IOTypeReport:
+		return outputcapture.OutputTypeReport
+	case workflow.IOTypeJSON:
+		return outputcapture.OutputTypeJSON
+	case workflow.IOTypeImage:
+		return outputcapture.OutputTypeImage
+	case workflow.IOTypeFile:
+		return outputcapture.OutputTypeFile
+	case workflow.IOTypeFolder:
+		return outputcapture.OutputTypeFolder
+	case workflow.IOTypeAsset:
+		return outputcapture.OutputTypeAsset
+	case workflow.IOTypeAssetList:
+		return outputcapture.OutputTypeAssetList
+	case workflow.IOTypeURL:
+		return outputcapture.OutputTypeURL
+	default:
+		return outputcapture.OutputTypeText
+	}
+}
+
+func workflowOutputTitle(req workflow.OutputCaptureRequest) string {
+	if req.Port.Name != "" {
+		return req.Port.Name
+	}
+	if title := workflowOutputMapString(req.Value, "title"); title != "" {
+		return title
+	}
+	if req.Node.Title != "" {
+		return req.Node.Title + " - " + req.Port.ID
+	}
+	return req.Port.ID
+}
+
+func workflowOutputContent(ioType workflow.IOType, value any) string {
+	if content := workflowOutputMapString(value, "content"); content != "" {
+		return content
+	}
+	if text := workflowOutputMapString(value, "text"); text != "" {
+		return text
+	}
+	if ioType == workflow.IOTypeAsset || ioType == workflow.IOTypeAssetList {
+		if assetRef := workflowOutputAssetRef(value); assetRef != "" {
+			return assetRef
+		}
+	}
+	if ioType == workflow.IOTypeJSON {
+		return outputcapture.JSONContent(value)
+	}
+	if text, ok := workflowOutputString(value); ok {
+		return text
+	}
+	if ioType == workflow.IOTypeText || ioType == workflow.IOTypeReport {
+		return fmt.Sprint(value)
+	}
+	return ""
+}
+
+func workflowOutputSummary(value any) string {
+	return workflowOutputMapString(value, "summary")
+}
+
+func workflowOutputURI(ioType workflow.IOType, value any) string {
+	for _, key := range []string{"uri", "url", "media_url", "asset_id"} {
+		if uri := workflowOutputMapString(value, key); uri != "" {
+			return uri
+		}
+	}
+	if ioType == workflow.IOTypeAsset || ioType == workflow.IOTypeAssetList {
+		if ref := workflowOutputAssetRef(value); ref != "" {
+			return ref
+		}
+	}
+	if text, ok := workflowOutputString(value); ok && strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "http") {
+		return text
+	}
+	return ""
+}
+
+func workflowOutputBase64(value any) string {
+	for _, key := range []string{"base64_data", "base64", "b64_json"} {
+		if data := workflowOutputMapString(value, key); data != "" {
+			return data
+		}
+	}
+	if text, ok := workflowOutputString(value); ok && strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "data:") {
+		_, payload, ok := strings.Cut(text, ",")
+		if ok {
+			return payload
+		}
+	}
+	return ""
+}
+
+func workflowOutputPath(value any) string {
+	for _, key := range []string{"path", "original_path", "file_path"} {
+		if path := workflowOutputMapString(value, key); path != "" {
+			return path
+		}
+	}
+	if text, ok := workflowOutputString(value); ok {
+		trimmed := strings.TrimSpace(text)
+		if strings.HasPrefix(trimmed, "/") {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func workflowOutputAssetRef(value any) string {
+	if text, ok := workflowOutputString(value); ok {
+		return strings.TrimSpace(text)
+	}
+	if items, ok := value.([]any); ok {
+		refs := make([]string, 0, len(items))
+		for _, item := range items {
+			ref := strings.TrimSpace(fmt.Sprint(item))
+			if ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+		return strings.Join(refs, ",")
+	}
+	if typed, ok := value.(map[string]any); ok {
+		for _, key := range []string{"asset_id", "asset_ids", "id"} {
+			raw, ok := typed[key]
+			if !ok || raw == nil {
+				continue
+			}
+			if text, ok := workflowOutputString(raw); ok {
+				return strings.TrimSpace(text)
+			}
+			if items, ok := raw.([]any); ok {
+				refs := make([]string, 0, len(items))
+				for _, item := range items {
+					ref := strings.TrimSpace(fmt.Sprint(item))
+					if ref != "" {
+						refs = append(refs, ref)
+					}
+				}
+				return strings.Join(refs, ",")
+			}
+			ref := strings.TrimSpace(fmt.Sprint(raw))
+			if ref != "" {
+				return ref
+			}
+		}
+	}
+	return ""
+}
+
+func workflowOutputMIMEType(value any) string {
+	for _, key := range []string{"mime_type", "mime"} {
+		if mimeType := workflowOutputMapString(value, key); mimeType != "" {
+			return mimeType
+		}
+	}
+	return ""
+}
+
+func workflowOutputMapString(value any, key string) string {
+	if typed, ok := value.(map[string]any); ok {
+		raw, ok := typed[key]
+		if !ok || raw == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprint(raw))
+	}
+	return ""
 }
 
 func (s *Server) CancelWorkflowRun(ctx context.Context, runID string) (bool, error) {
@@ -519,39 +754,39 @@ func (s *Server) startWorkflowRunAsync(runID string) {
 		return
 	}
 	run, runOK := store.GetRun(runID)
-	s.workflowRunCancelMu.Lock()
-	if s.workflowRunCancels == nil {
-		s.workflowRunCancels = map[string]workflowRunCancelEntry{}
+	s.workflowRun.cancelsMu.Lock()
+	if s.workflowRun.cancels == nil {
+		s.workflowRun.cancels = map[string]workflowRunCancelEntry{}
 	}
-	if existing, exists := s.workflowRunCancels[runID]; exists {
+	if existing, exists := s.workflowRun.cancels[runID]; exists {
 		if runOK && run.Status == workflow.RunStatusQueued {
 			if existing.done {
 				// Replace an entry left behind by a goroutine that has already exited.
 			} else {
 				existing.restart = true
-				s.workflowRunCancels[runID] = existing
-				s.workflowRunCancelMu.Unlock()
+				s.workflowRun.cancels[runID] = existing
+				s.workflowRun.cancelsMu.Unlock()
 				return
 			}
 		} else {
-			s.workflowRunCancelMu.Unlock()
+			s.workflowRun.cancelsMu.Unlock()
 			return
 		}
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	token := atomic.AddUint64(&workflowRunCancelTokenCounter, 1)
-	s.workflowRunCancels[runID] = workflowRunCancelEntry{cancel: cancel, token: token}
-	s.workflowRunCancelMu.Unlock()
+	s.workflowRun.cancels[runID] = workflowRunCancelEntry{cancel: cancel, token: token}
+	s.workflowRun.cancelsMu.Unlock()
 
 	go func() {
 		defer func() {
 			var restart bool
-			s.workflowRunCancelMu.Lock()
-			if current, ok := s.workflowRunCancels[runID]; ok && current.token == token {
+			s.workflowRun.cancelsMu.Lock()
+			if current, ok := s.workflowRun.cancels[runID]; ok && current.token == token {
 				restart = current.restart
-				delete(s.workflowRunCancels, runID)
+				delete(s.workflowRun.cancels, runID)
 			}
-			s.workflowRunCancelMu.Unlock()
+			s.workflowRun.cancelsMu.Unlock()
 			if restart {
 				if snapshot, ok := store.GetRun(runID); ok && snapshot.Status == workflow.RunStatusQueued {
 					s.startWorkflowRunAsync(runID)
@@ -566,10 +801,10 @@ func (s *Server) cancelWorkflowRunContext(runID string) {
 	if s == nil {
 		return
 	}
-	s.workflowRunCancelMu.Lock()
-	entry := s.workflowRunCancels[runID]
-	delete(s.workflowRunCancels, runID)
-	s.workflowRunCancelMu.Unlock()
+	s.workflowRun.cancelsMu.Lock()
+	entry := s.workflowRun.cancels[runID]
+	delete(s.workflowRun.cancels, runID)
+	s.workflowRun.cancelsMu.Unlock()
 	if entry.cancel != nil {
 		entry.cancel()
 	}

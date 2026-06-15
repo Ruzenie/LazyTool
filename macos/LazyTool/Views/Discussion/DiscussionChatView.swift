@@ -4,10 +4,8 @@ import AppKit
 public struct DiscussionChatView: View {
     public let discussion: Discussion
     public let appState: AppState?
-    private let participantColumnWidth: CGFloat = 280
-    private let chatColumnMinWidth: CGFloat = 560
-    private let artifactColumnWidth: CGFloat = 400
     @State private var selectedArtifactTab: ArtifactTab = .solution
+    @State private var selectedRoomPane: RoomPane = .chat
     @State private var executionWorkdir = ""
     @State private var executionError: String?
     @State private var copyFeedback: String?
@@ -32,26 +30,44 @@ public struct DiscussionChatView: View {
         .background(Theme.workspace)
     }
 
+    @ViewBuilder
     private func roomBody(_ snapshot: DiscussionCommandSnapshot, availableWidth: CGFloat) -> some View {
-        let horizontalPadding: CGFloat = 24
-        let columnSpacing: CGFloat = 24
-        let availableChatWidth = availableWidth - participantColumnWidth - artifactColumnWidth - horizontalPadding - columnSpacing
-        let chatWidth = max(chatColumnMinWidth, availableChatWidth)
-        let contentWidth = participantColumnWidth + chatWidth + artifactColumnWidth + horizontalPadding + columnSpacing
-
-        return ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 12) {
-                participantColumn(snapshot)
-                chatColumn(snapshot)
-                    .frame(width: chatWidth)
-                artifactColumn(snapshot)
+        switch DiscussionLayout.resolve(availableWidth: availableWidth) {
+        case .single:
+            VStack(spacing: 10) {
+                participantStrip(snapshot)
+                LTSegmentedControl(
+                    selection: $selectedRoomPane,
+                    options: RoomPane.allCases.map { LTDropdownOption($0, title: $0.title) }
+                )
+                if selectedRoomPane == .chat {
+                    chatColumn(snapshot)
+                } else {
+                    artifactColumn(snapshot, width: nil)
+                }
             }
-            .padding(12)
-            .frame(width: contentWidth, alignment: .topLeading)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .padding(Theme.contentPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Theme.workspace)
+        case .dual(let artifactWidth):
+            HStack(alignment: .top, spacing: 12) {
+                participantRail(snapshot)
+                chatColumn(snapshot)
+                artifactColumn(snapshot, width: artifactWidth)
+            }
+            .padding(Theme.contentPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Theme.workspace)
+        case .triple(let participantWidth, let artifactWidth):
+            HStack(alignment: .top, spacing: 12) {
+                participantColumn(snapshot, width: participantWidth)
+                chatColumn(snapshot)
+                artifactColumn(snapshot, width: artifactWidth)
+            }
+            .padding(Theme.contentPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Theme.workspace)
         }
-        .scrollIndicators(.visible)
-        .background(Theme.workspace)
     }
 
     private func header(_ snapshot: DiscussionCommandSnapshot) -> some View {
@@ -97,7 +113,7 @@ public struct DiscussionChatView: View {
                 }
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Theme.contentPadding)
         .padding(.vertical, 14)
         .background(Theme.panelBackground)
         .overlay(alignment: .bottom) {
@@ -147,7 +163,7 @@ public struct DiscussionChatView: View {
         }
     }
 
-    private func participantColumn(_ snapshot: DiscussionCommandSnapshot) -> some View {
+    private func participantColumn(_ snapshot: DiscussionCommandSnapshot, width: CGFloat) -> some View {
         VStack(spacing: 0) {
             columnHeader(title: "参与角色", icon: "person.2.fill", trailing: "\(discussion.participants.count)")
             ScrollView {
@@ -160,11 +176,54 @@ public struct DiscussionChatView: View {
                 .padding(14)
             }
         }
-        .frame(width: participantColumnWidth)
+        .frame(width: width)
         .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    /// Avatar-only participant rail used in the dual-column layout.
+    private func participantRail(_ snapshot: DiscussionCommandSnapshot) -> some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                ForEach(discussion.participants) { participant in
+                    AgentAvatarView(participant: participant, size: 34)
+                        .help("\(participant.name) · \(participant.role)")
+                }
+            }
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(width: DiscussionLayout.participantRailWidth)
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous)
+                .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+
+    /// Horizontal avatar strip shown above the pane switch in the
+    /// single-column layout.
+    private func participantStrip(_ snapshot: DiscussionCommandSnapshot) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(discussion.participants) { participant in
+                    AgentAvatarView(participant: participant, size: 28)
+                        .help("\(participant.name) · \(participant.role)")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Theme.panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
@@ -247,11 +306,12 @@ public struct DiscussionChatView: View {
                     }
                 }
                 .padding(18)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .frame(maxWidth: 880, alignment: .topLeading)
+                .frame(maxWidth: .infinity)
             }
             composerBar(snapshot)
         }
-        .frame(minWidth: chatColumnMinWidth)
+        .frame(maxWidth: .infinity)
         .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
         .overlay {
@@ -422,7 +482,9 @@ public struct DiscussionChatView: View {
         }
     }
 
-    private func artifactColumn(_ snapshot: DiscussionCommandSnapshot) -> some View {
+    /// - Parameter width: fixed panel width, or `nil` to fill the available
+    ///   space (single-column layout).
+    private func artifactColumn(_ snapshot: DiscussionCommandSnapshot, width: CGFloat?) -> some View {
         VStack(spacing: 0) {
             columnHeader(title: "方案产物", icon: "doc.text.fill", trailing: artifactStatus(snapshot))
             LTSegmentedControl(
@@ -449,7 +511,8 @@ public struct DiscussionChatView: View {
                 .padding(14)
             }
         }
-        .frame(width: artifactColumnWidth)
+        .frame(width: width)
+        .frame(maxWidth: width == nil ? .infinity : nil)
         .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: Theme.panelRadius, style: .continuous))
         .overlay {
@@ -563,6 +626,10 @@ public struct DiscussionChatView: View {
                 actionButton(title: "复制方案", icon: "doc.on.doc") {
                     copyPlan(snapshot)
                 }
+                actionButton(title: saveArtifactTitle, icon: "tray.and.arrow.down") {
+                    saveSelectedArtifact()
+                }
+                .disabled(!canSaveSelectedArtifact(snapshot) || isSavingSelectedArtifact)
                 actionButton(title: "新建讨论", icon: "plus.bubble") {
                     appState?.discussionVM.startNewDiscussion()
                 }
@@ -874,6 +941,13 @@ public struct DiscussionChatView: View {
         }
     }
 
+    private func saveSelectedArtifact() {
+        guard let appState, let type = discussionArtifactType(for: selectedArtifactTab) else { return }
+        Task {
+            await appState.discussionVM.saveArtifactResult(type, for: discussion.id)
+        }
+    }
+
     private func sendHumanMessage() {
         let text = humanDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let appState else { return }
@@ -932,11 +1006,46 @@ public struct DiscussionChatView: View {
         }
     }
 
+    private var saveArtifactTitle: String {
+        isSavingSelectedArtifact ? "保存中" : "保存产物"
+    }
+
+    private var isSavingSelectedArtifact: Bool {
+        guard let appState, let type = discussionArtifactType(for: selectedArtifactTab) else { return false }
+        return appState.discussionVM.isSavingArtifactResult(discussion.id, type: type)
+    }
+
+    private func canSaveSelectedArtifact(_ snapshot: DiscussionCommandSnapshot) -> Bool {
+        switch selectedArtifactTab {
+        case .solution:
+            return !(snapshot.finalSummary ?? snapshot.solutionDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .plan:
+            return !(snapshot.planDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !snapshot.planSteps.isEmpty
+        case .dispatch:
+            return !(snapshot.dispatchDraft ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .working, .risks:
+            return false
+        }
+    }
+
     private func artifactTab(for type: DiscussionArtifactType) -> ArtifactTab {
         switch type {
         case .solution: .solution
         case .plan: .plan
         case .dispatch: .dispatch
+        }
+    }
+
+    private func discussionArtifactType(for tab: ArtifactTab) -> DiscussionArtifactType? {
+        switch tab {
+        case .solution:
+            return .solution
+        case .plan:
+            return .plan
+        case .dispatch:
+            return .dispatch
+        case .working, .risks:
+            return nil
         }
     }
 
@@ -971,6 +1080,20 @@ public struct DiscussionChatView: View {
             case .plan: "计划"
             case .dispatch: "下发"
             case .risks: "风险"
+            }
+        }
+    }
+
+    private enum RoomPane: String, CaseIterable, Identifiable {
+        case chat
+        case artifact
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .chat: "讨论"
+            case .artifact: "方案"
             }
         }
     }

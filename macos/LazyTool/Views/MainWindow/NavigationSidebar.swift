@@ -1,15 +1,27 @@
 import SwiftUI
 
-public struct NavigationSidebar: View {
+public struct NavigationSidebar<Content: View>: View {
     public let appState: AppState
+    public let width: CGFloat
+    public let showsDivider: Bool
+    @ViewBuilder public let content: () -> Content
 
-    public init(appState: AppState) {
+    public init(
+        appState: AppState,
+        width: CGFloat = Theme.navExpandedWidth,
+        showsDivider: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.appState = appState
+        self.width = width
+        self.showsDivider = showsDivider
+        self.content = content
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             appIdentity
+                .padding(.bottom, 10)
             VStack(spacing: 4) {
                 ForEach(NavigationPage.allCases, id: \.self) { page in
                     NavItem(
@@ -21,16 +33,23 @@ public struct NavigationSidebar: View {
                     }
                 }
             }
-            Spacer()
+            .padding(.bottom, showsDivider ? 10 : 0)
+            if showsDivider {
+                Divider()
+                    .background(Theme.separator)
+            }
+            content()
+                .padding(.top, showsDivider ? 10 : 0)
+            Spacer(minLength: 0)
         }
         .padding(.top, Theme.titlebarInsetHeight)
-        .padding(.bottom, 14)
-        .padding(.horizontal, 12)
-        .frame(width: Theme.navExpandedWidth)
+        .padding(.bottom, Theme.windowPadding)
+        .padding(.horizontal, Theme.sidebarContentInset)
+        .frame(width: width)
         .background(Theme.sidebarBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
     }
@@ -44,6 +63,18 @@ public struct NavigationSidebar: View {
         }
         .frame(height: 34)
         .padding(.horizontal, 2)
+    }
+}
+
+public extension NavigationSidebar where Content == EmptyView {
+    init(
+        appState: AppState,
+        width: CGFloat = Theme.navExpandedWidth,
+        showsDivider: Bool = true
+    ) {
+        self.init(appState: appState, width: width, showsDivider: showsDivider) {
+            EmptyView()
+        }
     }
 }
 

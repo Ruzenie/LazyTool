@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/results"
 	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
 
@@ -212,6 +213,101 @@ func TestWorkflowRunSurvivesServerRestart(t *testing.T) {
 	}
 }
 
+func TestWorkflowRunCapturesDeclaredOutputToResultStore(t *testing.T) {
+	dataDir := t.TempDir()
+	store, err := core.NewStore(filepath.Join(dataDir, "workflow-runs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	resultStore, err := results.NewStore(filepath.Join(dataDir, "results.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resultStore.Close()
+	server := &Server{store: store, resultsStore: resultStore, disableWorkflowRunAsync: true}
+	created, err := server.CreateWorkflow(context.Background(), workflow.Workflow{
+		Name: "Capture output",
+		Nodes: []workflow.Node{{
+			ID:     "node-data",
+			Type:   workflow.NodeDataSet,
+			Title:  "Data",
+			Status: workflow.NodeStatusReady,
+			Config: map[string]any{"assignments": map[string]any{
+				"summary": "Reusable workflow summary",
+			}},
+			OutputPorts: []workflow.Port{{ID: "summary", Name: "Summary", Type: workflow.IOTypeReport}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, ok, err := server.CreateWorkflowRun(context.Background(), created.ID)
+	if err != nil || !ok {
+		t.Fatalf("run ok=%v err=%v", ok, err)
+	}
+	if err := server.ExecuteWorkflowRun(context.Background(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, ok, err := server.GetWorkflowRun(context.Background(), run.ID)
+	if err != nil || !ok {
+		t.Fatalf("snapshot ok=%v err=%v", ok, err)
+	}
+	node := workflowRunNodeForTest(t, snapshot, "node-data")
+	if len(node.OutputRefs) != 1 || node.OutputRefs[0].Status != workflow.OutputCaptureStored || node.OutputRefs[0].ResultID == "" {
+		t.Fatalf("output refs = %#v", node.OutputRefs)
+	}
+	record, err := resultStore.Get(context.Background(), node.OutputRefs[0].ResultID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Content != "Reusable workflow summary" || record.RunID != run.ID || record.NodeID != "node-data" {
+		t.Fatalf("record = %#v", record)
+	}
+}
+
+func TestWorkflowRunCapturesAssetListOutputRef(t *testing.T) {
+	store, err := core.NewStore(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	server := &Server{store: store, disableWorkflowRunAsync: true}
+	created, err := server.CreateWorkflow(context.Background(), workflow.Workflow{
+		Name: "Capture asset list output",
+		Nodes: []workflow.Node{{
+			ID:     "node-data",
+			Type:   workflow.NodeDataSet,
+			Title:  "Data",
+			Status: workflow.NodeStatusReady,
+			Config: map[string]any{"assignments": map[string]any{
+				"assets": map[string]any{"asset_ids": []any{"asset-1", "asset-2"}},
+			}},
+			OutputPorts: []workflow.Port{{ID: "assets", Name: "Assets", Type: workflow.IOTypeAssetList}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, ok, err := server.CreateWorkflowRun(context.Background(), created.ID)
+	if err != nil || !ok {
+		t.Fatalf("run ok=%v err=%v", ok, err)
+	}
+	if err := server.ExecuteWorkflowRun(context.Background(), run.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, ok, err := server.GetWorkflowRun(context.Background(), run.ID)
+	if err != nil || !ok {
+		t.Fatalf("snapshot ok=%v err=%v", ok, err)
+	}
+	node := workflowRunNodeForTest(t, snapshot, "node-data")
+	if len(node.OutputRefs) != 1 || node.OutputRefs[0].Status != workflow.OutputCaptureStored || node.OutputRefs[0].AssetID != "asset-1,asset-2" {
+		t.Fatalf("output refs = %#v", node.OutputRefs)
+	}
+}
+
 func TestWorkflowRunRecordUpdatedAtUsesLatestEvent(t *testing.T) {
 	createdAt := time.Date(2026, 6, 10, 1, 0, 0, 0, time.UTC)
 	eventAt := createdAt.Add(2 * time.Minute)
@@ -385,11 +481,11 @@ func TestResumeWorkflowRunNodeStartsContinuationWithStaleCancelEntry(t *testing.
 		t.Fatal(err)
 	}
 	server.disableWorkflowRunAsync = false
-	server.workflowRunCancelMu.Lock()
-	server.workflowRunCancels = map[string]workflowRunCancelEntry{
+	server.workflowRun.cancelsMu.Lock()
+	server.workflowRun.cancels = map[string]workflowRunCancelEntry{
 		run.ID: {cancel: func() {}, token: 1, done: true},
 	}
-	server.workflowRunCancelMu.Unlock()
+	server.workflowRun.cancelsMu.Unlock()
 
 	if _, ok, err := server.ResumeWorkflowRunNode(context.Background(), run.ID, "node-confirm", workflow.ResumeNodeRequest{Approved: true}); err != nil || !ok {
 		t.Fatalf("resume ok=%v err=%v", ok, err)

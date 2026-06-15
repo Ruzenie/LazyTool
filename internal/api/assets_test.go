@@ -60,6 +60,7 @@ func TestRouterRegistersAssetRoutesWhenAssetServiceConfigured(t *testing.T) {
 	}{
 		{method: "GET", path: "/api/assets"},
 		{method: "GET", path: "/api/assets/asset-1"},
+		{method: "DELETE", path: "/api/assets/asset-1"},
 		{method: "GET", path: "/api/asset-sources"},
 		{method: "POST", path: "/api/asset-sources"},
 		{method: "POST", path: "/api/assets/operation-plans"},

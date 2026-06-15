@@ -5,6 +5,14 @@ public enum WorkflowNodePreviewState: Equatable {
     case blocked(String)
 }
 
+public struct WorkflowReusableInputOption: Identifiable, Equatable {
+    public let id: String
+    public let title: String
+    public let type: WorkflowIOType
+    public let source: String
+    public let value: String
+}
+
 @Observable
 public final class WorkflowViewModel {
     public var workflows: [Workflow] = []
@@ -19,6 +27,7 @@ public final class WorkflowViewModel {
     public var isStartingRun = false
     public var errorMessage: String?
     public var llmProviders: [LLMProviderInfo] = []
+    public var reusableInputOptions: [WorkflowReusableInputOption] = []
 
     private let apiClient: APIClient
     private var workflowRunWatchTasks: [String: Task<Void, Never>] = [:]
@@ -66,6 +75,22 @@ public final class WorkflowViewModel {
     public var selectedNode: WorkflowNode? {
         guard let selectedNodeID, let selectedWorkflow else { return nil }
         return selectedWorkflow.nodes.first { $0.id == selectedNodeID }
+    }
+
+    public var selectedRunOutputOptions: [WorkflowReusableInputOption] {
+        guard let selectedRun else { return [] }
+        return selectedRun.nodes.flatMap { node in
+            node.outputRefs.compactMap { ref in
+                guard ref.status == .stored else { return nil }
+                return WorkflowReusableInputOption(
+                    id: "\(node.nodeID):\(ref.portID):\(ref.resultID ?? ref.assetID ?? ref.uri ?? "")",
+                    title: "\(node.title) / \(ref.portID.isEmpty ? ref.type.rawValue : ref.portID)",
+                    type: ref.type,
+                    source: "本次运行",
+                    value: ref.resultID ?? ref.assetID ?? ref.uri ?? ""
+                )
+            }
+        }
     }
 
     @MainActor
@@ -193,6 +218,36 @@ public final class WorkflowViewModel {
             return
         }
         selectedRunID = nil
+    }
+
+    @MainActor
+    public func loadReusableInputOptions() async {
+        do {
+            let response = try await apiClient.fetchResultRecords(filters: ResultRecordFilters(limit: 50))
+            reusableInputOptions = response.records.map { record in
+                WorkflowReusableInputOption(
+                    id: record.id,
+                    title: record.title,
+                    type: workflowIOType(for: record.type),
+                    source: record.sourceType.rawValue,
+                    value: record.id
+                )
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func workflowIOType(for resultType: ResultRecordType) -> WorkflowIOType {
+        switch resultType {
+        case .text:
+            return .text
+        case .report:
+            return .report
+        case .json:
+            return .json
+        }
     }
 
     public func clearSelectedWorkflowRun() {

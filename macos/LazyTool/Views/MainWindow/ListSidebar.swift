@@ -4,6 +4,8 @@ public struct ListSidebar<Content: View>: View {
     public let title: String
     public let count: Int
     public let isSearchVisible: Bool
+    public let embedded: Bool
+    public let showsHeader: Bool
     @Binding public var isCollapsed: Bool
     @Binding public var searchText: String
     @ViewBuilder public let content: () -> Content
@@ -14,11 +16,15 @@ public struct ListSidebar<Content: View>: View {
         isCollapsed: Binding<Bool>,
         searchText: Binding<String>,
         isSearchVisible: Bool = true,
+        embedded: Bool = false,
+        showsHeader: Bool = true,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.count = count
         self.isSearchVisible = isSearchVisible
+        self.embedded = embedded
+        self.showsHeader = showsHeader
         self._isCollapsed = isCollapsed
         self._searchText = searchText
         self.content = content
@@ -26,24 +32,40 @@ public struct ListSidebar<Content: View>: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if !isCollapsed {
-                header
-                    .padding(.top, Theme.titlebarInsetHeight - 14)
-            } else {
-                Color.clear
-                    .frame(height: Theme.titlebarInsetHeight)
+            if showsHeader {
+                if !embedded {
+                    if !isCollapsed {
+                        header
+                            .padding(.top, Theme.titlebarInsetHeight - 14)
+                    } else {
+                        Color.clear
+                            .frame(height: Theme.titlebarInsetHeight)
+                    }
+                } else {
+                    header
+                }
             }
             content()
-                .padding(.horizontal, 8)
+                .padding(.horizontal, embedded ? 0 : Theme.sidebarContentInset)
             Spacer(minLength: 0)
-            collapseButton
+            if !embedded {
+                collapseButton
+            }
         }
-        .frame(width: isCollapsed ? Theme.listCollapsedWidth : Theme.listExpandedWidth)
-        .background(Theme.raisedBackground.opacity(0.68))
-        .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(Theme.separator)
-                .frame(width: Theme.hairline)
+        .frame(width: embedded ? nil : (isCollapsed ? Theme.listCollapsedWidth : Theme.listExpandedWidth))
+        .background {
+            if embedded {
+                Color.clear
+            } else {
+                Theme.sidebarBackground
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
+            }
+        }
+        .overlay {
+            if !embedded {
+                RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
         }
     }
 
@@ -73,7 +95,7 @@ public struct ListSidebar<Content: View>: View {
                 icon: isCollapsed ? "chevron.right" : "chevron.left",
                 help: isCollapsed ? "展开列表" : "收起列表"
             ) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.easeInOut(duration: Theme.durationBase)) {
                     isCollapsed.toggle()
                 }
             }

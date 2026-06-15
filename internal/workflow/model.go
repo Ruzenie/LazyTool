@@ -49,14 +49,38 @@ type Position struct {
 	Y float64 `json:"y"`
 }
 
+type IOType string
+
+const (
+	IOTypeText      IOType = "text"
+	IOTypeReport    IOType = "report"
+	IOTypeJSON      IOType = "json"
+	IOTypeImage     IOType = "image"
+	IOTypeFile      IOType = "file"
+	IOTypeFolder    IOType = "folder"
+	IOTypeAsset     IOType = "asset"
+	IOTypeAssetList IOType = "asset_list"
+	IOTypeURL       IOType = "url"
+)
+
+type Port struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Type        IOType `json:"type"`
+	Required    bool   `json:"required,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 type Node struct {
-	ID       string         `json:"id"`
-	Type     NodeType       `json:"type"`
-	Title    string         `json:"title"`
-	Summary  string         `json:"summary,omitempty"`
-	Position Position       `json:"position"`
-	Status   NodeStatus     `json:"status"`
-	Config   map[string]any `json:"config,omitempty"`
+	ID          string         `json:"id"`
+	Type        NodeType       `json:"type"`
+	Title       string         `json:"title"`
+	Summary     string         `json:"summary,omitempty"`
+	Position    Position       `json:"position"`
+	Status      NodeStatus     `json:"status"`
+	Config      map[string]any `json:"config,omitempty"`
+	InputPorts  []Port         `json:"input_ports,omitempty"`
+	OutputPorts []Port         `json:"output_ports,omitempty"`
 }
 
 type Edge struct {

@@ -609,7 +609,7 @@ struct ExternalAgentProcessListItem: View {
                         .foregroundStyle(isSelected ? Theme.primary : Theme.textPrimary)
                         .lineLimit(1)
                     HStack(spacing: 4) {
-                        StatusPill("外部进程", color: Theme.warning)
+                        StatusPill("外部进程", color: Theme.warning, fontSize: 9)
                         Text(workingDirLabel)
                             .font(Theme.metadataFont())
                             .foregroundStyle(hasWorkingDir ? Theme.textTertiary : Theme.warning)

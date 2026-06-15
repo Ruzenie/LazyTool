@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/core"
@@ -123,17 +124,25 @@ func summarizeTasks(tasks []core.TaskResult) string {
 	return strings.Join(parts, "、")
 }
 
+// deviceCache memoises the device summary for a few seconds so repeated agent
+// turns don't re-list devices on every request.
+type deviceCache struct {
+	mu  sync.Mutex
+	at  time.Time
+	val string
+}
+
 func (s *Server) cachedDeviceSummary() string {
-	s.deviceCacheMu.Lock()
-	defer s.deviceCacheMu.Unlock()
-	if time.Since(s.deviceCacheTime) < 5*time.Second && s.deviceCacheVal != "" {
-		return s.deviceCacheVal
+	s.device.mu.Lock()
+	defer s.device.mu.Unlock()
+	if time.Since(s.device.at) < 5*time.Second && s.device.val != "" {
+		return s.device.val
 	}
 	devices, err := s.store.ListDevices()
 	if err != nil || len(devices) == 0 {
 		return ""
 	}
-	s.deviceCacheVal = summarizeDevices(devices)
-	s.deviceCacheTime = time.Now()
-	return s.deviceCacheVal
+	s.device.val = summarizeDevices(devices)
+	s.device.at = time.Now()
+	return s.device.val
 }

@@ -19,6 +19,10 @@ let package = Package(
             dependencies: ["LazyToolCore"],
             path: "LazyToolMain"
         ),
+        .executableTarget(
+            name: "LazyToolScreenCapture",
+            path: "LazyToolScreenCapture"
+        ),
         .testTarget(
             name: "LazyToolTests",
             dependencies: ["LazyToolCore"],

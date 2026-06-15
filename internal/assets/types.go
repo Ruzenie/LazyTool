@@ -47,6 +47,24 @@ type ScanResult struct {
 	MissingAssets int `json:"missing_assets"`
 }
 
+type GeneratedAssetRequest struct {
+	Title        string            `json:"title"`
+	Kind         AssetKind         `json:"kind"`
+	MIMEType     string            `json:"mime_type,omitempty"`
+	URI          string            `json:"uri,omitempty"`
+	Base64Data   string            `json:"base64_data,omitempty"`
+	OriginalPath string            `json:"original_path,omitempty"`
+	OriginType   OriginType        `json:"origin_type,omitempty"`
+	OriginRefID  string            `json:"origin_ref_id,omitempty"`
+	Metadata     map[string]string `json:"metadata,omitempty"`
+	CreatedAt    time.Time         `json:"created_at,omitempty"`
+}
+
+type GeneratedAssetResult struct {
+	Asset    Asset             `json:"asset"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
 type Options struct {
 	DataDir string
 }

@@ -36,8 +36,8 @@ public struct AgentHomeView: View {
                 header
                 conversationArea
             }
-            .padding(.trailing, 18)
-            .padding(.bottom, 18)
+            .padding(.trailing, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
 
             if shouldShowSearchResults {
                 GeometryReader { geo in
@@ -327,9 +327,9 @@ public struct AgentHomeView: View {
                     }
                 }
                 .frame(maxWidth: 820)
-                .padding(.horizontal, 28)
-                .padding(.top, 18)
-                .padding(.bottom, 18)
+                .padding(.horizontal, Theme.contentPadding)
+                .padding(.top, Theme.contentPadding)
+                .padding(.bottom, Theme.contentPadding)
                 .frame(maxWidth: .infinity)
             }
             .coordinateSpace(name: AgentMessageScrollCoordinateSpace.name)
@@ -390,9 +390,9 @@ public struct AgentHomeView: View {
                 }
             }
             .frame(maxWidth: 820)
-            .padding(.horizontal, 28)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
+            .padding(.horizontal, Theme.contentPadding)
+            .padding(.top, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
@@ -427,9 +427,9 @@ public struct AgentHomeView: View {
                 }
             }
             .frame(maxWidth: 820)
-            .padding(.horizontal, 28)
-            .padding(.top, 18)
-            .padding(.bottom, 18)
+            .padding(.horizontal, Theme.contentPadding)
+            .padding(.top, Theme.contentPadding)
+            .padding(.bottom, Theme.contentPadding)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
@@ -450,37 +450,44 @@ public struct AgentHomeView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .bottom, spacing: 12) {
-                LTTextInput("让 LazyTool 做什么", text: draftBinding, axis: .vertical, height: 36, onSubmit: send)
+            HStack(spacing: 12) {
+                TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
+                    .textFieldStyle(.plain)
                     .focused($isInputFocused)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .onSubmit { send() }
 
                 Button(action: inputButtonAction) {
                     Image(systemName: isInputBusy ? "stop.fill" : "paperplane.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isInputBusy ? .white : Theme.textPrimary)
+                        .frame(width: 44, height: 44)
                         .background(inputButtonBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(!isInputBusy && !canSend)
                 .help(isInputBusy ? "中止回复" : "发送")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.all, 12)
             .frame(maxWidth: .infinity)
             .background(Theme.panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(isInputFocused ? Theme.primary.opacity(0.22) : Theme.separator, lineWidth: Theme.hairline)
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
             }
-            .shadow(color: Color.black.opacity(0.08), radius: 22, x: 0, y: 12)
+            .shadow(color: Theme.shadowColor(0.08), radius: 24, x: 0, y: 12)
 
             inputControlBar
         }
         .frame(maxWidth: 820)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, Theme.contentPadding)
         .padding(.bottom, 8)
         .offset(y: AgentInputBarLayout.verticalOffset)
         .frame(maxWidth: .infinity)
@@ -560,7 +567,7 @@ public struct AgentHomeView: View {
         if isInputBusy {
             return Theme.danger
         }
-        return canSend ? Theme.primary : Theme.textTertiary.opacity(0.4)
+        return canSend ? Theme.hoverBackground : Theme.textTertiary.opacity(0.25)
     }
 
     private var draftBinding: Binding<String> {
@@ -872,7 +879,7 @@ private struct AgentResultTabs: View {
             Capsule()
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.04), radius: 12, x: 0, y: 6)
+        .shadow(color: Theme.shadowColor(0.04), radius: 12, x: 0, y: 6)
     }
 }
 
@@ -1121,14 +1128,15 @@ private struct AgentQuestionRailHoverPanel: View {
         .padding(.trailing, AppAgentQuestionRailLayout.panelOuterTrailingPadding)
         .padding(.vertical, 12)
         .frame(width: Self.panelWidth)
-        .background(Color(hex: 0xF8FBFF))
+        .background(Theme.primarySoft.opacity(0.32))
+        .background(Theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Theme.primary.opacity(0.18), lineWidth: Theme.hairline)
         )
         .shadow(color: Theme.primary.opacity(0.12), radius: 24, x: 0, y: 12)
-        .shadow(color: Color.black.opacity(0.08), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.shadow, radius: 18, x: 0, y: 10)
     }
 }
 
@@ -1428,7 +1436,7 @@ private struct AgentMediaPreview: View {
                         Circle()
                             .stroke(Theme.separator, lineWidth: Theme.hairline)
                     }
-                    .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+                    .shadow(color: Theme.shadowColor(0.12), radius: 8, x: 0, y: 4)
             }
             .buttonStyle(.plain)
             .padding(8)
@@ -1559,7 +1567,7 @@ private struct AgentMediaDownloadButton: View {
                 Circle()
                     .stroke(didSave ? Theme.success.opacity(0.28) : Theme.separator, lineWidth: Theme.hairline)
             }
-            .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 4)
+            .shadow(color: Theme.shadowColor(0.12), radius: 8, x: 0, y: 4)
         }
         .buttonStyle(.plain)
         .disabled(isSaving || !AppAgentMediaDownload.canDownload(media))
@@ -1699,6 +1707,11 @@ private struct AgentMediaCard: View {
                     .foregroundStyle(Theme.primary)
                     .lineLimit(1)
             }
+
+            if let captureLabel {
+                StatusPill(captureLabel, color: captureColor, icon: captureIcon)
+                    .help(captureHelp)
+            }
         }
         .padding(10)
         .background(Theme.panelBackground)
@@ -1712,6 +1725,51 @@ private struct AgentMediaCard: View {
     @ViewBuilder
     private var preview: some View {
         AgentMediaPreview(media: media, contentMode: .fill, onOpenPreview: onOpenPreview)
+    }
+
+    private var captureLabel: String? {
+        switch media.captureStatus {
+        case "stored":
+            return "已入资产库"
+        case "failed":
+            return "入库失败"
+        case "skipped":
+            return "未入库"
+        default:
+            return media.assetID == nil ? nil : "已入资产库"
+        }
+    }
+
+    private var captureColor: Color {
+        switch media.captureStatus {
+        case "stored":
+            return Theme.success
+        case "failed":
+            return Theme.danger
+        default:
+            return Theme.textTertiary
+        }
+    }
+
+    private var captureIcon: String {
+        switch media.captureStatus {
+        case "stored":
+            return "tray.and.arrow.down.fill"
+        case "failed":
+            return "exclamationmark.triangle.fill"
+        default:
+            return "tray"
+        }
+    }
+
+    private var captureHelp: String {
+        if let assetID = media.assetID, !assetID.isEmpty {
+            return "资产 ID: \(assetID)"
+        }
+        if let error = media.captureError, !error.isEmpty {
+            return error
+        }
+        return "未保存到资产库"
     }
 }
 
@@ -2230,7 +2288,7 @@ private struct AgentMessageActionBar: View {
             Capsule()
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 5)
+        .shadow(color: Theme.shadowColor(0.06), radius: 10, x: 0, y: 5)
     }
 }
 

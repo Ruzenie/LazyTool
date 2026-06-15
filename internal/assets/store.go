@@ -409,6 +409,9 @@ func assetFilterSQL(filters AssetFilters) (string, []any) {
 	if filters.Status != "" {
 		clauses = append(clauses, "a.status = ?")
 		args = append(args, filters.Status)
+	} else {
+		clauses = append(clauses, "a.status != ?")
+		args = append(args, AssetStatusTrashed)
 	}
 	if filters.Extension != "" {
 		clauses = append(clauses, "a.extension = ?")

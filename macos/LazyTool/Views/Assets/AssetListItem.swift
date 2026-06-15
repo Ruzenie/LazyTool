@@ -94,8 +94,8 @@ public struct AssetListItem: View {
         switch asset.kind {
         case .document: return Theme.primary
         case .image: return Theme.success
-        case .video: return Color(hex: 0x7C3AED)
-        case .audio: return Color(hex: 0x0EA5E9)
+        case .video: return Theme.videoAccent
+        case .audio: return Theme.audioAccent
         case .archive: return Theme.warning
         case .other: return Theme.textTertiary
         }

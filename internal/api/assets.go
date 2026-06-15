@@ -61,6 +61,14 @@ func (s *Server) GetAsset(ctx context.Context, id string) (assets.AssetDetail, e
 	return svc.GetAsset(ctx, id)
 }
 
+func (s *Server) DeleteAsset(ctx context.Context, id string) (assets.OperationPlan, error) {
+	svc, err := s.assetSvc()
+	if err != nil {
+		return assets.OperationPlan{}, err
+	}
+	return svc.DeleteAsset(ctx, id)
+}
+
 func (s *Server) CreateOperationPlan(ctx context.Context, req assets.OperationPlanRequest) (assets.OperationPlan, error) {
 	svc, err := s.assetSvc()
 	if err != nil {

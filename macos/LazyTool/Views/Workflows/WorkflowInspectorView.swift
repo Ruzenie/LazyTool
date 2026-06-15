@@ -98,6 +98,9 @@ public struct WorkflowInspectorView: View {
                     fields(for: node)
                 }
 
+                portSection("输入", ports: node.inputPorts)
+                portSection("输出", ports: node.outputPorts)
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("失败重试")
                         .font(.system(size: 11, weight: .semibold))
@@ -125,6 +128,34 @@ public struct WorkflowInspectorView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func portSection(_ title: String, ports: [WorkflowPort]) -> some View {
+        if !ports.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+
+                ForEach(ports) { port in
+                    HStack(spacing: 7) {
+                        Text(port.name.isEmpty ? port.id : port.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        StatusPill(port.type.rawValue, color: Theme.textTertiary)
+                        if port.required {
+                            StatusPill("必填", color: Theme.warning)
+                        }
+                    }
+                    .padding(8)
+                    .background(Theme.workspace.opacity(0.58))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
             }
         }
     }

@@ -10,6 +10,11 @@ public struct MainWindowView: View {
     @State private var pendingWorkflowDeletion: Workflow?
     @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
+    @State private var isAssetSourceFormPresented = false
+    @State private var newAssetSourceTitle = ""
+    @State private var newAssetSourcePath = ""
+    @State private var newAssetSourceType: AssetSourceType = .watchedFolder
+    @State private var windowWidth: CGFloat = 1100
 
     public init(appState: AppState) {
         self.appState = appState
@@ -17,16 +22,22 @@ public struct MainWindowView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            HStack(spacing: 8) {
-                NavigationSidebar(appState: appState)
-                listColumn
+            HStack(spacing: Theme.columnGap) {
+                if appState.currentPage == .settings {
+                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: false)
+                    listColumn(embedded: false)
+                } else {
+                    NavigationSidebar(appState: appState, width: Theme.navExpandedWidth + 44, showsDivider: appState.currentPage != .assets) {
+                        listColumn(embedded: true)
+                    }
+                }
                 detailColumn
                     .padding(.top, Theme.titlebarInsetHeight)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .padding(.leading, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 14)
+            .padding(.leading, Theme.windowPadding)
+            .padding(.top, Theme.windowPadding)
+            .padding(.bottom, Theme.windowPadding)
             WindowDragRegion()
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titlebarInsetHeight)
@@ -36,10 +47,29 @@ public struct MainWindowView: View {
             }
             notificationChrome
             toastOverlay
+            if isAssetSourceFormPresented {
+                assetSourceCreateOverlay
+            }
         }
         .background {
             Theme.workspace
                 .ignoresSafeArea()
+        }
+        .background {
+            // Single window-width probe feeding the responsive environment.
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { windowWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, newWidth in
+                        windowWidth = newWidth
+                    }
+            }
+            .allowsHitTesting(MainWindowPersistentChromeHitTesting.windowWidthProbeAllowsHitTesting)
+        }
+        .environment(\.windowWidth, windowWidth)
+        .environment(\.windowWidthClass, widthClass)
+        .onChange(of: widthClass) { oldClass, newClass in
+            syncListCollapse(from: oldClass, to: newClass)
         }
         .ltConfirmationDialog(
             "删除聊天记录？",
@@ -101,6 +131,40 @@ public struct MainWindowView: View {
         }
     }
 
+    private var widthClass: WindowWidthClass {
+        WindowWidthClass.resolve(width: windowWidth)
+    }
+
+    /// Auto-collapses the list sidebar in compact windows and restores the
+    /// user's preference when space returns. A manual toggle always wins: it
+    /// writes `preferredListExpanded`, which we restore from here.
+    private func syncListCollapse(from oldClass: WindowWidthClass, to newClass: WindowWidthClass) {
+        if newClass == .compact {
+            if !appState.isListCollapsed {
+                appState.preferredListExpanded = true
+                withAnimation(.easeInOut(duration: Theme.durationBase)) {
+                    appState.isListCollapsed = true
+                }
+            }
+        } else if oldClass == .compact, appState.preferredListExpanded, appState.isListCollapsed {
+            withAnimation(.easeInOut(duration: Theme.durationBase)) {
+                appState.isListCollapsed = false
+            }
+        }
+    }
+
+    /// Binding used by the list sidebar's collapse button: a manual toggle
+    /// also records the user's preference so width-class changes restore it.
+    private var manualListCollapseBinding: Binding<Bool> {
+        Binding(
+            get: { appState.isListCollapsed },
+            set: { collapsed in
+                appState.isListCollapsed = collapsed
+                appState.preferredListExpanded = !collapsed
+            }
+        )
+    }
+
     private var agentSessionDeletionConfirmation: Binding<Bool> {
         Binding(
             get: { pendingAgentSessionDeletion != nil },
@@ -145,28 +209,90 @@ public struct MainWindowView: View {
         )
     }
 
-    private var customTrafficLights: some View {
-        HStack(spacing: 9) {
-            WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
-            WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
-            WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
+    private var assetSourceCreateOverlay: some View {
+        ZStack {
+            assetSourceDismissBackdrop
+
+            AssetSourceCreateForm(
+                viewModel: appState.assetVM,
+                title: $newAssetSourceTitle,
+                path: $newAssetSourcePath,
+                type: $newAssetSourceType,
+                onClose: dismissAssetSourceForm
+            )
+            .frame(width: AssetCenterSourcePresentation.width)
+            .frame(height: AssetCenterSourcePresentation.height)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+            .shadow(color: Theme.shadowColor(0.16), radius: 24, x: 0, y: 14)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 26)
-        .padding(.leading, 30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        .zIndex(2000)
+    }
+
+    private var assetSourceDismissBackdrop: some View {
+        VStack(spacing: 0) {
+            assetSourceDismissRegion
+            HStack(spacing: 0) {
+                assetSourceDismissRegion
+                Color.clear
+                    .frame(
+                        width: AssetCenterSourcePresentation.width,
+                        height: AssetCenterSourcePresentation.height
+                    )
+                assetSourceDismissRegion
+            }
+            .frame(height: AssetCenterSourcePresentation.height)
+            assetSourceDismissRegion
+        }
+        .ignoresSafeArea()
+    }
+
+    private var assetSourceDismissRegion: some View {
+        Color.black.opacity(0.22)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                dismissAssetSourceForm()
+            }
+    }
+
+    private func presentAssetSourceForm() {
+        isAssetSourceFormPresented = true
+    }
+
+    private func dismissAssetSourceForm() {
+        isAssetSourceFormPresented = false
+    }
+
+    private var customTrafficLights: some View {
+        MainWindowPassThroughFrame(alignment: .topLeading) {
+            HStack(spacing: 9) {
+                WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
+                WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
+                WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
+            }
+            .padding(.top, 26)
+            .padding(.leading, 30)
+        }
     }
 
     private var notificationChrome: some View {
-        VStack(alignment: .trailing, spacing: 8) {
-            chromeButton
-            if isNotificationPanelVisible {
-                notificationPanel
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+        MainWindowPassThroughFrame(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 8) {
+                chromeButton
+                if isNotificationPanelVisible {
+                    notificationPanel
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .padding(.top, 22)
+            .padding(.trailing, 18)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.top, 22)
-        .padding(.trailing, 18)
         .zIndex(10)
     }
 
@@ -175,7 +301,7 @@ public struct MainWindowView: View {
             .ignoresSafeArea()
             .contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                withAnimation(.easeInOut(duration: Theme.durationFast)) {
                     isNotificationPanelVisible = false
                 }
             }
@@ -183,24 +309,27 @@ public struct MainWindowView: View {
     }
 
     private var toastOverlay: some View {
-        VStack(spacing: 8) {
-            ForEach(appState.toastMessages) { toast in
-                AppToastBanner(message: toast) {
-                    appState.dismissToast(toast.id)
+        MainWindowPassThroughFrame(alignment: .top) {
+            if !appState.toastMessages.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(appState.toastMessages) { toast in
+                        AppToastBanner(message: toast) {
+                            appState.dismissToast(toast.id)
+                        }
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .padding(.top, 22)
+                .padding(.horizontal, widthClass == .compact ? 24 : 96)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 22)
-        .padding(.horizontal, 96)
         .zIndex(20)
         .animation(.spring(response: 0.24, dampingFraction: 0.88), value: appState.toastMessages.map(\.id))
     }
 
     private var chromeButton: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
+            withAnimation(.easeInOut(duration: Theme.durationFast)) {
                 isNotificationPanelVisible.toggle()
                 if isNotificationPanelVisible {
                     appState.markNotificationsRead()
@@ -214,7 +343,7 @@ public struct MainWindowView: View {
                     .frame(width: 34, height: 34)
                     .background(Theme.panelBackground.opacity(0.94))
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 4)
+                    .shadow(color: Theme.shadowColor(0.05), radius: 8, x: 0, y: 4)
                 if appState.unreadNotificationCount > 0 {
                     Circle()
                         .fill(Theme.danger)
@@ -278,17 +407,19 @@ public struct MainWindowView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.08), radius: 16, x: 0, y: 10)
+        .shadow(color: Theme.shadowColor(0.08), radius: 16, x: 0, y: 10)
     }
 
     @ViewBuilder
-    private var listColumn: some View {
+    private func listColumn(embedded: Bool) -> some View {
         ListSidebar(
             title: currentListTitle,
             count: currentListCount,
-            isCollapsed: $appState.isListCollapsed,
+            isCollapsed: manualListCollapseBinding,
             searchText: $listSearchText,
-            isSearchVisible: appState.currentPage != .settings
+            isSearchVisible: appState.currentPage != .settings && appState.currentPage != .assets,
+            embedded: embedded,
+            showsHeader: appState.currentPage != .assets
         ) {
             switch appState.currentPage {
             case .home:
@@ -346,32 +477,7 @@ public struct MainWindowView: View {
                     }
                 }
             case .assets:
-                if filteredAssets.isEmpty && !appState.isListCollapsed {
-                    ListColumnEmptyState(
-                        icon: "shippingbox",
-                        title: "暂无资产",
-                        message: "添加来源或生成文件后会显示在这里。"
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.top, 12)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredAssets) { asset in
-                                AssetListItem(
-                                    asset: asset,
-                                    isSelected: appState.assetVM.selectedAssetID == asset.id,
-                                    isCollapsed: appState.isListCollapsed
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    appState.assetVM.selectAsset(asset.id)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 10)
-                    }
-                }
+                Color.clear
             case .rules:
                 VStack(spacing: 8) {
                     workflowCreateButton
@@ -764,10 +870,16 @@ public struct MainWindowView: View {
 
     @ViewBuilder
     private var detailColumn: some View {
+        MainDetailSurface {
+            detailContent
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
         switch appState.currentPage {
         case .home:
             AgentHomeView(appState: appState)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .devices:
             if let device = appState.deviceVM.selectedDevice {
                 DeviceDetailView(
@@ -783,8 +895,7 @@ public struct MainWindowView: View {
                 )
             }
         case .assets:
-            AssetCenterView(viewModel: appState.assetVM)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            AssetCenterView(viewModel: appState.assetVM, onRequestAddSource: presentAssetSourceForm)
         case .rules:
             WorkflowCanvasView(
                 viewModel: appState.workflowVM,
@@ -795,9 +906,9 @@ public struct MainWindowView: View {
                     appState.applyAgentActions(actions)
                 }
             )
-                .task {
-                    await appState.workflowVM.loadWorkflows()
-                }
+            .task {
+                await appState.workflowVM.loadWorkflows()
+            }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
                 NewDiscussionView(
@@ -817,7 +928,7 @@ public struct MainWindowView: View {
                     actionTitle: "新建讨论"
                 ) {
                     appState.discussionVM.startNewDiscussion()
-            }
+                }
             }
         case .agents:
             HostedAgentSessionsView(
@@ -832,7 +943,6 @@ public struct MainWindowView: View {
                     await appState.deviceVM.loadDevices()
                 }
             )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .tasks:
             if let task = appState.taskVM.selectedTask {
                 TaskDetailView(task: task) {
@@ -855,7 +965,6 @@ public struct MainWindowView: View {
                     appState.showToast(message, level: level)
                 }
             }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -903,6 +1012,50 @@ public struct MainWindowView: View {
         let executor = executorID(for: process)
         let workdir = process.workingDir ?? ""
         return "\(executor)|\(URL(fileURLWithPath: workdir).standardizedFileURL.path)"
+    }
+}
+
+enum MainWindowPersistentChromeHitTesting {
+    static let usesAlignedOverlayChrome = true
+    static let disablesChromeContainerHitTesting = false
+    static let backgroundLayerAllowsHitTesting = false
+    static let interactiveContentAllowsHitTesting = true
+    static let windowWidthProbeAllowsHitTesting = false
+}
+
+private struct MainWindowPassThroughFrame<Content: View>: View {
+    let alignment: Alignment
+    private let content: () -> Content
+
+    init(alignment: Alignment, @ViewBuilder content: @escaping () -> Content) {
+        self.alignment = alignment
+        self.content = content
+    }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(MainWindowPersistentChromeHitTesting.backgroundLayerAllowsHitTesting)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .overlay(alignment: alignment) {
+                content()
+                    .allowsHitTesting(MainWindowPersistentChromeHitTesting.interactiveContentAllowsHitTesting)
+            }
+    }
+}
+
+private struct MainDetailSurface<Content: View>: View {
+    private let content: () -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = content
+    }
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.workspace)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
     }
 }
 
@@ -985,14 +1138,14 @@ private struct AppToastBanner: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .frame(width: 460, alignment: .leading)
+        .frame(maxWidth: 460, alignment: .leading)
         .background(Theme.panelBackground.opacity(0.98))
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(message.level.color.opacity(0.18), lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.shadowColor(0.10), radius: 18, x: 0, y: 10)
     }
 }
 

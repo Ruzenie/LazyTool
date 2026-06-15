@@ -94,8 +94,8 @@ public struct TaskDetailView: View {
                         .textSelection(.enabled)
                         .padding(14)
                         .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
-                        .background(Color(hex: 0x1F2329))
-                        .foregroundStyle(.white)
+                        .background(Theme.codeBackground)
+                        .foregroundStyle(Theme.codeForeground)
                         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
                 }
             } else {

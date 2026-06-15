@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -23,10 +24,11 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
+	"github.com/ruzenie/lazy-tool/internal/results"
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
-	"github.com/ruzenie/lazy-tool/internal/workflow"
+	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 )
 
 type Server struct {
@@ -41,30 +43,23 @@ type Server struct {
 	cfgPath                      string
 	cfgMu                        sync.RWMutex
 	automationBridge             *automation.Bridge
+	screenCaptureAdapter         *automation.ScreenCaptureAdapter
+	outputCapture                *outputcapture.Service
 	toolService                  *tools.Service
 	agentSessions                *agenthost.Manager
 	agentCatalog                 *agentcatalog.Store
 	assetStore                   *assets.Store
 	assetService                 *assets.Service
+	resultsStore                 *results.Store
 	searchStore                  *search.Store
 	researchRuns                 *ResearchRunStore
-	researchCache                *ResearchTTLCache
-	researchCacheMu              sync.Mutex
-	openAIWebSearchCache         *openAIWebSearchCapabilityCache
-	openAIWebSearchCacheMu       sync.Mutex
-	deepSeekWebSearchCache       *openAIWebSearchCapabilityCache
-	deepSeekWebSearchCacheMu     sync.Mutex
+	research                     researchCaches
 	researchRunner               func(context.Context, string, researchrun.CreateRequest)
 	researchProvider             webSearchProvider
 	researchFetcher              webFetcherClient
 	researchRenderer             browserRenderClient
 	localFileSearchProvider      search.LocalFileSearchProvider
-	workflowRunsMu               sync.Mutex
-	workflowRuns                 *workflow.RunStore
-	workflowRunCancelMu          sync.Mutex
-	workflowRunCancels           map[string]workflowRunCancelEntry
-	workflowCronMu               sync.Mutex
-	workflowCronLastFire         map[string]string
+	workflowRun                  workflowRunState
 	disableWorkflowRunAsync      bool
 	disableWorkflowCronScheduler bool
 	cancel                       context.CancelFunc
@@ -74,9 +69,7 @@ type Server struct {
 	runCancelMu sync.Mutex
 	runCancels  map[string]context.CancelFunc
 
-	deviceCacheMu   sync.Mutex
-	deviceCacheTime time.Time
-	deviceCacheVal  string
+	device deviceCache
 
 	// agentRuntimeOnce guards lazy construction of the unified agent runtime so the
 	// router, pipeline registry, and handlers are built once and reused across
@@ -96,7 +89,36 @@ type DiscussionCfg struct {
 
 var testAutomationDirectoryCounter uint64
 
+// Deps groups the cross-cutting dependencies needed to construct a Server.
+// New code should prefer NewServerWithDeps(Deps{...}) over the positional
+// NewServer shim so that adding a future dependency does not churn every caller.
+type Deps struct {
+	Store      *core.Store
+	Bus        *core.EventBus
+	ExecMgr    *executors.Manager
+	Discussion DiscussionCfg
+	Cfg        *config.Config
+	CfgPath    string
+	LLMClient  discussion.LLMClient
+}
+
+// NewServer is the backward-compatible positional constructor. It delegates to
+// NewServerWithDeps; prefer the latter for new call sites.
 func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager, dcfg DiscussionCfg, cfg *config.Config, cfgPath string, llm discussion.LLMClient) *Server {
+	return NewServerWithDeps(Deps{
+		Store:      store,
+		Bus:        bus,
+		ExecMgr:    execMgr,
+		Discussion: dcfg,
+		Cfg:        cfg,
+		CfgPath:    cfgPath,
+		LLMClient:  llm,
+	})
+}
+
+func NewServerWithDeps(d Deps) *Server {
+	store, bus, execMgr, dcfg, cfg, cfgPath, llm :=
+		d.Store, d.Bus, d.ExecMgr, d.Discussion, d.Cfg, d.CfgPath, d.LLMClient
 	if bus == nil {
 		bus = core.NewEventBus()
 	}
@@ -109,6 +131,8 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	var searchStore *search.Store
 	var assetStore *assets.Store
 	var assetService *assets.Service
+	var resultsStore *results.Store
+	var outputCapture *outputcapture.Service
 	researchRuns := NewResearchRunStore()
 	if cfg != nil && strings.TrimSpace(cfg.Server.DataDir) != "" {
 		if store, err := search.NewStore(filepath.Join(cfg.Server.DataDir, "search.db")); err != nil {
@@ -122,6 +146,15 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 			assetStore = store
 			assetService = assets.NewService(store, assets.Options{DataDir: cfg.Server.DataDir})
 		}
+		if store, err := results.NewStore(filepath.Join(cfg.Server.DataDir, "results.db")); err != nil {
+			log.Printf("[server] result store unavailable (results.NewStore failed): %v", err)
+		} else {
+			resultsStore = store
+		}
+		outputCapture = outputcapture.NewService(outputcapture.Options{
+			Assets:  assetService,
+			Results: resultsStore,
+		})
 		if store, err := NewPersistentResearchRunStore(filepath.Join(cfg.Server.DataDir, "research_runs.json")); err == nil {
 			researchRuns = store
 		} else {
@@ -142,13 +175,17 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 		discussionSessions:     discussionStore,
 		assetStore:             assetStore,
 		assetService:           assetService,
+		resultsStore:           resultsStore,
 		searchStore:            searchStore,
 		researchRuns:           researchRuns,
-		researchCache:          NewResearchTTLCache(5 * time.Minute),
-		openAIWebSearchCache:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
-		deepSeekWebSearchCache: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
-		researchRenderer:       defaultBrowserRenderer(),
-		runCancels:             map[string]context.CancelFunc{},
+		outputCapture:          outputCapture,
+		research: researchCaches{
+			fetch:       NewResearchTTLCache(5 * time.Minute),
+			openAIWeb:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+			deepSeekWeb: newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
+		},
+		researchRenderer: defaultBrowserRenderer(),
+		runCancels:       map[string]context.CancelFunc{},
 	}
 	s.agentCatalog = agentcatalog.NewStore(automationDir)
 	s.skillStore = skills.NewStore(filepath.Join(automationDir, "skills"))
@@ -156,6 +193,18 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)
 	permissionChecker := automation.NewMacPermissionChecker()
+	screenCaptureCallbacks := automation.NewScreenCaptureCallbackManager()
+	serverPort := 8080
+	if cfg != nil && cfg.Server.Port > 0 {
+		serverPort = cfg.Server.Port
+	}
+	screenCaptureBaseURL := fmt.Sprintf("http://127.0.0.1:%d", serverPort)
+	s.screenCaptureAdapter = automation.NewScreenCaptureAdapter(
+		"",
+		screenCaptureBaseURL,
+		screenCaptureCallbacks,
+		s.outputCapture,
+	)
 	s.automationBridge = automation.NewBridge(
 		automationStore,
 		permissionChecker,
@@ -166,6 +215,7 @@ func NewServer(store *core.Store, bus *core.EventBus, execMgr *executors.Manager
 			"lark.open_search":             commandAdapter,
 			"shortcut.run":                 commandAdapter,
 			"dev.run_cli_task":             devTaskAdapter,
+			"macos.ocr":                    s.screenCaptureAdapter,
 		},
 	)
 	toolRegistry := tools.NewRegistry()

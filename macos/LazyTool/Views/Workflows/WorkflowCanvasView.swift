@@ -29,9 +29,9 @@ public struct WorkflowCanvasView: View {
             if isInspectorVisible {
                 inspector
                     .padding(.vertical, 14)
-                    .padding(.trailing, 14)
+                    .padding(.trailing, Theme.contentPadding)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
-                    .shadow(color: Color.black.opacity(0.08), radius: 18, x: -6, y: 0)
+                    .shadow(color: Theme.shadowColor(0.08), radius: 18, x: -6, y: 0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,7 +87,7 @@ public struct WorkflowCanvasView: View {
 
                     workflowHeader(workflow)
                         .padding(.top, 16)
-                        .padding(.leading, 18)
+                        .padding(.leading, Theme.contentPadding)
                         .allowsHitTesting(false)
 
                     ForEach(workflow.nodes) { node in
@@ -126,8 +126,8 @@ public struct WorkflowCanvasView: View {
                         Spacer()
                         HStack(alignment: .bottom) {
                             minimap(workflow: workflow, canvasSize: proxy.size)
-                                .padding(.leading, 18)
-                                .padding(.bottom, 18)
+                                .padding(.leading, Theme.contentPadding)
+                                .padding(.bottom, Theme.contentPadding)
                             Spacer(minLength: 0)
                         }
                     }
@@ -141,7 +141,7 @@ public struct WorkflowCanvasView: View {
                             Spacer(minLength: 0)
                         }
                         .padding(.trailing, isInspectorVisible ? inspectorToolbarAvoidance : 0)
-                            .padding(.bottom, 18)
+                            .padding(.bottom, Theme.contentPadding)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -342,7 +342,7 @@ public struct WorkflowCanvasView: View {
             .overlay {
                 Circle().stroke(Color.white.opacity(0.92), lineWidth: 1.5)
             }
-            .shadow(color: Color.black.opacity(0.18), radius: 2, x: 0, y: 1)
+            .shadow(color: Theme.shadowColor(0.18), radius: 2, x: 0, y: 1)
             .opacity(0.92)
             .contentShape(Circle().inset(by: -6))
             .gesture(connectionPortGesture(for: node))
@@ -405,7 +405,7 @@ public struct WorkflowCanvasView: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Theme.onPrimary)
                     .frame(width: 13, height: 13)
                     .background(Theme.danger.opacity(0.9), in: Circle())
             }
@@ -418,7 +418,7 @@ public struct WorkflowCanvasView: View {
         .overlay {
             Capsule().stroke(Theme.separator.opacity(0.45), lineWidth: Theme.hairline)
         }
-        .shadow(color: Color.black.opacity(0.12), radius: 3, x: 0, y: 1)
+        .shadow(color: Theme.shadowColor(0.12), radius: 3, x: 0, y: 1)
     }
 
     private func currentEdgeLabel(_ edgeID: String) -> String {

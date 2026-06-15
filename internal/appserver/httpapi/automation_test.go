@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,6 +35,10 @@ func (b *fakeAutomationBackend) AutomationPermissions() []automation.PermissionS
 
 func (b *fakeAutomationBackend) AutomationAudit(int) ([]automation.AuditEntry, error) {
 	return nil, nil
+}
+
+func (b *fakeAutomationBackend) HandleOCRCallback(_ context.Context, _ io.Reader) error {
+	return nil
 }
 
 func TestCreateAutomationPreviewHandlerUsesBackend(t *testing.T) {

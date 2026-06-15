@@ -94,6 +94,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Post("/api/automation/execute", ExecuteAutomationHandler(h))
 	r.Get("/api/automation/permissions", ListAutomationPermissionsHandler(h))
 	r.Get("/api/automation/audit", ListAutomationAuditHandler(h))
+	r.Post("/api/automation/ocr-callback", CreateOCRCallbackHandler(h))
 	r.Get("/api/tools", ListToolsHandler(h))
 	r.Get("/api/tools/audit", ListToolAuditHandler(h))
 	r.Get("/api/tools/{name}", GetToolHandler(h))
@@ -102,6 +103,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	if assetsBackend, ok := h.(AssetBackend); ok {
 		r.Get("/api/assets", ListAssetsHandler(assetsBackend))
 		r.Get("/api/assets/{id}", GetAssetHandler(assetsBackend))
+		r.Delete("/api/assets/{id}", DeleteAssetHandler(assetsBackend))
 		r.Get("/api/asset-sources", ListAssetSourcesHandler(assetsBackend))
 		r.Post("/api/asset-sources", CreateAssetSourceHandler(assetsBackend))
 		r.Delete("/api/asset-sources/{id}", DeleteAssetSourceHandler(assetsBackend))
@@ -109,6 +111,11 @@ func NewRouter(h Handlers) *chi.Mux {
 		r.Post("/api/assets/operation-plans", CreateAssetOperationPlanHandler(assetsBackend))
 		r.Post("/api/assets/operation-plans/{id}/confirm", ConfirmAssetOperationPlanHandler(assetsBackend))
 		r.Post("/api/assets/operation-plans/{id}/execute", ExecuteAssetOperationPlanHandler(assetsBackend))
+	}
+	if resultsBackend, ok := h.(ResultsBackend); ok {
+		r.Get("/api/results", ListResultsHandler(resultsBackend))
+		r.Post("/api/results", CreateResultHandler(resultsBackend))
+		r.Get("/api/results/{id}", GetResultHandler(resultsBackend))
 	}
 	r.Post("/api/process/{pid}/kill", KillProcessHandler(h))
 	r.Get("/api/provider-protocols", ListProviderProtocolsHandler())

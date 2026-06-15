@@ -24,9 +24,22 @@ public struct SettingsView: View {
                 header
                 selectedSection
             }
-            .padding(24)
+            .padding(Theme.contentPadding)
+            .frame(maxWidth: contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: section == .api ? .center : .leading)
         }
         .background(Theme.workspace)
+    }
+
+    private var contentMaxWidth: CGFloat {
+        switch section {
+        case .api:
+            1280
+        case .agentLibrary, .backend:
+            1120
+        default:
+            860
+        }
     }
 
     private var header: some View {

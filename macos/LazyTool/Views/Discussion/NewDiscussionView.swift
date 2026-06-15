@@ -334,21 +334,29 @@ public struct NewDiscussionView: View {
     }
 
     private func selectedPresetAgents(_ preset: DiscussionPreset) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                StatusPill("已选 \(selectedAgentIDs.count)", color: selectedAgentIDs.count >= 2 ? Theme.primary : Theme.warning)
-                Text("默认采用“\(preset.name)”的角色组合，可按本次讨论增删。")
-                    .font(Theme.metadataFont())
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
-                Spacer()
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        StatusPill("已选 \(selectedAgentIDs.count)", color: selectedAgentIDs.count >= 2 ? Theme.primary : Theme.warning)
+                        Text(preset.name)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                    }
+                    Text("按本次讨论增删角色；每个角色沿用默认模型，也可单独调整。")
+                        .font(Theme.metadataFont())
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
                 DiscussionGhostButton(title: "恢复预设", icon: "arrow.counterclockwise") {
                     selectedSystemAgentIDs = Set(preset.agentIDs)
                 }
                 .disabled(selectedSystemAgentIDs == Set(preset.agentIDs))
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 10)], alignment: .leading, spacing: 10) {
                 ForEach(systemAgentChoices(for: preset)) { agent in
                     systemAgentToggle(agent)
                 }
@@ -362,88 +370,33 @@ public struct NewDiscussionView: View {
 
     private func systemAgentToggle(_ agent: SystemAgent, enforceMinimum: Bool) -> some View {
         let isSelected = selectedSystemAgentIDs.contains(agent.id)
-        return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                toggleSystemAgent(agent.id, enforceMinimum: enforceMinimum)
-            } label: {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
-                        .frame(width: 22, height: 22)
-                    AgentAvatarView(
-                        id: agent.id,
-                        name: agent.name,
-                        size: 32,
-                        showsRing: isSelected,
-                        symbol: agent.avatarSymbol,
-                        accentHex: agent.avatarAccent,
-                        backgroundHex: agent.avatarBackground,
-                        imageDataURL: agent.avatarImage
-                    )
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(agent.name)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.textPrimary)
-                                .lineLimit(1)
-                            StatusPill(categoryLabel(agent.category), color: Theme.textTertiary)
-                        }
-                        Text(agent.role)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isSelected {
-                agentModelControls(for: agent)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: isSelected ? 128 : 74, alignment: .topLeading)
-        .background(isSelected ? Theme.primarySoft.opacity(0.64) : Theme.raisedBackground)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .stroke(isSelected ? Theme.primary.opacity(0.2) : Theme.separator, lineWidth: Theme.hairline)
-        }
-    }
-
-    private func agentModelControls(for agent: SystemAgent) -> some View {
         let draft = agentModelDraft(for: agent)
         let models = modelChoices(for: draft.provider)
-        return HStack(spacing: 8) {
-            LTActionMenu(
-                draft.provider.isEmpty ? "Provider: 未配置" : "Provider: \(providerDisplayName(draft.provider))",
-                icon: "network",
-                width: 180,
-                actions: configuredProviders.map { provider in
-                    LTMenuAction(providerDisplayName(provider.name)) {
-                        selectAgentProvider(agentID: agent.id, provider: provider)
-                    }
+        return SystemAgentChoiceCard(
+            agent: agent,
+            isSelected: isSelected,
+            category: categoryLabel(agent.category),
+            providerTitle: draft.provider.isEmpty ? "Provider 未配置" : providerDisplayName(draft.provider),
+            modelTitle: draft.model.isEmpty ? "模型未配置" : draft.model,
+            providerActions: configuredProviders.map { provider in
+                LTMenuAction(providerDisplayName(provider.name)) {
+                    selectAgentProvider(agentID: agent.id, provider: provider)
                 }
-            )
-            LTActionMenu(
-                draft.model.isEmpty ? "模型: 未配置" : "模型: \(draft.model)",
-                icon: "cpu",
-                width: 200,
-                actions: models.map { model in
-                    LTMenuAction(model) {
-                        updateAgentModel(agentID: agent.id, model: model)
-                    }
+            },
+            modelActions: models.map { model in
+                LTMenuAction(model) {
+                    updateAgentModel(agentID: agent.id, model: model)
                 }
-            )
-            .disabled(draft.provider.isEmpty || models.isEmpty)
-            DiscussionIconButton(icon: "antenna.radiowaves.left.and.right", help: "拉取模型") {
+            },
+            isModelDisabled: draft.provider.isEmpty || models.isEmpty,
+            isRefreshingModels: loadingModelProviders.contains(draft.provider),
+            onToggle: {
+                toggleSystemAgent(agent.id, enforceMinimum: enforceMinimum)
+            },
+            onRefreshModels: {
                 Task { await loadModels(for: draft.provider) }
             }
-            .disabled(draft.provider.isEmpty || loadingModelProviders.contains(draft.provider))
-        }
+        )
     }
 
     @MainActor
@@ -827,6 +780,186 @@ private struct DiscussionAgentModelDraft: Equatable {
     var model: String
 }
 
+private struct SystemAgentChoiceCard: View {
+    let agent: SystemAgent
+    let isSelected: Bool
+    let category: String
+    let providerTitle: String
+    let modelTitle: String
+    let providerActions: [LTMenuAction]
+    let modelActions: [LTMenuAction]
+    let isModelDisabled: Bool
+    let isRefreshingModels: Bool
+    let onToggle: () -> Void
+    let onRefreshModels: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            headerRow
+            bottomRow
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading)
+        .background(isSelected ? Theme.primarySoft.opacity(0.28) : Theme.raisedBackground.opacity(0.72))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(isSelected ? Theme.primary.opacity(0.32) : Theme.separator.opacity(0.72), lineWidth: Theme.hairline)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture {
+            onToggle()
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: 11) {
+            selectionMark
+            AgentAvatarView(
+                id: agent.id,
+                name: agent.name,
+                size: 36,
+                showsRing: isSelected,
+                symbol: agent.avatarSymbol,
+                accentHex: agent.avatarAccent,
+                backgroundHex: agent.avatarBackground,
+                imageDataURL: agent.avatarImage
+            )
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 7) {
+                    Text(agent.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
+                        .lineLimit(1)
+                    Text(category)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isSelected ? Theme.primary : Theme.textTertiary)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(isSelected ? Theme.primarySoft : Theme.hoverBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                Text(agent.role)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var selectionMark: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? Theme.primary : Color.clear)
+                .frame(width: 18, height: 18)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .stroke(isSelected ? Theme.primary : Theme.textTertiary.opacity(0.72), lineWidth: 1.4)
+                }
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 24, height: 24)
+    }
+
+    @ViewBuilder
+    private var bottomRow: some View {
+        if isSelected {
+            modelConfigRow
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("点击卡片加入本次讨论")
+                    .font(.system(size: 11, weight: .medium))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Theme.textTertiary)
+            .padding(.leading, 35)
+            .frame(height: 32)
+        }
+    }
+
+    private var modelConfigRow: some View {
+        HStack(spacing: 8) {
+            CompactAgentMenu(
+                title: providerTitle,
+                icon: "network",
+                width: 138,
+                actions: providerActions
+            )
+            CompactAgentMenu(
+                title: modelTitle,
+                icon: "cpu",
+                width: 170,
+                actions: modelActions
+            )
+            .disabled(isModelDisabled)
+            DiscussionIconButton(
+                icon: isRefreshingModels ? "arrow.triangle.2.circlepath" : "antenna.radiowaves.left.and.right",
+                help: "拉取模型",
+                style: .normal,
+                action: onRefreshModels
+            )
+            .disabled(isModelDisabled || isRefreshingModels)
+        }
+        .padding(.leading, 35)
+        .frame(height: 32)
+    }
+}
+
+private struct CompactAgentMenu: View {
+    let title: String
+    let icon: String
+    let width: CGFloat
+    let actions: [LTMenuAction]
+
+    var body: some View {
+        Menu {
+            ForEach(actions) { item in
+                Button {
+                    guard item.isEnabled else { return }
+                    item.action()
+                } label: {
+                    if let itemIcon = item.icon {
+                        Label(item.title, systemImage: itemIcon)
+                    } else {
+                        Text(item.title)
+                    }
+                }
+                .disabled(!item.isEnabled)
+            }
+        } label: {
+            Label {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } icon: {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Theme.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(width: width, height: 30)
+            .background(Theme.panelBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
+            }
+        }
+        .buttonStyle(.plain)
+        .menuStyle(.borderlessButton)
+    }
+}
+
 private struct DiscussionRoleEditor: View {
     @Binding var draft: DiscussionRoleDraft
     let providers: [LLMProviderInfo]
@@ -1163,20 +1296,57 @@ private struct DiscussionGhostButton: View {
 }
 
 private struct DiscussionIconButton: View {
+    enum Style {
+        case normal
+        case danger
+    }
+
     let icon: String
     let help: String
+    var style: Style = .danger
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.danger)
+                .foregroundStyle(foregroundColor)
                 .frame(width: 32, height: 32)
-                .background(Theme.danger.opacity(0.08))
+                .background(backgroundColor)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(borderColor, lineWidth: Theme.hairline)
+                }
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+
+    private var foregroundColor: Color {
+        switch style {
+        case .normal:
+            Theme.textSecondary
+        case .danger:
+            Theme.danger
+        }
+    }
+
+    private var backgroundColor: Color {
+        switch style {
+        case .normal:
+            Theme.hoverBackground
+        case .danger:
+            Theme.danger.opacity(0.08)
+        }
+    }
+
+    private var borderColor: Color {
+        switch style {
+        case .normal:
+            Theme.separator
+        case .danger:
+            Color.clear
+        }
     }
 }

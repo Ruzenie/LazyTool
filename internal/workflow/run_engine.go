@@ -12,6 +12,7 @@ import (
 type RunEngine struct {
 	store     *RunStore
 	executors ExecutorRegistry
+	capture   OutputCaptureFunc
 	// maxParallel bounds how many nodes may execute concurrently. A value <= 1
 	// keeps the original deterministic sequential traversal; values > 1 enable the
 	// concurrent scheduler that runs independent ready nodes in parallel.
@@ -30,7 +31,19 @@ func NewRunEngine(store *RunStore, executors ExecutorRegistry) *RunEngine {
 // RunEngineOptions tunes engine behavior. MaxParallel <= 1 preserves the
 // sequential scheduler; higher values cap concurrent node execution.
 type RunEngineOptions struct {
-	MaxParallel int
+	MaxParallel   int
+	OutputCapture OutputCaptureFunc
+}
+
+type OutputCaptureFunc func(ctx context.Context, req OutputCaptureRequest) OutputRef
+
+type OutputCaptureRequest struct {
+	RunID      string
+	WorkflowID string
+	Node       Node
+	Port       Port
+	Value      any
+	Output     map[string]any
 }
 
 func NewRunEngineWithOptions(store *RunStore, executors ExecutorRegistry, opts RunEngineOptions) *RunEngine {
@@ -47,6 +60,7 @@ func NewRunEngineWithOptions(store *RunStore, executors ExecutorRegistry, opts R
 	return &RunEngine{
 		store:       store,
 		executors:   registry,
+		capture:     opts.OutputCapture,
 		maxParallel: maxParallel,
 	}
 }
@@ -536,6 +550,33 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 	// from that snapshot.
 	execContext := e.snapshotContext(workflowContext)
 	input := renderNodeInput(node, execContext)
+	if err := validateNodeInputPorts(node, input); err != nil {
+		startedAt := time.Now().UTC()
+		e.store.UpdateNode(runID, node.ID, func(runNode *RunNode) {
+			runNode.Status = RunNodeStatusRunning
+			runNode.Input = input
+			runNode.Output = nil
+			runNode.Error = ""
+			runNode.ExternalRef = nil
+			runNode.StartedAt = &startedAt
+			runNode.CompletedAt = nil
+			runNode.DurationMS = 0
+		})
+		e.writeNodeContext(workflowContext, node.ID, RunNodeStatusRunning, nil)
+		e.store.AppendEvent(runID, RunEvent{
+			Type:   RunEventNodeStarted,
+			NodeID: node.ID,
+			Payload: map[string]any{
+				"type": string(node.Type),
+			},
+		})
+		e.store.AppendEvent(runID, RunEvent{
+			Type:    RunEventNodeInput,
+			NodeID:  node.ID,
+			Payload: copyAnyMap(input),
+		})
+		return nil, err
+	}
 	startedAt := time.Now().UTC()
 	e.store.UpdateNode(runID, node.ID, func(runNode *RunNode) {
 		runNode.Status = RunNodeStatusRunning
@@ -651,11 +692,13 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 	completedAt := time.Now().UTC()
 	durationMS := completedAt.Sub(startedAt).Milliseconds()
 	outputMap := map[string]any(output)
+	outputRefs := e.captureNodeOutputs(ctx, runID, e.workflowIDForRun(runID), node, outputMap)
 	e.store.UpdateNode(runID, node.ID, func(runNode *RunNode) {
 		runNode.Status = RunNodeStatusSucceeded
 		runNode.Output = copyAnyMap(outputMap)
 		runNode.Error = ""
 		runNode.ExternalRef = externalRefsFromOutput(output)
+		runNode.OutputRefs = outputRefs
 		runNode.CompletedAt = &completedAt
 		runNode.DurationMS = durationMS
 	})
@@ -673,6 +716,52 @@ func (e *RunEngine) executeNode(ctx context.Context, runID string, node Node, wo
 	})
 	e.writeNodeContext(workflowContext, node.ID, RunNodeStatusSucceeded, outputMap)
 	return output, nil
+}
+
+func (e *RunEngine) workflowIDForRun(runID string) string {
+	if e == nil || e.store == nil {
+		return ""
+	}
+	run, ok := e.store.GetRun(runID)
+	if !ok {
+		return ""
+	}
+	return run.WorkflowID
+}
+
+func (e *RunEngine) captureNodeOutputs(ctx context.Context, runID, workflowID string, node Node, output map[string]any) []OutputRef {
+	if e.capture == nil || len(node.OutputPorts) == 0 {
+		return nil
+	}
+	refs := make([]OutputRef, 0, len(node.OutputPorts))
+	for _, port := range node.OutputPorts {
+		value, ok := output[port.ID]
+		if !ok || inputValueEmpty(value) {
+			if port.Required {
+				refs = append(refs, OutputRef{PortID: port.ID, Type: port.Type, Status: OutputCaptureSkipped, Error: "output value is empty"})
+			}
+			continue
+		}
+		ref := e.capture(ctx, OutputCaptureRequest{
+			RunID:      runID,
+			Node:       node,
+			WorkflowID: workflowID,
+			Port:       port,
+			Value:      value,
+			Output:     copyAnyMap(output),
+		})
+		if ref.PortID == "" {
+			ref.PortID = port.ID
+		}
+		if ref.Type == "" {
+			ref.Type = port.Type
+		}
+		if ref.Status == "" {
+			ref.Status = OutputCaptureSkipped
+		}
+		refs = append(refs, ref)
+	}
+	return refs
 }
 
 func waitErrorFrom(err error) (WaitError, bool) {
@@ -1052,6 +1141,35 @@ func (e *RunEngine) cancelRun(runID string, err error) {
 
 func renderNodeInput(node Node, workflowContext map[string]any) map[string]any {
 	return renderAnyMap(copyAnyMap(node.Config), workflowContext)
+}
+
+func validateNodeInputPorts(node Node, input map[string]any) error {
+	for _, port := range node.InputPorts {
+		if !port.Required {
+			continue
+		}
+		value, ok := input[port.ID]
+		if !ok || inputValueEmpty(value) {
+			return fmt.Errorf("node %q required input %q is missing", node.ID, port.ID)
+		}
+	}
+	return nil
+}
+
+func inputValueEmpty(value any) bool {
+	if value == nil {
+		return true
+	}
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		return len(typed) == 0
+	case map[string]any:
+		return len(typed) == 0
+	default:
+		return false
+	}
 }
 
 func renderAnyMap(values map[string]any, workflowContext map[string]any) map[string]any {

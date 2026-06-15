@@ -187,6 +187,23 @@ public final class AssetViewModel {
     }
 
     @MainActor
+    public func deleteAsset(id: String) async {
+        do {
+            try await apiClient.deleteAsset(id: id)
+            assets.removeAll { $0.id == id }
+            if selectedAssetID == id {
+                selectedAssetID = assets.first?.id
+                selectedAssetDetail = nil
+            }
+            await loadAssets()
+            await loadSelectedAssetDetail()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
     public func scanSource(id: String) async {
         guard !isScanningSource else { return }
         isScanningSource = true

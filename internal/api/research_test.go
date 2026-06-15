@@ -3271,7 +3271,7 @@ func TestServerWebSearchProviderAddsOpenAIWebSearchForGPTModel(t *testing.T) {
 				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
 			},
 		},
-		researchCache: NewResearchTTLCache(time.Minute),
+		research: researchCaches{fetch: NewResearchTTLCache(time.Minute)},
 	}
 
 	provider := server.webSearchProvider()
@@ -3302,7 +3302,7 @@ func TestServerWebSearchProviderKeepsDefaultProvidersWhenAddingOpenAIWebSearch(t
 			},
 			Agent: config.AgentConfig{Provider: "relay", Model: "gpt-5"},
 		},
-		researchCache: NewResearchTTLCache(time.Minute),
+		research: researchCaches{fetch: NewResearchTTLCache(time.Minute)},
 	}
 
 	provider := server.webSearchProvider()
@@ -3341,7 +3341,7 @@ func TestServerWebSearchProviderSkipsOpenAIWebSearchForNonGPTModel(t *testing.T)
 				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
 			},
 		},
-		researchCache: NewResearchTTLCache(time.Minute),
+		research: researchCaches{fetch: NewResearchTTLCache(time.Minute)},
 	}
 
 	provider := server.webSearchProvider()
@@ -3375,7 +3375,7 @@ func TestServerWebSearchProviderAddsDeepSeekWebSearchForDeepSeekOpenAIConfig(t *
 				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
 			},
 		},
-		researchCache: NewResearchTTLCache(time.Minute),
+		research: researchCaches{fetch: NewResearchTTLCache(time.Minute)},
 	}
 
 	provider := server.webSearchProvider()
@@ -3420,7 +3420,7 @@ func TestServerWebSearchProviderSkipsOpenAIWebSearchWithoutKey(t *testing.T) {
 				WebSearch: config.ResearchWebSearchConfig{Providers: []string{"bing", "duckduckgo"}},
 			},
 		},
-		researchCache: NewResearchTTLCache(time.Minute),
+		research: researchCaches{fetch: NewResearchTTLCache(time.Minute)},
 	}
 
 	provider := server.webSearchProvider()

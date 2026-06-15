@@ -44,6 +44,53 @@ public struct WorkflowPosition: Codable, Equatable {
     }
 }
 
+public enum WorkflowIOType: String, Codable, Equatable, CaseIterable {
+    case text
+    case report
+    case json
+    case image
+    case file
+    case folder
+    case asset
+    case assetList = "asset_list"
+    case url
+}
+
+public struct WorkflowPort: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var type: WorkflowIOType
+    public var required: Bool
+    public var description: String
+
+    public init(
+        id: String,
+        name: String = "",
+        type: WorkflowIOType,
+        required: Bool = false,
+        description: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.required = required
+        self.description = description
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, type, required, description
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        type = try container.decode(WorkflowIOType.self, forKey: .type)
+        required = try container.decodeIfPresent(Bool.self, forKey: .required) ?? false
+        description = try container.decodeIfPresent(String.self, forKey: .description) ?? ""
+    }
+}
+
 public struct WorkflowNode: Codable, Equatable, Identifiable {
     public var id: String
     public var type: WorkflowNodeType
@@ -52,6 +99,8 @@ public struct WorkflowNode: Codable, Equatable, Identifiable {
     public var position: WorkflowPosition
     public var status: WorkflowNodeStatus
     public var config: [String: JSONValue]
+    public var inputPorts: [WorkflowPort]
+    public var outputPorts: [WorkflowPort]
 
     public init(
         id: String,
@@ -60,7 +109,9 @@ public struct WorkflowNode: Codable, Equatable, Identifiable {
         summary: String = "",
         position: WorkflowPosition,
         status: WorkflowNodeStatus,
-        config: [String: JSONValue] = [:]
+        config: [String: JSONValue] = [:],
+        inputPorts: [WorkflowPort] = [],
+        outputPorts: [WorkflowPort] = []
     ) {
         self.id = id
         self.type = type
@@ -69,10 +120,14 @@ public struct WorkflowNode: Codable, Equatable, Identifiable {
         self.position = position
         self.status = status
         self.config = config
+        self.inputPorts = inputPorts
+        self.outputPorts = outputPorts
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, type, title, summary, position, status, config
+        case inputPorts = "input_ports"
+        case outputPorts = "output_ports"
     }
 
     public init(from decoder: Decoder) throws {
@@ -84,6 +139,8 @@ public struct WorkflowNode: Codable, Equatable, Identifiable {
         position = try container.decode(WorkflowPosition.self, forKey: .position)
         status = try container.decode(WorkflowNodeStatus.self, forKey: .status)
         config = try container.decodeIfPresent([String: JSONValue].self, forKey: .config) ?? [:]
+        inputPorts = try container.decodeIfPresent([WorkflowPort].self, forKey: .inputPorts) ?? []
+        outputPorts = try container.decodeIfPresent([WorkflowPort].self, forKey: .outputPorts) ?? []
     }
 }
 
@@ -249,6 +306,7 @@ public struct WorkflowRunNode: Codable, Equatable, Identifiable {
     public let logs: [String]
     public let error: String?
     public let externalRef: [String: String]
+    public let outputRefs: [WorkflowOutputRef]
     public let startedAt: Date?
     public let completedAt: Date?
     public let durationMS: Int64?
@@ -272,6 +330,7 @@ public struct WorkflowRunNode: Codable, Equatable, Identifiable {
         case runID = "run_id"
         case nodeID = "node_id"
         case externalRef = "external_ref"
+        case outputRefs = "output_refs"
         case startedAt = "started_at"
         case completedAt = "completed_at"
         case durationMS = "duration_ms"
@@ -289,9 +348,48 @@ public struct WorkflowRunNode: Codable, Equatable, Identifiable {
         logs = try container.decodeIfPresent([String].self, forKey: .logs) ?? []
         error = try container.decodeIfPresent(String.self, forKey: .error)
         externalRef = try container.decodeIfPresent([String: String].self, forKey: .externalRef) ?? [:]
+        outputRefs = try container.decodeIfPresent([WorkflowOutputRef].self, forKey: .outputRefs) ?? []
         startedAt = try container.decodeIfPresent(Date.self, forKey: .startedAt)
         completedAt = try container.decodeIfPresent(Date.self, forKey: .completedAt)
         durationMS = try container.decodeIfPresent(Int64.self, forKey: .durationMS)
+    }
+}
+
+public enum WorkflowOutputCaptureStatus: String, Codable, Equatable {
+    case stored
+    case skipped
+    case failed
+}
+
+public struct WorkflowOutputRef: Codable, Equatable, Identifiable {
+    public let portID: String
+    public let type: WorkflowIOType
+    public let status: WorkflowOutputCaptureStatus
+    public let assetID: String?
+    public let resultID: String?
+    public let uri: String?
+    public let error: String?
+
+    public var id: String { portID.isEmpty ? "\(type.rawValue)-\(assetID ?? resultID ?? uri ?? status.rawValue)" : portID }
+
+    private enum CodingKeys: String, CodingKey {
+        case portID = "port_id"
+        case type, status
+        case assetID = "asset_id"
+        case resultID = "result_id"
+        case uri
+        case error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        portID = try container.decodeIfPresent(String.self, forKey: .portID) ?? ""
+        type = try container.decode(WorkflowIOType.self, forKey: .type)
+        status = try container.decode(WorkflowOutputCaptureStatus.self, forKey: .status)
+        assetID = try container.decodeIfPresent(String.self, forKey: .assetID)
+        resultID = try container.decodeIfPresent(String.self, forKey: .resultID)
+        uri = try container.decodeIfPresent(String.self, forKey: .uri)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
     }
 }
 

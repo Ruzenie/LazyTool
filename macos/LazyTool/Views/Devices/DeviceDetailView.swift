@@ -26,7 +26,7 @@ public struct DeviceDetailView: View {
                 appsSection
                 processesSection
             }
-            .padding(24)
+            .padding(Theme.contentPadding)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)

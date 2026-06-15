@@ -6,29 +6,24 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/ruzenie/lazy-tool/internal/agentapi"
+	"github.com/ruzenie/lazy-tool/internal/config"
+	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"html"
 	"io"
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
-
-	"github.com/google/uuid"
-	"github.com/ruzenie/lazy-tool/internal/config"
-	"github.com/ruzenie/lazy-tool/internal/researchrun"
 )
 
 type ResearchPlan struct {
@@ -37,20 +32,17 @@ type ResearchPlan struct {
 	Queries   []ResearchPlanQuery `json:"queries"`
 	Budget    researchrun.Budget  `json:"budget"`
 }
-
 type ResearchPlanQuery struct {
 	ID         string `json:"id"`
 	Text       string `json:"text"`
 	SourceHint string `json:"source_hint,omitempty"`
 }
-
 type llmResearchPlan struct {
 	Goal         string            `json:"goal"`
 	Questions    []string          `json:"questions"`
 	Queries      []json.RawMessage `json:"queries"`
 	EnglishQuery string            `json:"english_query"`
 }
-
 type ResearchEvidence struct {
 	ID              string   `json:"id"`
 	URL             string   `json:"url"`
@@ -68,7 +60,6 @@ type ResearchEvidence struct {
 	CitationID      int      `json:"citation_id,omitempty"`
 	Content         string   `json:"-"`
 }
-
 type ResearchConflictReport struct {
 	Status            string   `json:"status"`
 	AgreementCount    int      `json:"agreement_count"`
@@ -80,7 +71,6 @@ type ResearchConflictReport struct {
 	ConflictingClaims []string `json:"conflicting_claims,omitempty"`
 	Notes             []string `json:"notes,omitempty"`
 }
-
 type ResearchVerificationReport struct {
 	Status                string   `json:"status"`
 	SupportedClaims       int      `json:"supported_claims"`
@@ -96,570 +86,40 @@ type ResearchVerificationReport struct {
 	WeakClaimTexts        []string `json:"weak_claim_texts,omitempty"`
 	Notes                 []string `json:"notes,omitempty"`
 }
-
 type ResearchEvidenceQuality struct {
 	Reason            string
 	ContentLength     int
 	MatchedQueryTerms int
 }
-
 type ResearchSourcePolicyDecision struct {
 	Allowed bool
 	Reason  string
 }
-
 type ResearchCitationPolicyReport struct {
 	InvalidCitations []int
 	UnusedCitations  []int
 	Notes            []string
 }
-
-type ResearchRunStore struct {
-	mu      sync.RWMutex
-	runs    map[string]*researchRunState
-	counter uint64
-	path    string
-}
-
-type researchRunState struct {
-	run      researchrun.Run
-	events   []researchrun.Event
-	done     chan struct{}
-	cancel   context.CancelFunc
-	cancelMu sync.Mutex
-}
-
-func NewResearchRunStore() *ResearchRunStore {
-	return &ResearchRunStore{runs: map[string]*researchRunState{}}
-}
-
-func NewPersistentResearchRunStore(path string) (*ResearchRunStore, error) {
-	store := NewResearchRunStore()
-	store.path = strings.TrimSpace(path)
-	if store.path == "" {
-		return store, nil
-	}
-	data, err := os.ReadFile(store.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return store, nil
-		}
-		return nil, err
-	}
-	var snapshot researchRunStoreSnapshot
-	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return nil, err
-	}
-	maxSequence := snapshot.Counter
-	now := time.Now().UTC()
-	for _, item := range snapshot.Runs {
-		run := item.Run
-		if strings.TrimSpace(run.ID) == "" {
-			continue
-		}
-		events := append([]researchrun.Event(nil), item.Events...)
-		for _, event := range events {
-			if event.Sequence > maxSequence {
-				maxSequence = event.Sequence
-			}
-		}
-		done := researchRunHasTerminalEvent(events)
-		if !done {
-			maxSequence++
-			run.Status = researchrun.StatusError
-			run.CompletedAt = &now
-			run.Summary = "联网研究已中断：服务重启后无法继续未完成的联网搜索。"
-			events = append(events, researchrun.Event{
-				ID:        "evt-" + uuid.NewString(),
-				RunID:     run.ID,
-				Type:      "research.error",
-				CreatedAt: now,
-				Sequence:  maxSequence,
-				Payload: map[string]any{
-					"error":   "research interrupted by server restart",
-					"reason":  "server_restart",
-					"summary": run.Summary,
-					"stats":   researchStatsPayload(run.Stats),
-				},
-			})
-			done = true
-		}
-		state := &researchRunState{
-			run:    run,
-			events: events,
-			done:   make(chan struct{}),
-		}
-		if done {
-			close(state.done)
-		}
-		store.runs[run.ID] = state
-	}
-	atomic.StoreUint64(&store.counter, maxSequence)
-	_ = store.saveLocked()
-	return store, nil
-}
-
-type researchRunStoreSnapshot struct {
-	Counter uint64                       `json:"counter"`
-	Runs    []persistentResearchRunState `json:"runs"`
-}
-
-type persistentResearchRunState struct {
-	Run    researchrun.Run     `json:"run"`
-	Events []researchrun.Event `json:"events"`
-}
-
-func (s *ResearchRunStore) Create(req researchrun.CreateRequest) researchrun.Run {
-	now := time.Now().UTC()
-	run := researchrun.Run{
-		ID:        "research-run-" + uuid.NewString(),
-		SessionID: strings.TrimSpace(req.SessionID),
-		MessageID: strings.TrimSpace(req.MessageID),
-		Query:     strings.TrimSpace(req.Query),
-		Status:    researchrun.StatusQueued,
-		Mode:      "network_research",
-		StartedAt: now,
-	}
-	state := &researchRunState{
-		run:    run,
-		events: []researchrun.Event{},
-		done:   make(chan struct{}),
-	}
-	s.mu.Lock()
-	s.runs[run.ID] = state
-	_ = s.saveLocked()
-	s.mu.Unlock()
-	return run
-}
-
-func (s *ResearchRunStore) SetCancel(runID string, cancel context.CancelFunc) {
-	state := s.state(runID)
-	if state == nil {
-		return
-	}
-	state.cancelMu.Lock()
-	state.cancel = cancel
-	state.cancelMu.Unlock()
-}
-
-func (s *ResearchRunStore) Cancel(runID string) bool {
-	state := s.state(runID)
-	if state == nil {
-		return false
-	}
-	state.cancelMu.Lock()
-	cancel := state.cancel
-	state.cancelMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return true
-}
-
-func (s *ResearchRunStore) Get(runID string) (researchrun.Run, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	state, ok := s.runs[runID]
-	if !ok {
-		return researchrun.Run{}, false
-	}
-	return state.run, true
-}
-
-func (s *ResearchRunStore) Events(runID string) ([]researchrun.Event, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	state, ok := s.runs[runID]
-	if !ok {
-		return nil, false
-	}
-	events := append([]researchrun.Event(nil), state.events...)
-	return events, true
-}
-
-func (s *ResearchRunStore) Wait(runID string, after uint64, ctx context.Context) ([]researchrun.Event, bool) {
-	state := s.state(runID)
-	if state == nil {
-		return nil, false
-	}
-	for {
-		events, ok := s.EventsAfter(runID, after)
-		if !ok {
-			return nil, false
-		}
-		if len(events) > 0 {
-			return events, true
-		}
-		select {
-		case <-ctx.Done():
-			return nil, true
-		case <-state.done:
-			events, ok := s.EventsAfter(runID, after)
-			return events, ok
-		case <-time.After(120 * time.Millisecond):
-		}
-	}
-}
-
-func (s *ResearchRunStore) EventsAfter(runID string, after uint64) ([]researchrun.Event, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	state, ok := s.runs[runID]
-	if !ok {
-		return nil, false
-	}
-	out := []researchrun.Event{}
-	for _, event := range state.events {
-		if event.Sequence > after {
-			out = append(out, event)
-		}
-	}
-	return out, true
-}
-
-func (s *ResearchRunStore) Append(runID, eventType string, payload map[string]any) researchrun.Event {
-	event := researchrun.Event{
-		ID:        "evt-" + uuid.NewString(),
-		RunID:     runID,
-		Type:      eventType,
-		CreatedAt: time.Now().UTC(),
-		Sequence:  atomic.AddUint64(&s.counter, 1),
-		Payload:   payload,
-	}
-	s.mu.Lock()
-	if state, ok := s.runs[runID]; ok {
-		state.events = append(state.events, event)
-		_ = s.saveLocked()
-	}
-	s.mu.Unlock()
-	return event
-}
-
-func (s *ResearchRunStore) Update(runID string, update func(*researchrun.Run)) {
-	s.mu.Lock()
-	if state, ok := s.runs[runID]; ok {
-		update(&state.run)
-		_ = s.saveLocked()
-	}
-	s.mu.Unlock()
-}
-
-func (s *ResearchRunStore) Finish(runID string) {
-	state := s.state(runID)
-	if state == nil {
-		return
-	}
-	select {
-	case <-state.done:
-	default:
-		close(state.done)
-	}
-}
-
-func (s *ResearchRunStore) state(runID string) *researchRunState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.runs[runID]
-}
-
-func (s *ResearchRunStore) saveLocked() error {
-	if strings.TrimSpace(s.path) == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
-	snapshot := researchRunStoreSnapshot{
-		Counter: atomic.LoadUint64(&s.counter),
-		Runs:    make([]persistentResearchRunState, 0, len(s.runs)),
-	}
-	for _, state := range s.runs {
-		snapshot.Runs = append(snapshot.Runs, persistentResearchRunState{
-			Run:    state.run,
-			Events: append([]researchrun.Event(nil), state.events...),
-		})
-	}
-	sort.SliceStable(snapshot.Runs, func(i, j int) bool {
-		return snapshot.Runs[i].Run.StartedAt.After(snapshot.Runs[j].Run.StartedAt)
-	})
-	data, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
-}
-
-func researchRunHasTerminalEvent(events []researchrun.Event) bool {
-	for _, event := range events {
-		if researchRunEventIsTerminal(event.Type) {
-			return true
-		}
-	}
-	return false
-}
-
-func researchRunEventIsTerminal(eventType string) bool {
-	return eventType == "research.done" || eventType == "research.cancelled" || eventType == "research.error"
-}
-
 type webSearchProvider interface {
 	Search(ctx context.Context, query string, limit int) ([]webSearchResult, error)
 }
-
 type webFetcherClient interface {
 	Fetch(ctx context.Context, rawURL string) (fetchedDocument, error)
-}
-
-type ResearchTTLCache struct {
-	mu     sync.RWMutex
-	ttl    time.Duration
-	now    func() time.Time
-	search map[string]researchSearchCacheEntry
-	fetch  map[string]researchFetchCacheEntry
-}
-
-type researchSearchCacheEntry struct {
-	createdAt time.Time
-	results   []webSearchResult
-}
-
-type researchFetchCacheEntry struct {
-	createdAt time.Time
-	doc       fetchedDocument
-}
-
-func NewResearchTTLCache(ttl time.Duration) *ResearchTTLCache {
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
-	return &ResearchTTLCache{
-		ttl:    ttl,
-		now:    time.Now,
-		search: map[string]researchSearchCacheEntry{},
-		fetch:  map[string]researchFetchCacheEntry{},
-	}
-}
-
-func (c *ResearchTTLCache) GetSearch(query string, limit int) ([]webSearchResult, bool) {
-	if c == nil {
-		return nil, false
-	}
-	key := researchSearchCacheKey(query, limit)
-	if key == "" {
-		return nil, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.search[key]
-	if !ok || c.expiredLocked(entry.createdAt) {
-		if ok {
-			delete(c.search, key)
-		}
-		return nil, false
-	}
-	return cloneWebSearchResults(entry.results), true
-}
-
-func (c *ResearchTTLCache) SetSearch(query string, limit int, results []webSearchResult) {
-	if c == nil {
-		return
-	}
-	key := researchSearchCacheKey(query, limit)
-	if key == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.search[key] = researchSearchCacheEntry{
-		createdAt: c.nowUTCLocked(),
-		results:   cloneWebSearchResults(results),
-	}
-}
-
-func (c *ResearchTTLCache) GetFetch(rawURL string) (fetchedDocument, bool) {
-	if c == nil {
-		return fetchedDocument{}, false
-	}
-	key := researchFetchCacheKey(rawURL)
-	if key == "" {
-		return fetchedDocument{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.fetch[key]
-	if !ok || c.expiredLocked(entry.createdAt) {
-		if ok {
-			delete(c.fetch, key)
-		}
-		return fetchedDocument{}, false
-	}
-	return entry.doc, true
-}
-
-func (c *ResearchTTLCache) SetFetch(rawURL string, doc fetchedDocument) {
-	if c == nil {
-		return
-	}
-	key := researchFetchCacheKey(rawURL)
-	if key == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.fetch[key] = researchFetchCacheEntry{
-		createdAt: c.nowUTCLocked(),
-		doc:       doc,
-	}
-}
-
-func (c *ResearchTTLCache) expiredLocked(createdAt time.Time) bool {
-	return c.nowUTCLocked().Sub(createdAt) > c.ttl
-}
-
-func (c *ResearchTTLCache) nowUTCLocked() time.Time {
-	if c.now != nil {
-		return c.now().UTC()
-	}
-	return time.Now().UTC()
-}
-
-func researchSearchCacheKey(query string, limit int) string {
-	query = strings.ToLower(strings.Join(strings.Fields(query), " "))
-	if query == "" {
-		return ""
-	}
-	if limit <= 0 {
-		limit = 5
-	}
-	return query + "\x00" + strconv.Itoa(limit)
-}
-
-func researchFetchCacheKey(rawURL string) string {
-	key := normalizeURLForDedup(rawURL)
-	if key != "" {
-		return key
-	}
-	return strings.ToLower(strings.TrimSpace(rawURL))
 }
 
 func cloneWebSearchResults(results []webSearchResult) []webSearchResult {
 	return append([]webSearchResult(nil), results...)
 }
 
-type cachedResearchProvider struct {
-	inner webSearchProvider
-	cache *ResearchTTLCache
-}
-
-func (p cachedResearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if results, ok := p.cache.GetSearch(query, limit); ok {
-		return results, nil
-	}
-	results, err := p.inner.Search(ctx, query, limit)
-	if err != nil {
-		return nil, err
-	}
-	p.cache.SetSearch(query, limit, results)
-	return cloneWebSearchResults(results), nil
-}
-
-type cachedResearchFetcher struct {
-	inner webFetcherClient
-	cache *ResearchTTLCache
-}
-
-func (f cachedResearchFetcher) Fetch(ctx context.Context, rawURL string) (fetchedDocument, error) {
-	if doc, ok := f.cache.GetFetch(rawURL); ok {
-		return doc, nil
-	}
-	doc, err := f.inner.Fetch(ctx, rawURL)
-	if err != nil {
-		return fetchedDocument{}, err
-	}
-	f.cache.SetFetch(rawURL, doc)
-	return doc, nil
-}
-
 type browserRenderClient interface {
 	Render(ctx context.Context, rawURL string) (renderedPage, error)
 }
-
 type webSearchResult struct {
 	Title     string
 	URL       string
 	Snippet   string
 	Providers []string
 }
-
-type duckDuckGoHTMLProvider struct {
-	client *http.Client
-}
-
-type bingHTMLProvider struct {
-	client *http.Client
-}
-
-type wikipediaProvider struct {
-	client   *http.Client
-	endpoint string
-	language string
-}
-
-type stackExchangeProvider struct {
-	client   *http.Client
-	endpoint string
-	site     string
-}
-
-type hackerNewsAlgoliaProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type semanticScholarProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type openAlexProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type crossrefProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type europePMCProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type gitLabProjectProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type npmPackageProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type cratesPackageProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type mavenCentralProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
 type openAIWebSearchProvider struct {
 	client          *http.Client
 	baseURL         string
@@ -667,7 +127,6 @@ type openAIWebSearchProvider struct {
 	model           string
 	capabilityCache *openAIWebSearchCapabilityCache
 }
-
 type deepSeekWebSearchProvider struct {
 	client          *http.Client
 	baseURL         string
@@ -675,7 +134,6 @@ type deepSeekWebSearchProvider struct {
 	model           string
 	capabilityCache *openAIWebSearchCapabilityCache
 }
-
 type defaultResearchProvider struct {
 	duckDuckGo  duckDuckGoHTMLProvider
 	bing        bingHTMLProvider
@@ -700,19 +158,16 @@ type defaultResearchProvider struct {
 	searxng     []searxNGProvider
 	providers   []namedWebSearchProvider
 }
-
 type namedWebSearchProvider struct {
 	name     string
 	provider webSearchProvider
 }
-
 type providerSearchResponse struct {
 	index   int
 	name    string
 	results []webSearchResult
 	err     error
 }
-
 type searchResultAggregate struct {
 	result        webSearchResult
 	providers     map[string]bool
@@ -760,7 +215,6 @@ func (p defaultResearchProvider) Search(ctx context.Context, query string, limit
 	}
 	return nil, errors.New("no search results")
 }
-
 func (p defaultResearchProvider) searchProviders(query string) []namedWebSearchProvider {
 	if len(p.providers) > 0 {
 		return researchProvidersForQuery(p.providers, query)
@@ -799,7 +253,6 @@ func (p defaultResearchProvider) searchProviders(query string) []namedWebSearchP
 	}
 	return researchProvidersForQuery(providers, query)
 }
-
 func researchProvidersForQuery(providers []namedWebSearchProvider, query string) []namedWebSearchProvider {
 	if len(providers) == 0 {
 		return nil
@@ -816,7 +269,6 @@ func researchProvidersForQuery(providers []namedWebSearchProvider, query string)
 	}
 	return providers
 }
-
 func researchProviderMatchesQuery(name, lowerQuery string) bool {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch {
@@ -840,7 +292,6 @@ func researchProviderMatchesQuery(name, lowerQuery string) bool {
 		return true
 	}
 }
-
 func maxResearchProviderLimit(limit int) int {
 	if limit <= 0 {
 		return 5
@@ -853,7 +304,6 @@ func maxResearchProviderLimit(limit int) int {
 	}
 	return limit + 3
 }
-
 func crossValidatedSearchResults(responses []providerSearchResponse, limit int) []webSearchResult {
 	domainProviders := map[string]map[string]bool{}
 	aggregates := map[string]*searchResultAggregate{}
@@ -873,12 +323,7 @@ func crossValidatedSearchResults(responses []providerSearchResponse, limit int) 
 			}
 			agg, ok := aggregates[key]
 			if !ok {
-				agg = &searchResultAggregate{
-					result:        result,
-					providers:     map[string]bool{},
-					firstProvider: providerIndex,
-					firstPosition: position,
-				}
+				agg = &searchResultAggregate{result: result, providers: map[string]bool{}, firstProvider: providerIndex, firstPosition: position}
 				aggregates[key] = agg
 			}
 			agg.providers[providerName] = true
@@ -922,11 +367,9 @@ func crossValidatedSearchResults(responses []providerSearchResponse, limit int) 
 	}
 	return out
 }
-
 func searchValidationScore(agg *searchResultAggregate, domainProviders map[string]map[string]bool) int {
 	return len(agg.providers)*100 + len(domainProviders[normalizedResearchResultDomain(agg.result.URL)])*20 - agg.firstPosition
 }
-
 func sortedResearchProviderNames(providers map[string]bool) []string {
 	out := make([]string, 0, len(providers))
 	for provider := range providers {
@@ -935,7 +378,6 @@ func sortedResearchProviderNames(providers map[string]bool) []string {
 	sort.Strings(out)
 	return out
 }
-
 func normalizedResearchResultDomain(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -944,7 +386,6 @@ func normalizedResearchResultDomain(rawURL string) string {
 	domain := strings.ToLower(parsed.Hostname())
 	return strings.TrimPrefix(domain, "www.")
 }
-
 func (p defaultResearchProvider) legacySearchProviders(query string) []namedWebSearchProvider {
 	providers := []namedWebSearchProvider{}
 	if shouldUseArxivProvider(query) {
@@ -956,7 +397,6 @@ func (p defaultResearchProvider) legacySearchProviders(query string) []namedWebS
 	providers = append(providers, namedWebSearchProvider{name: "duckduckgo", provider: p.duckDuckGo})
 	return providers
 }
-
 func appendUniqueSearchResults(out *[]webSearchResult, seen map[string]bool, found []webSearchResult, limit int) {
 	for _, result := range found {
 		key := normalizeURLForDedup(result.URL)
@@ -973,900 +413,6 @@ func appendUniqueSearchResults(out *[]webSearchResult, seen map[string]bool, fou
 		}
 	}
 }
-
-func (p duckDuckGoHTMLProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := "https://duckduckgo.com/html/?q=" + url.QueryEscape(query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("search status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	results := parseDuckDuckGoResults(string(data), limit)
-	if len(results) == 0 {
-		return nil, errors.New("no search results")
-	}
-	return results, nil
-}
-
-func (p duckDuckGoHTMLProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func (p bingHTMLProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := "https://www.bing.com/search?q=" + url.QueryEscape(query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("bing status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	results := parseBingHTMLResults(string(data), limit)
-	if len(results) == 0 {
-		return nil, errors.New("no bing results")
-	}
-	return results, nil
-}
-
-func (p bingHTMLProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func setResearchSearchHeaders(req *http.Request) {
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) LazyTool/0.1 Safari/537.36")
-	if req.Header.Get("Accept") == "" {
-		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
-	}
-	if req.Header.Get("Accept-Language") == "" {
-		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-	}
-}
-
-func parseBingHTMLResults(body string, limit int) []webSearchResult {
-	results := []webSearchResult{}
-	blockRe := regexp.MustCompile(`(?is)<li[^>]+class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>`)
-	linkRe := regexp.MustCompile(`(?is)<h2[^>]*>\s*<a[^>]+href=("([^"]*)"|'([^']*)'|([^\s"'>]+))[^>]*>(.*?)</a>`)
-	snippetRe := regexp.MustCompile(`(?is)<p[^>]*>(.*?)</p>`)
-	blocks := blockRe.FindAllStringSubmatch(body, -1)
-	for _, block := range blocks {
-		link := linkRe.FindStringSubmatch(block[1])
-		if len(link) == 0 {
-			continue
-		}
-		rawURL := html.UnescapeString(firstNonEmpty(link[2], link[3], link[4]))
-		title := cleanHTMLText(link[5])
-		if strings.HasPrefix(strings.ToLower(rawURL), "javascript:") || strings.Contains(rawURL, "bing.com/ck/a") {
-			continue
-		}
-		snippet := ""
-		if snippetMatch := snippetRe.FindStringSubmatch(block[1]); len(snippetMatch) > 0 {
-			snippet = cleanHTMLText(snippetMatch[1])
-		}
-		rawURL = strings.TrimSpace(rawURL)
-		if title == "" || rawURL == "" {
-			continue
-		}
-		results = append(results, webSearchResult{Title: title, URL: rawURL, Snippet: clampResearchText(snippet, 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	return results
-}
-
-type wikipediaSearchResponse struct {
-	Query struct {
-		Search []wikipediaSearchItem `json:"search"`
-	} `json:"query"`
-}
-
-type wikipediaSearchItem struct {
-	Title   string `json:"title"`
-	Snippet string `json:"snippet"`
-}
-
-func (p wikipediaProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	language := strings.ToLower(strings.TrimSpace(p.language))
-	if language == "" {
-		language = "en"
-	}
-	if endpoint == "" {
-		endpoint = "https://" + language + ".wikipedia.org/w/api.php"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("action", "query")
-	params.Set("format", "json")
-	params.Set("list", "search")
-	params.Set("srlimit", strconv.Itoa(limit))
-	params.Set("srsearch", query)
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("wikipedia status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseWikipediaResults(data, language, limit)
-}
-
-func (p wikipediaProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseWikipediaResults(data []byte, language string, limit int) ([]webSearchResult, error) {
-	var response wikipediaSearchResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	language = strings.ToLower(strings.TrimSpace(language))
-	if language == "" {
-		language = "en"
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Query.Search {
-		title := strings.TrimSpace(item.Title)
-		if title == "" {
-			continue
-		}
-		pathTitle := strings.ReplaceAll(title, " ", "_")
-		resultURL := "https://" + language + ".wikipedia.org/wiki/" + url.PathEscape(pathTitle)
-		results = append(results, webSearchResult{
-			Title:   title + " - Wikipedia",
-			URL:     resultURL,
-			Snippet: clampResearchText(cleanHTMLText(item.Snippet), 320),
-		})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no wikipedia results")
-	}
-	return results, nil
-}
-
-type stackExchangeSearchResponse struct {
-	Items []stackExchangeSearchItem `json:"items"`
-}
-
-type stackExchangeSearchItem struct {
-	Title       string   `json:"title"`
-	Link        string   `json:"link"`
-	Tags        []string `json:"tags"`
-	Score       int      `json:"score"`
-	AnswerCount int      `json:"answer_count"`
-	IsAnswered  bool     `json:"is_answered"`
-}
-
-func (p stackExchangeProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://api.stackexchange.com/2.3/search/advanced"
-	}
-	site := strings.TrimSpace(p.site)
-	if site == "" {
-		site = "stackoverflow"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("order", "desc")
-	params.Set("sort", "relevance")
-	params.Set("site", site)
-	params.Set("pagesize", strconv.Itoa(limit))
-	params.Set("q", query)
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("stackexchange status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseStackExchangeResults(data, limit)
-}
-
-func (p stackExchangeProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseStackExchangeResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response stackExchangeSearchResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Items {
-		title := cleanHTMLText(item.Title)
-		resultURL := strings.TrimSpace(item.Link)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if len(item.Tags) > 0 {
-			details = append(details, "Tags: "+strings.Join(item.Tags, ", "))
-		}
-		if item.AnswerCount > 0 {
-			details = append(details, fmt.Sprintf("Answers: %d", item.AnswerCount))
-		}
-		if item.Score != 0 {
-			details = append(details, fmt.Sprintf("Score: %d", item.Score))
-		}
-		if item.IsAnswered {
-			details = append(details, "Answered")
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no stackexchange results")
-	}
-	return results, nil
-}
-
-type hackerNewsAlgoliaResponse struct {
-	Hits []hackerNewsAlgoliaHit `json:"hits"`
-}
-
-type hackerNewsAlgoliaHit struct {
-	Title       string `json:"title"`
-	URL         string `json:"url"`
-	StoryTitle  string `json:"story_title"`
-	StoryURL    string `json:"story_url"`
-	ObjectID    string `json:"objectID"`
-	Author      string `json:"author"`
-	Points      int    `json:"points"`
-	NumComments int    `json:"num_comments"`
-}
-
-func (p hackerNewsAlgoliaProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://hn.algolia.com/api/v1/search"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("query", query)
-	params.Set("tags", "story")
-	params.Set("hitsPerPage", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("hackernews status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseHackerNewsAlgoliaResults(data, limit)
-}
-
-func (p hackerNewsAlgoliaProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseHackerNewsAlgoliaResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response hackerNewsAlgoliaResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Hits {
-		title := firstNonEmpty(item.Title, item.StoryTitle)
-		resultURL := firstNonEmpty(item.URL, item.StoryURL)
-		if resultURL == "" && strings.TrimSpace(item.ObjectID) != "" {
-			resultURL = "https://news.ycombinator.com/item?id=" + strings.TrimSpace(item.ObjectID)
-		}
-		title = cleanHTMLText(title)
-		resultURL = strings.TrimSpace(resultURL)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{"Hacker News"}
-		if item.Author != "" {
-			details = append(details, "Author: "+item.Author)
-		}
-		if item.Points > 0 {
-			details = append(details, fmt.Sprintf("Points: %d", item.Points))
-		}
-		if item.NumComments > 0 {
-			details = append(details, fmt.Sprintf("Comments: %d", item.NumComments))
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no hackernews results")
-	}
-	return results, nil
-}
-
-type semanticScholarResponse struct {
-	Data []semanticScholarPaper `json:"data"`
-}
-
-type semanticScholarPaper struct {
-	Title         string                  `json:"title"`
-	URL           string                  `json:"url"`
-	Abstract      string                  `json:"abstract"`
-	Year          int                     `json:"year"`
-	Venue         string                  `json:"venue"`
-	CitationCount int                     `json:"citationCount"`
-	Authors       []semanticScholarAuthor `json:"authors"`
-}
-
-type semanticScholarAuthor struct {
-	Name string `json:"name"`
-}
-
-func (p semanticScholarProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://api.semanticscholar.org/graph/v1/paper/search"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("query", query)
-	params.Set("limit", strconv.Itoa(limit))
-	params.Set("fields", "title,url,abstract,year,venue,citationCount,authors")
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("semantic_scholar status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseSemanticScholarResults(data, limit)
-}
-
-func (p semanticScholarProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseSemanticScholarResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response semanticScholarResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Data {
-		title := strings.TrimSpace(item.Title)
-		resultURL := strings.TrimSpace(item.URL)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if item.Year > 0 {
-			details = append(details, strconv.Itoa(item.Year))
-		}
-		if venue := strings.TrimSpace(item.Venue); venue != "" {
-			details = append(details, venue)
-		}
-		if item.CitationCount > 0 {
-			details = append(details, fmt.Sprintf("Citations: %d", item.CitationCount))
-		}
-		authors := []string{}
-		for _, author := range item.Authors {
-			if name := strings.TrimSpace(author.Name); name != "" {
-				authors = append(authors, name)
-			}
-			if len(authors) >= 3 {
-				break
-			}
-		}
-		if len(authors) > 0 {
-			details = append(details, "Authors: "+strings.Join(authors, ", "))
-		}
-		if abstract := strings.TrimSpace(item.Abstract); abstract != "" {
-			details = append(details, abstract)
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no semantic scholar results")
-	}
-	return results, nil
-}
-
-type openAlexResponse struct {
-	Results []openAlexWork `json:"results"`
-}
-
-type openAlexWork struct {
-	ID                    string           `json:"id"`
-	DisplayName           string           `json:"display_name"`
-	DOI                   string           `json:"doi"`
-	PublicationYear       int              `json:"publication_year"`
-	CitedByCount          int              `json:"cited_by_count"`
-	AbstractInvertedIndex map[string][]int `json:"abstract_inverted_index"`
-	PrimaryLocation       struct {
-		Source struct {
-			DisplayName string `json:"display_name"`
-		} `json:"source"`
-	} `json:"primary_location"`
-	Authorships []struct {
-		Author struct {
-			DisplayName string `json:"display_name"`
-		} `json:"author"`
-	} `json:"authorships"`
-}
-
-func (p openAlexProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://api.openalex.org/works"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("search", query)
-	params.Set("per-page", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("openalex status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseOpenAlexResults(data, limit)
-}
-
-func (p openAlexProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseOpenAlexResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response openAlexResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Results {
-		title := strings.TrimSpace(item.DisplayName)
-		resultURL := firstNonEmpty(strings.TrimSpace(item.DOI), strings.TrimSpace(item.ID))
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if item.PublicationYear > 0 {
-			details = append(details, strconv.Itoa(item.PublicationYear))
-		}
-		if venue := strings.TrimSpace(item.PrimaryLocation.Source.DisplayName); venue != "" {
-			details = append(details, venue)
-		}
-		if item.CitedByCount > 0 {
-			details = append(details, fmt.Sprintf("Citations: %d", item.CitedByCount))
-		}
-		authors := []string{}
-		for _, authorship := range item.Authorships {
-			if name := strings.TrimSpace(authorship.Author.DisplayName); name != "" {
-				authors = append(authors, name)
-			}
-			if len(authors) >= 3 {
-				break
-			}
-		}
-		if len(authors) > 0 {
-			details = append(details, "Authors: "+strings.Join(authors, ", "))
-		}
-		if abstract := openAlexAbstractText(item.AbstractInvertedIndex); abstract != "" {
-			details = append(details, abstract)
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no openalex results")
-	}
-	return results, nil
-}
-
-func openAlexAbstractText(index map[string][]int) string {
-	if len(index) == 0 {
-		return ""
-	}
-	words := map[int]string{}
-	maxPosition := -1
-	for word, positions := range index {
-		word = strings.TrimSpace(word)
-		if word == "" {
-			continue
-		}
-		for _, position := range positions {
-			if position < 0 {
-				continue
-			}
-			words[position] = word
-			if position > maxPosition {
-				maxPosition = position
-			}
-		}
-	}
-	if maxPosition < 0 {
-		return ""
-	}
-	out := []string{}
-	for position := 0; position <= maxPosition && len(out) < 80; position++ {
-		if word := words[position]; word != "" {
-			out = append(out, word)
-		}
-	}
-	return strings.Join(out, " ")
-}
-
-type crossrefResponse struct {
-	Message struct {
-		Items []crossrefWork `json:"items"`
-	} `json:"message"`
-}
-
-type crossrefWork struct {
-	Title               []string     `json:"title"`
-	URL                 string       `json:"URL"`
-	DOI                 string       `json:"DOI"`
-	ContainerTitle      []string     `json:"container-title"`
-	IsReferencedByCount int          `json:"is-referenced-by-count"`
-	PublishedPrint      crossrefDate `json:"published-print"`
-	PublishedOnline     crossrefDate `json:"published-online"`
-	Published           crossrefDate `json:"published"`
-	Author              []struct {
-		Given  string `json:"given"`
-		Family string `json:"family"`
-	} `json:"author"`
-}
-
-type crossrefDate struct {
-	DateParts [][]int `json:"date-parts"`
-}
-
-func (p crossrefProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://api.crossref.org/works"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("query", query)
-	params.Set("rows", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("crossref status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseCrossrefResults(data, limit)
-}
-
-func (p crossrefProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseCrossrefResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response crossrefResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Message.Items {
-		title := firstTrimmedString(item.Title)
-		resultURL := firstNonEmpty(strings.TrimSpace(item.URL), doiURL(item.DOI))
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if year := firstCrossrefYear(item.PublishedOnline, item.PublishedPrint, item.Published); year > 0 {
-			details = append(details, strconv.Itoa(year))
-		}
-		if venue := firstTrimmedString(item.ContainerTitle); venue != "" {
-			details = append(details, venue)
-		}
-		if item.IsReferencedByCount > 0 {
-			details = append(details, fmt.Sprintf("Citations: %d", item.IsReferencedByCount))
-		}
-		authors := []string{}
-		for _, author := range item.Author {
-			name := strings.TrimSpace(strings.TrimSpace(author.Given) + " " + strings.TrimSpace(author.Family))
-			if name != "" {
-				authors = append(authors, name)
-			}
-			if len(authors) >= 3 {
-				break
-			}
-		}
-		if len(authors) > 0 {
-			details = append(details, "Authors: "+strings.Join(authors, ", "))
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no crossref results")
-	}
-	return results, nil
-}
-
-func firstCrossrefYear(dates ...crossrefDate) int {
-	for _, date := range dates {
-		for _, parts := range date.DateParts {
-			if len(parts) > 0 && parts[0] > 0 {
-				return parts[0]
-			}
-		}
-	}
-	return 0
-}
-
-type europePMCResponse struct {
-	ResultList struct {
-		Results []europePMCItem `json:"result"`
-	} `json:"resultList"`
-}
-
-type europePMCItem struct {
-	Title        string `json:"title"`
-	DOI          string `json:"doi"`
-	PMID         string `json:"pmid"`
-	PMCID        string `json:"pmcid"`
-	JournalTitle string `json:"journalTitle"`
-	PubYear      string `json:"pubYear"`
-	AuthorString string `json:"authorString"`
-	AbstractText string `json:"abstractText"`
-	CitedByCount int    `json:"citedByCount"`
-}
-
-func (p europePMCProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("query", query)
-	params.Set("format", "json")
-	params.Set("pageSize", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("pubmed status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 3_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseEuropePMCResults(data, limit)
-}
-
-func (p europePMCProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseEuropePMCResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response europePMCResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.ResultList.Results {
-		title := strings.TrimSpace(item.Title)
-		resultURL := europePMCURL(item)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if year := strings.TrimSpace(item.PubYear); year != "" {
-			details = append(details, year)
-		}
-		if journal := strings.TrimSpace(item.JournalTitle); journal != "" {
-			details = append(details, journal)
-		}
-		if item.CitedByCount > 0 {
-			details = append(details, fmt.Sprintf("Citations: %d", item.CitedByCount))
-		}
-		if authors := strings.TrimSpace(item.AuthorString); authors != "" {
-			details = append(details, "Authors: "+authors)
-		}
-		if abstract := cleanHTMLText(item.AbstractText); abstract != "" {
-			details = append(details, abstract)
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no pubmed results")
-	}
-	return results, nil
-}
-
 func europePMCURL(item europePMCItem) string {
 	if doi := doiURL(item.DOI); doi != "" {
 		return doi
@@ -1887,90 +433,6 @@ type gitLabProject struct {
 	StarCount         int    `json:"star_count"`
 	LastActivityAt    string `json:"last_activity_at"`
 }
-
-func (p gitLabProjectProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://gitlab.com/api/v4/projects"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("search", query)
-	params.Set("order_by", "stars")
-	params.Set("sort", "desc")
-	params.Set("per_page", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gitlab status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseGitLabProjectResults(data, limit)
-}
-
-func (p gitLabProjectProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseGitLabProjectResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response []gitLabProject
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response {
-		title := strings.TrimSpace(item.NameWithNamespace)
-		resultURL := strings.TrimSpace(item.WebURL)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if description := strings.TrimSpace(item.Description); description != "" {
-			details = append(details, description)
-		}
-		if item.StarCount > 0 {
-			details = append(details, fmt.Sprintf("Stars: %d", item.StarCount))
-		}
-		if last := strings.TrimSpace(item.LastActivityAt); last != "" {
-			details = append(details, "Updated: "+last)
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no gitlab results")
-	}
-	return results, nil
-}
-
-type npmSearchResponse struct {
-	Objects []npmSearchObject `json:"objects"`
-}
-
 type npmSearchObject struct {
 	Package struct {
 		Name        string `json:"name"`
@@ -1986,191 +448,6 @@ type npmSearchObject struct {
 		Final float64 `json:"final"`
 	} `json:"score"`
 }
-
-func (p npmPackageProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://registry.npmjs.org/-/v1/search"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("text", query)
-	params.Set("size", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("npm status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseNPMPackageResults(data, limit)
-}
-
-func (p npmPackageProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseNPMPackageResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response npmSearchResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Objects {
-		name := strings.TrimSpace(item.Package.Name)
-		resultURL := firstNonEmpty(strings.TrimSpace(item.Package.Links.NPM), "https://www.npmjs.com/package/"+url.PathEscape(name))
-		if name == "" || resultURL == "" {
-			continue
-		}
-		details := []string{}
-		if description := strings.TrimSpace(item.Package.Description); description != "" {
-			details = append(details, description)
-		}
-		if version := strings.TrimSpace(item.Package.Version); version != "" {
-			details = append(details, "Version: "+version)
-		}
-		if repository := strings.TrimSpace(item.Package.Links.Repository); repository != "" {
-			details = append(details, "Repo: "+repository)
-		}
-		if item.Score.Final > 0 {
-			details = append(details, fmt.Sprintf("Score: %.2f", item.Score.Final))
-		}
-		results = append(results, webSearchResult{Title: name, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no npm results")
-	}
-	return results, nil
-}
-
-type cratesSearchResponse struct {
-	Crates []cratesSearchItem `json:"crates"`
-}
-
-type cratesSearchItem struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Description     string `json:"description"`
-	Documentation   string `json:"documentation"`
-	Repository      string `json:"repository"`
-	MaxVersion      string `json:"max_version"`
-	Downloads       int    `json:"downloads"`
-	RecentDownloads int    `json:"recent_downloads"`
-}
-
-func (p cratesPackageProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://crates.io/api/v1/crates"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("q", query)
-	params.Set("per_page", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("crates status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseCratesPackageResults(data, limit)
-}
-
-func (p cratesPackageProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseCratesPackageResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response cratesSearchResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Crates {
-		name := firstNonEmpty(strings.TrimSpace(item.Name), strings.TrimSpace(item.ID))
-		resultURL := "https://crates.io/crates/" + url.PathEscape(name)
-		if name == "" {
-			continue
-		}
-		details := []string{}
-		if description := strings.TrimSpace(item.Description); description != "" {
-			details = append(details, description)
-		}
-		if version := strings.TrimSpace(item.MaxVersion); version != "" {
-			details = append(details, "Version: "+version)
-		}
-		if item.Downloads > 0 {
-			details = append(details, fmt.Sprintf("Downloads: %d", item.Downloads))
-		}
-		if docs := strings.TrimSpace(item.Documentation); docs != "" {
-			details = append(details, "Docs: "+docs)
-		}
-		if repo := strings.TrimSpace(item.Repository); repo != "" {
-			details = append(details, "Repo: "+repo)
-		}
-		results = append(results, webSearchResult{Title: name, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no crates results")
-	}
-	return results, nil
-}
-
-type mavenCentralResponse struct {
-	Response struct {
-		Docs []mavenCentralDoc `json:"docs"`
-	} `json:"response"`
-}
-
 type mavenCentralDoc struct {
 	ID            string `json:"id"`
 	GroupID       string `json:"g"`
@@ -2178,86 +455,6 @@ type mavenCentralDoc struct {
 	LatestVersion string `json:"latestVersion"`
 	Packaging     string `json:"p"`
 	Timestamp     int64  `json:"timestamp"`
-}
-
-func (p mavenCentralProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		endpoint = "https://search.maven.org/solrsearch/select"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("q", query)
-	params.Set("rows", strconv.Itoa(limit))
-	params.Set("wt", "json")
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	setResearchSearchHeaders(req)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("maven status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseMavenCentralResults(data, limit)
-}
-
-func (p mavenCentralProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseMavenCentralResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response mavenCentralResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Response.Docs {
-		artifactID := strings.TrimSpace(item.ArtifactID)
-		groupID := strings.TrimSpace(item.GroupID)
-		title := firstNonEmpty(strings.TrimSpace(item.ID), strings.TrimSpace(groupID+"."+artifactID))
-		if title == "" {
-			continue
-		}
-		resultURL := "https://central.sonatype.com/artifact/" + url.PathEscape(groupID) + "/" + url.PathEscape(artifactID)
-		details := []string{}
-		if version := strings.TrimSpace(item.LatestVersion); version != "" {
-			details = append(details, "Version: "+version)
-		}
-		if packaging := strings.TrimSpace(item.Packaging); packaging != "" {
-			details = append(details, "Packaging: "+packaging)
-		}
-		if item.Timestamp > 0 {
-			details = append(details, "Updated: "+time.UnixMilli(item.Timestamp).UTC().Format("2006-01-02"))
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(strings.Join(details, " | "), 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no maven results")
-	}
-	return results, nil
 }
 
 func firstTrimmedString(values []string) string {
@@ -2268,7 +465,6 @@ func firstTrimmedString(values []string) string {
 	}
 	return ""
 }
-
 func doiURL(doi string) string {
 	doi = strings.TrimSpace(doi)
 	if doi == "" {
@@ -2280,81 +476,24 @@ func doiURL(doi string) string {
 	return "https://doi.org/" + strings.TrimPrefix(doi, "doi:")
 }
 
-type arxivAtomProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
 type arxivFeed struct {
 	Entries []arxivEntry `xml:"entry"`
 }
-
 type arxivEntry struct {
 	ID      string      `xml:"id"`
 	Title   string      `xml:"title"`
 	Summary string      `xml:"summary"`
 	Links   []arxivLink `xml:"link"`
 }
-
 type arxivLink struct {
 	Href string `xml:"href,attr"`
 	Type string `xml:"type,attr"`
-}
-
-func (p arxivAtomProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	cleanQuery := cleanArxivSearchQuery(query)
-	if cleanQuery == "" {
-		return nil, errors.New("empty arxiv query")
-	}
-	endpoint := p.endpoint
-	if endpoint == "" {
-		endpoint = "https://export.arxiv.org/api/query"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("search_query", "all:"+cleanQuery)
-	params.Set("start", "0")
-	params.Set("max_results", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "LazyTool/0.1 research")
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("arxiv status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseArxivAtomResults(data, limit)
-}
-
-func (p arxivAtomProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
 }
 
 func shouldUseArxivProvider(query string) bool {
 	lower := strings.ToLower(query)
 	return strings.Contains(lower, "site:arxiv.org") || strings.Contains(lower, "arxiv.org") || strings.Contains(lower, "arxiv")
 }
-
 func cleanArxivSearchQuery(query string) string {
 	parts := strings.Fields(query)
 	kept := []string{}
@@ -2367,34 +506,6 @@ func cleanArxivSearchQuery(query string) string {
 	}
 	return strings.TrimSpace(strings.Join(kept, " "))
 }
-
-func parseArxivAtomResults(data []byte, limit int) ([]webSearchResult, error) {
-	var feed arxivFeed
-	if err := xml.Unmarshal(data, &feed); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, entry := range feed.Entries {
-		title := normalizeAtomText(entry.Title)
-		resultURL := firstNonEmpty(arxivEntryAbsURL(entry), strings.TrimSpace(entry.ID))
-		if title == "" || resultURL == "" {
-			continue
-		}
-		results = append(results, webSearchResult{
-			Title:   title,
-			URL:     resultURL,
-			Snippet: clampResearchText(normalizeAtomText(entry.Summary), 320),
-		})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no arxiv results")
-	}
-	return results, nil
-}
-
 func arxivEntryAbsURL(entry arxivEntry) string {
 	for _, link := range entry.Links {
 		if strings.Contains(strings.ToLower(link.Type), "html") && strings.TrimSpace(link.Href) != "" {
@@ -2403,84 +514,13 @@ func arxivEntryAbsURL(entry arxivEntry) string {
 	}
 	return ""
 }
-
 func normalizeAtomText(value string) string {
 	return strings.TrimSpace(whitespaceRe.ReplaceAllString(value, " "))
 }
-
-type githubRepositoryProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type githubRepositorySearchResponse struct {
-	Items []githubRepositoryItem `json:"items"`
-}
-
-type githubRepositoryItem struct {
-	FullName        string `json:"full_name"`
-	HTMLURL         string `json:"html_url"`
-	Description     string `json:"description"`
-	Language        string `json:"language"`
-	StargazersCount int    `json:"stargazers_count"`
-}
-
-func (p githubRepositoryProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	cleanQuery := cleanGitHubSearchQuery(query)
-	if cleanQuery == "" {
-		return nil, errors.New("empty github query")
-	}
-	endpoint := p.endpoint
-	if endpoint == "" {
-		endpoint = "https://api.github.com/search/repositories"
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("q", cleanQuery+" in:name,description,readme")
-	params.Set("sort", "stars")
-	params.Set("order", "desc")
-	params.Set("per_page", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "LazyTool/0.1 research")
-	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("github status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseGitHubRepositoryResults(data, limit)
-}
-
-func (p githubRepositoryProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
 func shouldUseGitHubProvider(query string) bool {
 	lower := strings.ToLower(query)
 	return strings.Contains(lower, "site:github.com") || strings.Contains(lower, "github.com") || strings.Contains(lower, "github")
 }
-
 func cleanGitHubSearchQuery(query string) string {
 	parts := strings.Fields(query)
 	kept := []string{}
@@ -2494,186 +534,16 @@ func cleanGitHubSearchQuery(query string) string {
 	return strings.TrimSpace(strings.Join(kept, " "))
 }
 
-func parseGitHubRepositoryResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response githubRepositorySearchResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Items {
-		title := strings.TrimSpace(item.FullName)
-		resultURL := strings.TrimSpace(item.HTMLURL)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		snippetParts := []string{}
-		if description := strings.TrimSpace(item.Description); description != "" {
-			snippetParts = append(snippetParts, description)
-		}
-		if item.Language != "" {
-			snippetParts = append(snippetParts, "Language: "+item.Language)
-		}
-		if item.StargazersCount > 0 {
-			snippetParts = append(snippetParts, fmt.Sprintf("Stars: %d", item.StargazersCount))
-		}
-		results = append(results, webSearchResult{
-			Title:   title,
-			URL:     resultURL,
-			Snippet: clampResearchText(strings.Join(snippetParts, " | "), 320),
-		})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no github results")
-	}
-	return results, nil
-}
-
-type searxNGProvider struct {
-	client   *http.Client
-	endpoint string
-}
-
-type searxNGResponse struct {
-	Results []searxNGResult `json:"results"`
-}
-
 type searxNGResult struct {
 	Title   string `json:"title"`
 	URL     string `json:"url"`
 	Content string `json:"content"`
 	Engine  string `json:"engine"`
 }
-
-func (p searxNGProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	endpoint := strings.TrimSpace(p.endpoint)
-	if endpoint == "" {
-		return nil, errors.New("empty searxng endpoint")
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	params := parsed.Query()
-	params.Set("q", query)
-	params.Set("format", "json")
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "LazyTool/0.1 research")
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("searxng status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseSearxNGResults(data, limit)
-}
-
-func (p searxNGProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
-func parseSearxNGResults(data []byte, limit int) ([]webSearchResult, error) {
-	var response searxNGResponse
-	if err := json.Unmarshal(data, &response); err != nil {
-		return nil, err
-	}
-	results := []webSearchResult{}
-	for _, item := range response.Results {
-		title := strings.TrimSpace(item.Title)
-		resultURL := strings.TrimSpace(item.URL)
-		if title == "" || resultURL == "" {
-			continue
-		}
-		snippet := strings.TrimSpace(item.Content)
-		if item.Engine != "" {
-			snippet = strings.TrimSpace(snippet + " | Engine: " + item.Engine)
-		}
-		results = append(results, webSearchResult{Title: title, URL: resultURL, Snippet: clampResearchText(snippet, 320)})
-		if len(results) >= limit {
-			break
-		}
-	}
-	if len(results) == 0 {
-		return nil, errors.New("no searxng results")
-	}
-	return results, nil
-}
-
-type braveSearchAPIProvider struct {
-	client *http.Client
-	apiKey string
-}
-
-type braveSearchResponse struct {
-	Web struct {
-		Results []braveSearchResult `json:"results"`
-	} `json:"web"`
-}
-
 type braveSearchResult struct {
 	Title       string `json:"title"`
 	URL         string `json:"url"`
 	Description string `json:"description"`
-}
-
-func (p braveSearchAPIProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	apiKey := strings.TrimSpace(p.apiKey)
-	if apiKey == "" {
-		return nil, errors.New("missing brave api key")
-	}
-	parsed, _ := url.Parse("https://api.search.brave.com/res/v1/web/search")
-	params := parsed.Query()
-	params.Set("q", query)
-	params.Set("count", strconv.Itoa(limit))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Subscription-Token", apiKey)
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("brave status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseBraveSearchResults(data, limit)
-}
-
-func (p braveSearchAPIProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
 }
 
 func parseBraveSearchResults(data []byte, limit int) ([]webSearchResult, error) {
@@ -2699,61 +569,10 @@ func parseBraveSearchResults(data []byte, limit int) ([]webSearchResult, error) 
 	return results, nil
 }
 
-type serpAPISearchProvider struct {
-	client *http.Client
-	apiKey string
-}
-
-type serpAPIResponse struct {
-	OrganicResults []serpAPIResult `json:"organic_results"`
-}
-
 type serpAPIResult struct {
 	Title   string `json:"title"`
 	Link    string `json:"link"`
 	Snippet string `json:"snippet"`
-}
-
-func (p serpAPISearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	apiKey := strings.TrimSpace(p.apiKey)
-	if apiKey == "" {
-		return nil, errors.New("missing serpapi key")
-	}
-	parsed, _ := url.Parse("https://serpapi.com/search.json")
-	params := parsed.Query()
-	params.Set("engine", "google")
-	params.Set("q", query)
-	params.Set("num", strconv.Itoa(limit))
-	params.Set("api_key", apiKey)
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("serpapi status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseSerpAPIResults(data, limit)
-}
-
-func (p serpAPISearchProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
 }
 
 func parseSerpAPIResults(data []byte, limit int) ([]webSearchResult, error) {
@@ -2778,66 +597,6 @@ func parseSerpAPIResults(data []byte, limit int) ([]webSearchResult, error) {
 	}
 	return results, nil
 }
-
-type googleCustomSearchProvider struct {
-	client *http.Client
-	apiKey string
-	cx     string
-}
-
-type googleCustomSearchResponse struct {
-	Items []googleCustomSearchItem `json:"items"`
-}
-
-type googleCustomSearchItem struct {
-	Title   string `json:"title"`
-	Link    string `json:"link"`
-	Snippet string `json:"snippet"`
-}
-
-func (p googleCustomSearchProvider) Search(ctx context.Context, query string, limit int) ([]webSearchResult, error) {
-	if limit <= 0 {
-		limit = 5
-	}
-	apiKey := strings.TrimSpace(p.apiKey)
-	cx := strings.TrimSpace(p.cx)
-	if apiKey == "" || cx == "" {
-		return nil, errors.New("missing google custom search config")
-	}
-	parsed, _ := url.Parse("https://www.googleapis.com/customsearch/v1")
-	params := parsed.Query()
-	params.Set("key", apiKey)
-	params.Set("cx", cx)
-	params.Set("q", query)
-	params.Set("num", strconv.Itoa(min(limit, 10)))
-	parsed.RawQuery = params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := p.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("google_cse status %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2_000_000))
-	if err != nil {
-		return nil, err
-	}
-	return parseGoogleCustomSearchResults(data, limit)
-}
-
-func (p googleCustomSearchProvider) httpClient() *http.Client {
-	if p.client != nil {
-		return p.client
-	}
-	return &http.Client{Timeout: 15 * time.Second}
-}
-
 func parseGoogleCustomSearchResults(data []byte, limit int) ([]webSearchResult, error) {
 	var response googleCustomSearchResponse
 	if err := json.Unmarshal(data, &response); err != nil {
@@ -2861,96 +620,15 @@ func parseGoogleCustomSearchResults(data []byte, limit int) ([]webSearchResult, 
 	return results, nil
 }
 
-type openAIWebSearchCapabilityCache struct {
-	mu          sync.Mutex
-	positiveTTL time.Duration
-	negativeTTL time.Duration
-	now         func() time.Time
-	entries     map[string]openAIWebSearchCapabilityEntry
-}
-
 type openAIWebSearchCapabilityEntry struct {
 	available bool
 	reason    string
 	expiresAt time.Time
 }
-
-func newOpenAIWebSearchCapabilityCache(positiveTTL, negativeTTL time.Duration) *openAIWebSearchCapabilityCache {
-	if positiveTTL <= 0 {
-		positiveTTL = time.Hour
-	}
-	if negativeTTL <= 0 {
-		negativeTTL = 5 * time.Minute
-	}
-	return &openAIWebSearchCapabilityCache{
-		positiveTTL: positiveTTL,
-		negativeTTL: negativeTTL,
-		now:         time.Now,
-		entries:     map[string]openAIWebSearchCapabilityEntry{},
-	}
-}
-
-func (c *openAIWebSearchCapabilityCache) unavailable(key string) (string, bool) {
-	if c == nil || strings.TrimSpace(key) == "" {
-		return "", false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[key]
-	if !ok {
-		return "", false
-	}
-	if !entry.expiresAt.IsZero() && c.nowUTC().After(entry.expiresAt) {
-		delete(c.entries, key)
-		return "", false
-	}
-	if entry.available {
-		return "", false
-	}
-	return entry.reason, true
-}
-
-func (c *openAIWebSearchCapabilityCache) markAvailable(key string) {
-	if c == nil || strings.TrimSpace(key) == "" {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[key] = openAIWebSearchCapabilityEntry{
-		available: true,
-		expiresAt: c.nowUTC().Add(c.positiveTTL),
-	}
-}
-
-func (c *openAIWebSearchCapabilityCache) markUnavailable(key, reason string) {
-	if c == nil || strings.TrimSpace(key) == "" {
-		return
-	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "unavailable"
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[key] = openAIWebSearchCapabilityEntry{
-		available: false,
-		reason:    reason,
-		expiresAt: c.nowUTC().Add(c.negativeTTL),
-	}
-}
-
-func (c *openAIWebSearchCapabilityCache) nowUTC() time.Time {
-	if c.now != nil {
-		return c.now().UTC()
-	}
-	return time.Now().UTC()
-}
-
 type openAIWebSearchResponse struct {
 	OutputText string                        `json:"output_text"`
 	Output     []openAIWebSearchResponseItem `json:"output"`
 }
-
 type openAIWebSearchResponseItem struct {
 	Type   string `json:"type"`
 	Action struct {
@@ -2958,7 +636,6 @@ type openAIWebSearchResponseItem struct {
 	} `json:"action"`
 	Content []openAIWebSearchContent `json:"content"`
 }
-
 type openAIWebSearchSource struct {
 	Type    string `json:"type"`
 	URL     string `json:"url"`
@@ -2966,13 +643,11 @@ type openAIWebSearchSource struct {
 	Snippet string `json:"snippet"`
 	Content string `json:"content"`
 }
-
 type openAIWebSearchContent struct {
 	Type        string                    `json:"type"`
 	Text        string                    `json:"text"`
 	Annotations []openAIWebSearchCitation `json:"annotations"`
 }
-
 type openAIWebSearchCitation struct {
 	Type  string `json:"type"`
 	URL   string `json:"url"`
@@ -2996,15 +671,7 @@ func (p openAIWebSearchProvider) Search(ctx context.Context, query string, limit
 	if reason, ok := p.capabilityCache.unavailable(capabilityKey); ok {
 		return nil, fmt.Errorf("openai_web_search unavailable: %s", reason)
 	}
-	body := map[string]any{
-		"model": model,
-		"tools": []map[string]string{
-			{"type": "web_search"},
-		},
-		"tool_choice": "auto",
-		"include":     []string{"web_search_call.action.sources"},
-		"input":       openAIWebSearchPrompt(query),
-	}
+	body := map[string]any{"model": model, "tools": []map[string]string{{"type": "web_search"}}, "tool_choice": "auto", "include": []string{"web_search_call.action.sources"}, "input": openAIWebSearchPrompt(query)}
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/responses", bytes.NewReader(data))
 	if err != nil {
@@ -3035,14 +702,12 @@ func (p openAIWebSearchProvider) Search(ctx context.Context, query string, limit
 	}
 	return results, nil
 }
-
 func (p openAIWebSearchProvider) httpClient() *http.Client {
 	if p.client != nil {
 		return p.client
 	}
 	return &http.Client{Timeout: 20 * time.Second}
 }
-
 func openAIWebSearchBaseURL(baseURL string) string {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
@@ -3050,16 +715,13 @@ func openAIWebSearchBaseURL(baseURL string) string {
 	}
 	return baseURL
 }
-
 func openAIWebSearchCapabilityKey(baseURL, model string) string {
 	return strings.ToLower(strings.TrimRight(strings.TrimSpace(baseURL), "/")) + "\x00" + strings.ToLower(strings.TrimSpace(model))
 }
-
 func openAIWebSearchPrompt(query string) string {
 	query = strings.TrimSpace(query)
 	return "Search the web for sources relevant to this research query. Return concise source-aware context, but prioritize discovering useful URLs.\n\nQuery: " + query
 }
-
 func classifyOpenAIWebSearchFailure(status int, body []byte) (string, bool) {
 	bodyText := strings.ToLower(researchBodySnippet(body))
 	switch status {
@@ -3075,7 +737,6 @@ func classifyOpenAIWebSearchFailure(status int, body []byte) (string, bool) {
 	}
 	return fmt.Sprintf("status %d: %s", status, researchBodySnippet(body)), false
 }
-
 func parseOpenAIWebSearchResults(data []byte, limit int) ([]webSearchResult, error) {
 	if limit <= 0 {
 		limit = 5
@@ -3105,12 +766,7 @@ func parseOpenAIWebSearchResults(data []byte, limit int) ([]webSearchResult, err
 		seen[key] = true
 		title = firstNonEmpty(title, rawURL)
 		snippet = clampResearchText(firstNonEmpty(snippet, contextText), 320)
-		results = append(results, webSearchResult{
-			Title:     title,
-			URL:       rawURL,
-			Snippet:   snippet,
-			Providers: []string{"openai_web_search"},
-		})
+		results = append(results, webSearchResult{Title: title, URL: rawURL, Snippet: snippet, Providers: []string{"openai_web_search"}})
 	}
 	for _, item := range response.Output {
 		for _, source := range item.Action.Sources {
@@ -3132,7 +788,6 @@ func parseOpenAIWebSearchResults(data []byte, limit int) ([]webSearchResult, err
 	}
 	return results, nil
 }
-
 func openAIWebSearchContextText(response openAIWebSearchResponse) string {
 	if strings.TrimSpace(response.OutputText) != "" {
 		return response.OutputText
@@ -3156,13 +811,11 @@ type deepSeekWebSearchResponse struct {
 		} `json:"server_tool_use"`
 	} `json:"usage"`
 }
-
 type deepSeekWebSearchContentBlock struct {
 	Type    string                          `json:"type"`
 	Text    string                          `json:"text"`
 	Content []deepSeekWebSearchResultSource `json:"content"`
 }
-
 type deepSeekWebSearchResultSource struct {
 	Type  string `json:"type"`
 	Title string `json:"title"`
@@ -3186,24 +839,7 @@ func (p deepSeekWebSearchProvider) Search(ctx context.Context, query string, lim
 	if reason, ok := p.capabilityCache.unavailable(capabilityKey); ok {
 		return nil, fmt.Errorf("deepseek_web_search unavailable: %s", reason)
 	}
-	body := map[string]any{
-		"model":      model,
-		"max_tokens": 900,
-		"tools": []map[string]any{
-			{
-				"type":     "web_search_20250305",
-				"name":     "web_search",
-				"max_uses": min(max(limit, 1), 5),
-			},
-		},
-		"tool_choice": map[string]string{
-			"type": "tool",
-			"name": "web_search",
-		},
-		"messages": []map[string]string{
-			{"role": "user", "content": deepSeekWebSearchPrompt(query)},
-		},
-	}
+	body := map[string]any{"model": model, "max_tokens": 900, "tools": []map[string]any{{"type": "web_search_20250305", "name": "web_search", "max_uses": min(max(limit, 1), 5)}}, "tool_choice": map[string]string{"type": "tool", "name": "web_search"}, "messages": []map[string]string{{"role": "user", "content": deepSeekWebSearchPrompt(query)}}}
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/v1/messages", bytes.NewReader(data))
 	if err != nil {
@@ -3235,7 +871,6 @@ func (p deepSeekWebSearchProvider) Search(ctx context.Context, query string, lim
 	}
 	return results, nil
 }
-
 func (p deepSeekWebSearchProvider) httpClient() *http.Client {
 	if p.client != nil {
 		return p.client
@@ -3252,12 +887,10 @@ func deepSeekAnthropicBaseURL(baseURL string) string {
 	}
 	return baseURL
 }
-
 func deepSeekWebSearchPrompt(query string) string {
 	query = strings.TrimSpace(query)
 	return "Use web search to find sources relevant to this research query. Return concise source-aware context, but prioritize discovering useful URLs.\n\nQuery: " + query
 }
-
 func classifyDeepSeekWebSearchFailure(status int, body []byte) (string, bool) {
 	bodyText := strings.ToLower(researchBodySnippet(body))
 	switch status {
@@ -3273,7 +906,6 @@ func classifyDeepSeekWebSearchFailure(status int, body []byte) (string, bool) {
 	}
 	return fmt.Sprintf("status %d: %s", status, researchBodySnippet(body)), false
 }
-
 func parseDeepSeekWebSearchResults(data []byte, limit int) ([]webSearchResult, error) {
 	if limit <= 0 {
 		limit = 5
@@ -3308,12 +940,7 @@ func parseDeepSeekWebSearchResults(data []byte, limit int) ([]webSearchResult, e
 				continue
 			}
 			seen[key] = true
-			results = append(results, webSearchResult{
-				Title:     firstNonEmpty(source.Title, rawURL),
-				URL:       rawURL,
-				Snippet:   clampResearchText(contextText, 320),
-				Providers: []string{"deepseek_web_search"},
-			})
+			results = append(results, webSearchResult{Title: firstNonEmpty(source.Title, rawURL), URL: rawURL, Snippet: clampResearchText(contextText, 320), Providers: []string{"deepseek_web_search"}})
 		}
 	}
 	if len(results) == 0 {
@@ -3321,7 +948,6 @@ func parseDeepSeekWebSearchResults(data []byte, limit int) ([]webSearchResult, e
 	}
 	return results, nil
 }
-
 func deepSeekWebSearchContextText(response deepSeekWebSearchResponse) string {
 	parts := []string{}
 	for _, block := range response.Content {
@@ -3331,7 +957,6 @@ func deepSeekWebSearchContextText(response deepSeekWebSearchResponse) string {
 	}
 	return strings.Join(parts, "\n")
 }
-
 func researchBodySnippet(b []byte) string {
 	const max = 200
 	s := strings.TrimSpace(string(b))
@@ -3346,7 +971,6 @@ type webFetcher struct {
 	renderer   browserRenderClient
 	retryDelay time.Duration
 }
-
 type renderedPage struct {
 	URL     string
 	Title   string
@@ -3354,7 +978,6 @@ type renderedPage struct {
 	Text    string
 	Snippet string
 }
-
 type fetchedDocument struct {
 	URL          string
 	CanonicalURL string
@@ -3454,19 +1077,8 @@ func (f webFetcher) Fetch(ctx context.Context, rawURL string) (fetchedDocument, 
 		}
 		return fetchedDocument{}, errors.New("too short")
 	}
-	return fetchedDocument{
-		URL:          rawURL,
-		CanonicalURL: canonicalURL,
-		Title:        firstNonEmpty(title, finalParsedHostTitle(canonicalParsed), finalParsedHostTitle(finalParsed)),
-		Domain:       domain,
-		Content:      text,
-		Snippet:      clampResearchText(text, 260),
-		StatusCode:   resp.StatusCode,
-		ContentType:  normalizedContentType,
-		Language:     detectResearchLanguage(text),
-	}, nil
+	return fetchedDocument{URL: rawURL, CanonicalURL: canonicalURL, Title: firstNonEmpty(title, finalParsedHostTitle(canonicalParsed), finalParsedHostTitle(finalParsed)), Domain: domain, Content: text, Snippet: clampResearchText(text, 260), StatusCode: resp.StatusCode, ContentType: normalizedContentType, Language: detectResearchLanguage(text)}, nil
 }
-
 func fetchedDocumentFromRenderedPage(rawURL, finalURL string, finalParsed *url.URL, contentType string, statusCode int, rendered renderedPage) (fetchedDocument, error) {
 	text := strings.TrimSpace(rendered.Text)
 	if text == "" && rendered.HTML != "" {
@@ -3492,27 +1104,14 @@ func fetchedDocumentFromRenderedPage(rawURL, finalURL string, finalParsed *url.U
 	} else if finalParsed != nil {
 		domain = finalParsed.Hostname()
 	}
-	return fetchedDocument{
-		URL:          rawURL,
-		CanonicalURL: canonicalURL,
-		Title:        firstNonEmpty(rendered.Title, extractHTMLTitle(rendered.HTML), finalParsedHostTitle(canonicalParsed), finalParsedHostTitle(finalParsed)),
-		Domain:       domain,
-		Content:      text,
-		Snippet:      firstNonEmpty(rendered.Snippet, clampResearchText(text, 260)),
-		StatusCode:   statusCode,
-		ContentType:  firstNonEmpty(contentType, "text/html"),
-		Language:     detectResearchLanguage(text),
-		Rendered:     true,
-	}, nil
+	return fetchedDocument{URL: rawURL, CanonicalURL: canonicalURL, Title: firstNonEmpty(rendered.Title, extractHTMLTitle(rendered.HTML), finalParsedHostTitle(canonicalParsed), finalParsedHostTitle(finalParsed)), Domain: domain, Content: text, Snippet: firstNonEmpty(rendered.Snippet, clampResearchText(text, 260)), StatusCode: statusCode, ContentType: firstNonEmpty(contentType, "text/html"), Language: detectResearchLanguage(text), Rendered: true}, nil
 }
-
 func (f webFetcher) httpClient() *http.Client {
 	if f.client != nil {
 		return f.client
 	}
 	return &http.Client{Timeout: 18 * time.Second}
 }
-
 func (f webFetcher) fetchWithRetry(ctx context.Context, rawURL string) (*http.Response, error) {
 	const maxAttempts = 3
 	var lastErr error
@@ -3554,7 +1153,6 @@ func (f webFetcher) fetchWithRetry(ctx context.Context, rawURL string) (*http.Re
 	}
 	return nil, errors.New("fetch failed")
 }
-
 func (f webFetcher) sleepBeforeRetry(ctx context.Context) error {
 	delay := f.retryDelay
 	if delay <= 0 {
@@ -3569,11 +1167,9 @@ func (f webFetcher) sleepBeforeRetry(ctx context.Context) error {
 		return nil
 	}
 }
-
 func isRetryableFetchStatus(statusCode int) bool {
 	return statusCode == http.StatusTooManyRequests || statusCode >= 500
 }
-
 func (f webFetcher) robotsAllows(ctx context.Context, target *url.URL) (bool, error) {
 	if target == nil || target.Scheme == "" || target.Host == "" {
 		return true, nil
@@ -3629,7 +1225,6 @@ func robotsAllowsPath(body, escapedPath string) bool {
 	}
 	return matched.allow
 }
-
 func parseResearchRobotsRules(body string) []robotsRule {
 	lines := strings.Split(body, "\n")
 	active := false
@@ -3669,7 +1264,6 @@ func parseResearchRobotsRules(body string) []robotsRule {
 	}
 	return rules
 }
-
 func normalizeRobotsPattern(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -3686,7 +1280,6 @@ func normalizeRobotsPattern(value string) string {
 	}
 	return value
 }
-
 func robotsPathMatches(path, pattern string) bool {
 	if pattern == "" {
 		return false
@@ -3699,7 +1292,6 @@ func robotsPathMatches(path, pattern string) bool {
 	}
 	return re.MatchString(path)
 }
-
 func (s *Server) CreateResearchRun(ctx context.Context, req researchrun.CreateRequest) (researchrun.CreateResponse, error) {
 	req.Query = strings.TrimSpace(req.Query)
 	if req.Query == "" {
@@ -3712,19 +1304,15 @@ func (s *Server) CreateResearchRun(ctx context.Context, req researchrun.CreateRe
 	_ = ctx
 	return researchrun.CreateResponse{RunID: run.ID, Status: run.Status}, nil
 }
-
 func (s *Server) GetResearchRun(runID string) (researchrun.Run, bool) {
 	return s.ensureResearchStore().Get(runID)
 }
-
 func (s *Server) WaitResearchRunEvents(ctx context.Context, runID string, after uint64) ([]researchrun.Event, bool) {
 	return s.ensureResearchStore().Wait(runID, after, ctx)
 }
-
 func (s *Server) CancelResearchRun(runID string) bool {
 	return s.ensureResearchStore().Cancel(runID)
 }
-
 func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (researchrun.SynthesisRetryResponse, error) {
 	store := s.ensureResearchStore()
 	run, ok := store.Get(runID)
@@ -3740,32 +1328,14 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (rese
 	emit := func(eventType string, payload map[string]any) {
 		created = append(created, store.Append(runID, eventType, payload))
 	}
-	emit("research.synthesis.started", map[string]any{
-		"evidence_count": len(evidence),
-		"retry":          true,
-	})
+	emit("research.synthesis.started", map[string]any{"evidence_count": len(evidence), "retry": true})
 	retryBudget := s.defaultResearchBudget(nil)
 	if s.researchDeepSearchEnabled() {
 		retryBudget = s.deepResearchBudget(retryBudget)
 	}
 	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport, retryBudget.MaxTokens)
 	emit("research.answer.delta", map[string]any{"text": answer, "retry": true})
-	emit("research.verification.done", map[string]any{
-		"status":                  verificationReport.Status,
-		"supported_claims":        verificationReport.SupportedClaims,
-		"weakly_supported_claims": verificationReport.WeaklySupportedClaims,
-		"unsupported":             verificationReport.UnsupportedClaims,
-		"citation_count":          verificationReport.CitationCount,
-		"invalid_citations":       verificationReport.InvalidCitations,
-		"unused_citations":        verificationReport.UnusedCitations,
-		"evidence_count":          verificationReport.EvidenceCount,
-		"coverage_ratio":          verificationReport.CoverageRatio,
-		"citation_coverage_ratio": verificationReport.CitationCoverageRatio,
-		"unsupported_claim_texts": verificationReport.UnsupportedClaimTexts,
-		"weak_claim_texts":        verificationReport.WeakClaimTexts,
-		"notes":                   verificationReport.Notes,
-		"retry":                   true,
-	})
+	emit("research.verification.done", map[string]any{"status": verificationReport.Status, "supported_claims": verificationReport.SupportedClaims, "weakly_supported_claims": verificationReport.WeaklySupportedClaims, "unsupported": verificationReport.UnsupportedClaims, "citation_count": verificationReport.CitationCount, "invalid_citations": verificationReport.InvalidCitations, "unused_citations": verificationReport.UnusedCitations, "evidence_count": verificationReport.EvidenceCount, "coverage_ratio": verificationReport.CoverageRatio, "citation_coverage_ratio": verificationReport.CitationCoverageRatio, "unsupported_claim_texts": verificationReport.UnsupportedClaimTexts, "weak_claim_texts": verificationReport.WeakClaimTexts, "notes": verificationReport.Notes, "retry": true})
 	completed := time.Now().UTC()
 	summary := completedResearchSummary(run.Stats)
 	store.Update(runID, func(run *researchrun.Run) {
@@ -3773,50 +1343,26 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (rese
 		run.CompletedAt = &completed
 		run.Summary = summary
 	})
-	emit("research.done", map[string]any{
-		"answer":   answer,
-		"summary":  summary,
-		"evidence": evidence,
-		"stats":    researchStatsPayload(run.Stats),
-		"retry":    true,
-	})
-	return researchrun.SynthesisRetryResponse{
-		RunID:  runID,
-		Status: researchrun.StatusCompleted,
-		Events: created,
-	}, nil
+	emit("research.done", map[string]any{"answer": answer, "summary": summary, "evidence": evidence, "stats": researchStatsPayload(run.Stats), "retry": true})
+	return researchrun.SynthesisRetryResponse{RunID: runID, Status: researchrun.StatusCompleted, Events: created}, nil
 }
-
 func (s *Server) ensureResearchStore() *ResearchRunStore {
 	if s.researchRuns == nil {
 		s.researchRuns = NewResearchRunStore()
 	}
 	return s.researchRuns
 }
-
 func (s *Server) startAgentResearchResponse(ctx context.Context, req agentapi.ChatRequest) agentapi.ChatResponse {
-	runReq := researchrun.CreateRequest{
-		SessionID: strings.TrimSpace(req.SessionID),
-		Query:     strings.TrimSpace(req.Message),
-		History:   req.History,
-	}
+	runReq := researchrun.CreateRequest{SessionID: strings.TrimSpace(req.SessionID), Query: strings.TrimSpace(req.Message), History: req.History}
 	run := s.ensureResearchStore().Create(runReq)
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.researchRuns.SetCancel(run.ID, cancel)
 	go s.runResearchAsync(runCtx, run.ID, runReq)
-	response := agentapi.ChatResponse{
-		Message:         "正在进行联网研究。",
-		Actions:         []agentapi.Action{},
-		Knowledge:       []agentapi.KnowledgeItem{},
-		SearchPerformed: false,
-		ResearchRunID:   run.ID,
-		Pipeline:        string(AgentIntentResearch),
-	}
+	response := agentapi.ChatResponse{Message: "正在进行联网研究。", Actions: []agentapi.Action{}, Knowledge: []agentapi.KnowledgeItem{}, SearchPerformed: false, ResearchRunID: run.ID, Pipeline: string(AgentIntentResearch)}
 	response.Memory = memoryForAgentResponse(req, response)
 	_ = ctx
 	return response
 }
-
 func (s *Server) runResearchAsync(ctx context.Context, runID string, req researchrun.CreateRequest) {
 	if s.researchRunner != nil {
 		s.researchRunner(ctx, runID, req)
@@ -3824,7 +1370,6 @@ func (s *Server) runResearchAsync(ctx context.Context, runID string, req researc
 	}
 	s.runResearch(ctx, runID, req)
 }
-
 func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.CreateRequest) {
 	store := s.ensureResearchStore()
 	now := time.Now().UTC()
@@ -3833,7 +1378,6 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		run.StartedAt = now
 	})
 	defer store.Finish(runID)
-
 	emit := func(eventType string, payload map[string]any) {
 		store.Append(runID, eventType, payload)
 	}
@@ -3846,13 +1390,8 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			run.CompletedAt = &completed
 			run.Summary = summary
 		})
-		emit("research.error", map[string]any{
-			"error":   err.Error(),
-			"summary": summary,
-			"stats":   researchStatsPayload(stats),
-		})
+		emit("research.error", map[string]any{"error": err.Error(), "summary": summary, "stats": researchStatsPayload(stats)})
 	}
-
 	query := strings.TrimSpace(req.Query)
 	budget := s.defaultResearchBudget(req.BudgetHint)
 	deepNetworkSearch := s.researchDeepSearchEnabled()
@@ -3861,27 +1400,13 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget.Timeout)
 	defer cancel()
-
 	emit("research.started", map[string]any{"query": query})
 	plan := s.planResearch(ctx, query, budget)
 	searchMode := "network"
 	if deepNetworkSearch {
 		searchMode = "deep_network"
 	}
-	emit("research.plan.created", map[string]any{
-		"plan":                plan,
-		"query_count":         len(plan.Queries),
-		"max_queries":         budget.MaxQueries,
-		"max_search_results":  budget.MaxSearchResults,
-		"max_fetches":         budget.MaxFetches,
-		"max_concurrency":     budget.MaxConcurrency,
-		"max_run_seconds":     budget.MaxRunSeconds,
-		"max_tokens":          budget.MaxTokens,
-		"provider_quota":      budget.ProviderQuota,
-		"deep_search_enabled": deepNetworkSearch,
-		"search_mode":         searchMode,
-	})
-
+	emit("research.plan.created", map[string]any{"plan": plan, "query_count": len(plan.Queries), "max_queries": budget.MaxQueries, "max_search_results": budget.MaxSearchResults, "max_fetches": budget.MaxFetches, "max_concurrency": budget.MaxConcurrency, "max_run_seconds": budget.MaxRunSeconds, "max_tokens": budget.MaxTokens, "provider_quota": budget.ProviderQuota, "deep_search_enabled": deepNetworkSearch, "search_mode": searchMode})
 	provider := s.webSearchProvider()
 	fetcher := s.webFetcher()
 	sourcePolicy := s.researchSourcePolicy()
@@ -3898,17 +1423,11 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	} else {
 		for _, planned := range plan.Queries {
 			if len(results) >= budget.MaxSearchResults {
-				emit("research.query.skipped", map[string]any{
-					"query":  planned.Text,
-					"reason": "search result budget reached",
-				})
+				emit("research.query.skipped", map[string]any{"query": planned.Text, "reason": "search result budget reached"})
 				continue
 			}
 			if providerCalls >= budget.ProviderQuota {
-				emit("research.query.skipped", map[string]any{
-					"query":  planned.Text,
-					"reason": "provider quota reached",
-				})
+				emit("research.query.skipped", map[string]any{"query": planned.Text, "reason": "provider quota reached"})
 				continue
 			}
 			if err := ctx.Err(); err != nil {
@@ -3926,21 +1445,11 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			for _, result := range found {
 				normalized := normalizeURLForDedup(result.URL)
 				if normalized == "" {
-					emit("research.query.skipped", map[string]any{
-						"query":  planned.Text,
-						"url":    result.URL,
-						"title":  result.Title,
-						"reason": "invalid url",
-					})
+					emit("research.query.skipped", map[string]any{"query": planned.Text, "url": result.URL, "title": result.Title, "reason": "invalid url"})
 					continue
 				}
 				if seenResultURL[normalized] {
-					emit("research.query.skipped", map[string]any{
-						"query":  planned.Text,
-						"url":    result.URL,
-						"title":  result.Title,
-						"reason": "duplicate result",
-					})
+					emit("research.query.skipped", map[string]any{"query": planned.Text, "url": result.URL, "title": result.Title, "reason": "duplicate result"})
 					continue
 				}
 				seenResultURL[normalized] = true
@@ -3950,22 +1459,17 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 					break
 				}
 			}
-			emit("research.query.result", map[string]any{
-				"query":        planned.Text,
-				"result_count": accepted,
-			})
+			emit("research.query.result", map[string]any{"query": planned.Text, "result_count": accepted})
 		}
 	}
 	store.Update(runID, func(run *researchrun.Run) {
 		run.Stats.QueryCount = providerCalls
 		run.Stats.SearchResultCount = len(results)
 	})
-
 	if len(results) == 0 {
 		fail(errors.New("没有获得可用搜索结果"))
 		return
 	}
-
 	acceptedEvidence := []ResearchEvidence{}
 	rejected := 0
 	fetchAttempts := 0
@@ -3998,8 +1502,6 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		interruptedResearchRun(store, runID, err, emit)
 		return
 	}
-	// ingestFetchedResults 把抓取结果转成已采纳/拒绝证据。抽成闭包以便 Phase 5 反馈轮复用，
-	// 复用同一套去重、来源策略、质量评估与统计逻辑。
 	ingestFetchedResults := func(fetchedResults []researchFetchResult) {
 		for _, fetched := range fetchedResults {
 			result := fetched.Result
@@ -4008,79 +1510,32 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			if err != nil {
 				rejected++
 				emit("research.fetch.failed", map[string]any{"url": result.URL, "title": result.Title, "error": err.Error(), "search_providers": result.Providers})
-				emit("research.evidence.rejected", map[string]any{
-					"url":              result.URL,
-					"title":            result.Title,
-					"search_providers": result.Providers,
-					"reason":           err.Error(),
-				})
+				emit("research.evidence.rejected", map[string]any{"url": result.URL, "title": result.Title, "search_providers": result.Providers, "reason": err.Error()})
 				updateEvidenceStats()
 				continue
 			}
 			fetchURL := firstNonEmpty(doc.CanonicalURL, doc.URL, result.URL)
 			fetchTitle := firstNonEmpty(doc.Title, result.Title, doc.Domain, fetchURL)
-			emit("research.fetch.done", map[string]any{
-				"url":              fetchURL,
-				"title":            fetchTitle,
-				"status_code":      doc.StatusCode,
-				"content_type":     doc.ContentType,
-				"language":         doc.Language,
-				"rendered":         doc.Rendered,
-				"search_providers": result.Providers,
-			})
+			emit("research.fetch.done", map[string]any{"url": fetchURL, "title": fetchTitle, "status_code": doc.StatusCode, "content_type": doc.ContentType, "language": doc.Language, "rendered": doc.Rendered, "search_providers": result.Providers})
 			sourceType := classifyResearchSource(fetchURL)
 			sourceWeight := researchSourceWeightWithPolicy(sourceType, sourcePolicy)
 			if decision := applyResearchSourcePolicy(fetchURL, sourceType, sourcePolicy); !decision.Allowed {
 				rejected++
-				emit("research.evidence.rejected", map[string]any{
-					"url":              fetchURL,
-					"title":            fetchTitle,
-					"domain":           doc.Domain,
-					"source_type":      sourceType,
-					"source_weight":    sourceWeight,
-					"content_type":     doc.ContentType,
-					"language":         doc.Language,
-					"rendered":         doc.Rendered,
-					"search_providers": result.Providers,
-					"reason":           decision.Reason,
-				})
+				emit("research.evidence.rejected", map[string]any{"url": fetchURL, "title": fetchTitle, "domain": doc.Domain, "source_type": sourceType, "source_weight": sourceWeight, "content_type": doc.ContentType, "language": doc.Language, "rendered": doc.Rendered, "search_providers": result.Providers, "reason": decision.Reason})
 				updateEvidenceStats()
 				continue
 			}
 			contentKey := contentFingerprint(doc.Content)
 			if contentKey != "" && seenContent[contentKey] {
 				rejected++
-				emit("research.evidence.rejected", map[string]any{
-					"url":              fetchURL,
-					"title":            fetchTitle,
-					"domain":           doc.Domain,
-					"source_type":      sourceType,
-					"source_weight":    sourceWeight,
-					"content_type":     doc.ContentType,
-					"language":         doc.Language,
-					"rendered":         doc.Rendered,
-					"search_providers": result.Providers,
-					"reason":           "duplicate content",
-				})
+				emit("research.evidence.rejected", map[string]any{"url": fetchURL, "title": fetchTitle, "domain": doc.Domain, "source_type": sourceType, "source_weight": sourceWeight, "content_type": doc.ContentType, "language": doc.Language, "rendered": doc.Rendered, "search_providers": result.Providers, "reason": "duplicate content"})
 				updateEvidenceStats()
 				continue
 			}
 			contentSignature := contentSimilaritySignature(doc.Content)
 			if duplicateSimilarity := maxContentSimilarity(contentSignature, seenContentSignatures); duplicateSimilarity >= 0.86 {
 				rejected++
-				emit("research.evidence.rejected", map[string]any{
-					"url":                  fetchURL,
-					"title":                fetchTitle,
-					"domain":               doc.Domain,
-					"source_type":          sourceType,
-					"source_weight":        sourceWeight,
-					"content_type":         doc.ContentType,
-					"language":             doc.Language,
-					"rendered":             doc.Rendered,
-					"search_providers":     result.Providers,
-					"reason":               "near duplicate content",
-					"duplicate_similarity": duplicateSimilarity,
-				})
+				emit("research.evidence.rejected", map[string]any{"url": fetchURL, "title": fetchTitle, "domain": doc.Domain, "source_type": sourceType, "source_weight": sourceWeight, "content_type": doc.ContentType, "language": doc.Language, "rendered": doc.Rendered, "search_providers": result.Providers, "reason": "near duplicate content", "duplicate_similarity": duplicateSimilarity})
 				updateEvidenceStats()
 				continue
 			}
@@ -4092,21 +1547,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			quality := assessResearchEvidenceQuality(query, doc, sourceType, score, acceptedDomainCount)
 			if quality.Reason != "" {
 				rejected++
-				emit("research.evidence.rejected", map[string]any{
-					"url":                 fetchURL,
-					"title":               fetchTitle,
-					"domain":              doc.Domain,
-					"source_type":         sourceType,
-					"source_weight":       sourceWeight,
-					"content_type":        doc.ContentType,
-					"language":            doc.Language,
-					"rendered":            doc.Rendered,
-					"search_providers":    result.Providers,
-					"score":               score,
-					"reason":              quality.Reason,
-					"content_length":      quality.ContentLength,
-					"matched_query_terms": quality.MatchedQueryTerms,
-				})
+				emit("research.evidence.rejected", map[string]any{"url": fetchURL, "title": fetchTitle, "domain": doc.Domain, "source_type": sourceType, "source_weight": sourceWeight, "content_type": doc.ContentType, "language": doc.Language, "rendered": doc.Rendered, "search_providers": result.Providers, "score": score, "reason": quality.Reason, "content_length": quality.ContentLength, "matched_query_terms": quality.MatchedQueryTerms})
 				updateEvidenceStats()
 				continue
 			}
@@ -4116,42 +1557,12 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 			if len(contentSignature) > 0 {
 				seenContentSignatures = append(seenContentSignatures, contentSignature)
 			}
-			evidence := ResearchEvidence{
-				ID:              "ev-" + uuid.NewString(),
-				URL:             result.URL,
-				CanonicalURL:    fetchURL,
-				Title:           fetchTitle,
-				Domain:          doc.Domain,
-				SourceType:      sourceType,
-				SourceWeight:    sourceWeight,
-				Language:        doc.Language,
-				Status:          "accepted",
-				Reason:          "fetched and extracted readable content",
-				Snippet:         firstNonEmpty(doc.Snippet, result.Snippet),
-				SearchProviders: result.Providers,
-				Score:           score,
-				Content:         doc.Content,
-			}
+			evidence := ResearchEvidence{ID: "ev-" + uuid.NewString(), URL: result.URL, CanonicalURL: fetchURL, Title: fetchTitle, Domain: doc.Domain, SourceType: sourceType, SourceWeight: sourceWeight, Language: doc.Language, Status: "accepted", Reason: "fetched and extracted readable content", Snippet: firstNonEmpty(doc.Snippet, result.Snippet), SearchProviders: result.Providers, Score: score, Content: doc.Content}
 			acceptedEvidence = append(acceptedEvidence, evidence)
 			if evidence.Domain != "" {
 				acceptedDomainCounts[evidence.Domain]++
 			}
-			emit("research.evidence.accepted", map[string]any{
-				"evidence_item":         evidence,
-				"url":                   evidence.CanonicalURL,
-				"title":                 evidence.Title,
-				"domain":                evidence.Domain,
-				"source_type":           evidence.SourceType,
-				"source_weight":         evidence.SourceWeight,
-				"content_type":          doc.ContentType,
-				"language":              evidence.Language,
-				"rendered":              doc.Rendered,
-				"search_providers":      evidence.SearchProviders,
-				"score":                 evidence.Score,
-				"content_length":        quality.ContentLength,
-				"matched_query_terms":   quality.MatchedQueryTerms,
-				"accepted_domain_count": acceptedDomainCounts[evidence.Domain],
-			})
+			emit("research.evidence.accepted", map[string]any{"evidence_item": evidence, "url": evidence.CanonicalURL, "title": evidence.Title, "domain": evidence.Domain, "source_type": evidence.SourceType, "source_weight": evidence.SourceWeight, "content_type": doc.ContentType, "language": evidence.Language, "rendered": doc.Rendered, "search_providers": evidence.SearchProviders, "score": evidence.Score, "content_length": quality.ContentLength, "matched_query_terms": quality.MatchedQueryTerms, "accepted_domain_count": acceptedDomainCounts[evidence.Domain]})
 			updateEvidenceStats()
 		}
 	}
@@ -4169,37 +1580,16 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		run.Stats.AcceptedEvidenceCount = len(acceptedEvidence)
 		run.Stats.RejectedEvidenceCount = rejected
 	})
-
 	if len(acceptedEvidence) == 0 {
 		fail(errors.New("没有提取到可用证据"))
 		return
 	}
-
 	conflictReport := checkResearchConflicts(acceptedEvidence)
-	emit("research.conflict.checked", map[string]any{
-		"status":             conflictReport.Status,
-		"agreement_count":    conflictReport.AgreementCount,
-		"conflict_count":     conflictReport.ConflictCount,
-		"weak_count":         conflictReport.WeakCount,
-		"source_count":       conflictReport.SourceCount,
-		"domain_count":       conflictReport.DomainCount,
-		"source_types":       conflictReport.SourceTypes,
-		"conflicting_claims": conflictReport.ConflictingClaims,
-		"notes":              conflictReport.Notes,
-	})
+	emit("research.conflict.checked", map[string]any{"status": conflictReport.Status, "agreement_count": conflictReport.AgreementCount, "conflict_count": conflictReport.ConflictCount, "weak_count": conflictReport.WeakCount, "source_count": conflictReport.SourceCount, "domain_count": conflictReport.DomainCount, "source_types": conflictReport.SourceTypes, "conflicting_claims": conflictReport.ConflictingClaims, "notes": conflictReport.Notes})
 	emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence)})
 	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
-
-	// Phase 5：反馈轮。首轮综合后若存在无支撑/弱支撑结论，且仍有时间与抓取额度，
-	// 就用这些结论文本作为补充 query，定向再检索一轮，合并新证据后只重新综合一次。
-	if weakClaims := researchWeakClaimQueries(verificationReport); len(weakClaims) > 0 &&
-		ctx.Err() == nil && providerCalls < budget.ProviderQuota && fetchAttempts < budget.MaxFetches {
-		emit("research.feedback.started", map[string]any{
-			"reason":               "supplement unsupported/weak claims",
-			"unsupported_claims":   verificationReport.UnsupportedClaims,
-			"weak_claims":          verificationReport.WeaklySupportedClaims,
-			"followup_query_count": len(weakClaims),
-		})
+	if weakClaims := researchWeakClaimQueries(verificationReport); len(weakClaims) > 0 && ctx.Err() == nil && providerCalls < budget.ProviderQuota && fetchAttempts < budget.MaxFetches {
+		emit("research.feedback.started", map[string]any{"reason": "supplement unsupported/weak claims", "unsupported_claims": verificationReport.UnsupportedClaims, "weak_claims": verificationReport.WeaklySupportedClaims, "followup_query_count": len(weakClaims)})
 		seenFetchURL := map[string]bool{}
 		for _, ev := range acceptedEvidence {
 			if key := normalizeURLForDedup(ev.CanonicalURL); key != "" {
@@ -4258,46 +1648,18 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 						acceptedEvidence[i].CitationID = i + 1
 					}
 					conflictReport = checkResearchConflicts(acceptedEvidence)
-					emit("research.feedback.evidence.added", map[string]any{
-						"added_count":    len(acceptedEvidence) - before,
-						"evidence_count": len(acceptedEvidence),
-					})
+					emit("research.feedback.evidence.added", map[string]any{"added_count": len(acceptedEvidence) - before, "evidence_count": len(acceptedEvidence)})
 					emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence), "round": "feedback"})
 					answer, verificationReport = s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
 				}
 			}
 		}
-		emit("research.feedback.done", map[string]any{
-			"unsupported_claims": verificationReport.UnsupportedClaims,
-			"weak_claims":        verificationReport.WeaklySupportedClaims,
-			"evidence_count":     len(acceptedEvidence),
-		})
+		emit("research.feedback.done", map[string]any{"unsupported_claims": verificationReport.UnsupportedClaims, "weak_claims": verificationReport.WeaklySupportedClaims, "evidence_count": len(acceptedEvidence)})
 	}
-
 	emit("research.answer.delta", map[string]any{"text": answer})
-	emit("research.verification.done", map[string]any{
-		"status":                  verificationReport.Status,
-		"supported_claims":        verificationReport.SupportedClaims,
-		"weakly_supported_claims": verificationReport.WeaklySupportedClaims,
-		"unsupported":             verificationReport.UnsupportedClaims,
-		"citation_count":          verificationReport.CitationCount,
-		"invalid_citations":       verificationReport.InvalidCitations,
-		"unused_citations":        verificationReport.UnusedCitations,
-		"evidence_count":          verificationReport.EvidenceCount,
-		"coverage_ratio":          verificationReport.CoverageRatio,
-		"citation_coverage_ratio": verificationReport.CitationCoverageRatio,
-		"unsupported_claim_texts": verificationReport.UnsupportedClaimTexts,
-		"weak_claim_texts":        verificationReport.WeakClaimTexts,
-		"notes":                   verificationReport.Notes,
-	})
+	emit("research.verification.done", map[string]any{"status": verificationReport.Status, "supported_claims": verificationReport.SupportedClaims, "weakly_supported_claims": verificationReport.WeaklySupportedClaims, "unsupported": verificationReport.UnsupportedClaims, "citation_count": verificationReport.CitationCount, "invalid_citations": verificationReport.InvalidCitations, "unused_citations": verificationReport.UnusedCitations, "evidence_count": verificationReport.EvidenceCount, "coverage_ratio": verificationReport.CoverageRatio, "citation_coverage_ratio": verificationReport.CitationCoverageRatio, "unsupported_claim_texts": verificationReport.UnsupportedClaimTexts, "weak_claim_texts": verificationReport.WeakClaimTexts, "notes": verificationReport.Notes})
 	completed := time.Now().UTC()
-	finalStats := researchrun.Stats{
-		QueryCount:            providerCalls,
-		SearchResultCount:     len(results),
-		FetchCount:            fetchAttempts,
-		AcceptedEvidenceCount: len(acceptedEvidence),
-		RejectedEvidenceCount: rejected,
-	}
+	finalStats := researchrun.Stats{QueryCount: providerCalls, SearchResultCount: len(results), FetchCount: fetchAttempts, AcceptedEvidenceCount: len(acceptedEvidence), RejectedEvidenceCount: rejected}
 	summary := completedResearchSummary(finalStats)
 	store.Update(runID, func(run *researchrun.Run) {
 		run.Status = researchrun.StatusCompleted
@@ -4305,16 +1667,10 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 		run.Summary = summary
 		run.Stats = finalStats
 	})
-	emit("research.done", map[string]any{
-		"answer":   answer,
-		"summary":  summary,
-		"evidence": acceptedEvidence,
-		"stats":    researchStatsPayload(finalStats),
-	})
+	emit("research.done", map[string]any{"answer": answer, "summary": summary, "evidence": acceptedEvidence, "stats": researchStatsPayload(finalStats)})
 }
 
 type researchEventEmitter func(string, map[string]any)
-
 type researchSearchQueryOutcome struct {
 	index   int
 	planned ResearchPlanQuery
@@ -4328,10 +1684,7 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 	}
 	callCount := min(len(plan.Queries), budget.ProviderQuota)
 	for index := callCount; index < len(plan.Queries); index++ {
-		emit("research.query.skipped", map[string]any{
-			"query":  plan.Queries[index].Text,
-			"reason": "provider quota reached",
-		})
+		emit("research.query.skipped", map[string]any{"query": plan.Queries[index].Text, "reason": "provider quota reached"})
 	}
 	if callCount == 0 {
 		return nil, 0, nil
@@ -4347,15 +1700,13 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 	outcomes := make(chan researchSearchQueryOutcome, callCount)
 	for index := 0; index < callCount; index++ {
 		planned := plan.Queries[index]
-		emit("research.query.started", map[string]any{
-			"query_id": planned.ID,
-			"query":    planned.Text,
-			"parallel": true,
-		})
+		emit("research.query.started", map[string]any{"query_id": planned.ID, "query": planned.Text, "parallel": true})
 		go func(index int, planned ResearchPlanQuery) {
 			select {
 			case sem <- struct{}{}:
-				defer func() { <-sem }()
+				defer func() {
+					<-sem
+				}()
 			case <-ctx.Done():
 				outcomes <- researchSearchQueryOutcome{index: index, planned: planned, err: ctx.Err()}
 				return
@@ -4368,7 +1719,6 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 			outcomes <- researchSearchQueryOutcome{index: index, planned: planned, found: found, err: err}
 		}(index, planned)
 	}
-
 	collected := make([]researchSearchQueryOutcome, callCount)
 	for range callCount {
 		select {
@@ -4380,16 +1730,12 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 			return nil, callCount, ctx.Err()
 		}
 	}
-
 	results := []webSearchResult{}
 	seenResultURL := map[string]bool{}
 	for _, outcome := range collected {
 		planned := outcome.planned
 		if len(results) >= budget.MaxSearchResults {
-			emit("research.query.skipped", map[string]any{
-				"query":  planned.Text,
-				"reason": "search result budget reached",
-			})
+			emit("research.query.skipped", map[string]any{"query": planned.Text, "reason": "search result budget reached"})
 			continue
 		}
 		if outcome.err != nil {
@@ -4400,23 +1746,11 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 		for _, result := range outcome.found {
 			normalized := normalizeURLForDedup(result.URL)
 			if normalized == "" {
-				emit("research.query.skipped", map[string]any{
-					"query":    planned.Text,
-					"url":      result.URL,
-					"title":    result.Title,
-					"reason":   "invalid url",
-					"parallel": true,
-				})
+				emit("research.query.skipped", map[string]any{"query": planned.Text, "url": result.URL, "title": result.Title, "reason": "invalid url", "parallel": true})
 				continue
 			}
 			if seenResultURL[normalized] {
-				emit("research.query.skipped", map[string]any{
-					"query":    planned.Text,
-					"url":      result.URL,
-					"title":    result.Title,
-					"reason":   "duplicate result",
-					"parallel": true,
-				})
+				emit("research.query.skipped", map[string]any{"query": planned.Text, "url": result.URL, "title": result.Title, "reason": "duplicate result", "parallel": true})
 				continue
 			}
 			seenResultURL[normalized] = true
@@ -4426,11 +1760,7 @@ func collectDeepResearchSearchResults(ctx context.Context, provider webSearchPro
 				break
 			}
 		}
-		emit("research.query.result", map[string]any{
-			"query":        planned.Text,
-			"result_count": accepted,
-			"parallel":     true,
-		})
+		emit("research.query.result", map[string]any{"query": planned.Text, "result_count": accepted, "parallel": true})
 	}
 	return results, callCount, nil
 }
@@ -4450,13 +1780,7 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 		relevance := researchSearchResultRelevance(query, result)
 		if shouldFetchResearchSearchResult(query, result) {
 			if len(targets) >= maxFetches {
-				emit("research.query.skipped", map[string]any{
-					"url":              result.URL,
-					"title":            result.Title,
-					"reason":           "fetch budget reached",
-					"search_relevance": relevance,
-					"search_providers": result.Providers,
-				})
+				emit("research.query.skipped", map[string]any{"url": result.URL, "title": result.Title, "reason": "fetch budget reached", "search_relevance": relevance, "search_providers": result.Providers})
 				continue
 			}
 			targets = append(targets, result)
@@ -4464,10 +1788,7 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 		}
 		lowRelevance = append(lowRelevance, researchFetchCandidate{Result: result, Relevance: relevance})
 	}
-
 	selectedFallback := map[string]bool{}
-	// 兜底补足：即使已有部分命中，只要数量低于下限，也从低相关候选里按排序补齐，
-	// 避免“过滤太狠 → 证据太少 → 综合薄/结论缺支撑”的链路。
 	fetchFloor := researchFetchFloor(maxFetches)
 	if len(targets) < fetchFloor && len(lowRelevance) > 0 {
 		fallbackLimit := max(fetchFloor, fallbackResearchFetchLimit(maxFetches))
@@ -4487,16 +1808,9 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 				key = strings.ToLower(strings.TrimSpace(candidate.Result.URL))
 			}
 			selectedFallback[key] = true
-			emit("research.fetch.fallback_selected", map[string]any{
-				"url":              candidate.Result.URL,
-				"title":            candidate.Result.Title,
-				"reason":           "top up below fetch floor",
-				"search_relevance": candidate.Relevance,
-				"search_providers": candidate.Result.Providers,
-			})
+			emit("research.fetch.fallback_selected", map[string]any{"url": candidate.Result.URL, "title": candidate.Result.Title, "reason": "top up below fetch floor", "search_relevance": candidate.Relevance, "search_providers": candidate.Result.Providers})
 		}
 	}
-
 	for _, candidate := range lowRelevance {
 		key := normalizeURLForDedup(candidate.Result.URL)
 		if key == "" {
@@ -4505,17 +1819,10 @@ func selectResearchFetchTargets(query string, results []webSearchResult, maxFetc
 		if selectedFallback[key] {
 			continue
 		}
-		emit("research.query.skipped", map[string]any{
-			"url":              candidate.Result.URL,
-			"title":            candidate.Result.Title,
-			"reason":           "low search result relevance",
-			"search_relevance": candidate.Relevance,
-			"search_providers": candidate.Result.Providers,
-		})
+		emit("research.query.skipped", map[string]any{"url": candidate.Result.URL, "title": candidate.Result.Title, "reason": "low search result relevance", "search_relevance": candidate.Relevance, "search_providers": candidate.Result.Providers})
 	}
 	return targets
 }
-
 func shouldVerifyWeakResearchCandidate(candidate researchFetchCandidate) bool {
 	if candidate.Relevance > 0 {
 		return true
@@ -4526,15 +1833,12 @@ func shouldVerifyWeakResearchCandidate(candidate researchFetchCandidate) bool {
 	}
 	return len(result.Providers) > 1
 }
-
 func fallbackResearchFetchLimit(maxFetches int) int {
 	if maxFetches <= 1 {
 		return 1
 	}
 	return min(maxFetches, min(4, max(2, maxFetches/4)))
 }
-
-// researchFetchFloor 给一次 research 的抓取数量设一个下限，确保综合阶段有足够证据。
 func researchFetchFloor(maxFetches int) int {
 	if maxFetches <= 1 {
 		return maxFetches
@@ -4548,7 +1852,6 @@ func researchFetchFloor(maxFetches int) int {
 	}
 	return floor
 }
-
 func rankResearchSearchResults(query string, results []webSearchResult) []webSearchResult {
 	ranked := append([]webSearchResult(nil), results...)
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -4564,7 +1867,6 @@ func rankResearchSearchResults(query string, results []webSearchResult) []webSea
 	})
 	return ranked
 }
-
 func shouldFetchResearchSearchResult(query string, result webSearchResult) bool {
 	concepts := meaningfulResearchConceptTokens(query)
 	if len(concepts) == 0 {
@@ -4575,14 +1877,11 @@ func shouldFetchResearchSearchResult(query string, result webSearchResult) bool 
 	}
 	text := searchResultRelevanceText(result)
 	matched := matchedResearchConceptTokenCount(text, concepts)
-	// 放宽抓取门槛：命中任一概念，或综合相关度达到较低阈值即抓取。
-	// 中文查询经常只能精确命中 1 个概念词，旧逻辑要求 2 个概念 + relevance>=0.5 会把大量相关页过滤掉。
 	if matched >= 1 {
 		return true
 	}
 	return researchSearchResultRelevance(query, result) >= 0.2
 }
-
 func researchSearchResultRelevance(query string, result webSearchResult) float64 {
 	concepts := meaningfulResearchConceptTokens(query)
 	if len(concepts) == 0 {
@@ -4607,16 +1906,9 @@ func researchSearchResultRelevance(query string, result webSearchResult) float64
 	}
 	return score
 }
-
 func searchResultRelevanceText(result webSearchResult) string {
-	return strings.ToLower(strings.Join([]string{
-		result.Title,
-		result.Snippet,
-		result.URL,
-		normalizedResearchResultDomain(result.URL),
-	}, " "))
+	return strings.ToLower(strings.Join([]string{result.Title, result.Snippet, result.URL, normalizedResearchResultDomain(result.URL)}, " "))
 }
-
 func meaningfulResearchQueryTokens(query string) []string {
 	raw := researchQueryTokens(query)
 	out := []string{}
@@ -4637,9 +1929,6 @@ func meaningfulResearchQueryTokens(query string) []string {
 	}
 	return out
 }
-
-// meaningfulResearchConceptTokens 返回“概念级”token（整词，不含 CJK 2-gram 碎片），
-// 作为相关度分母使用，避免中文查询被切成大量 bigram 后把分母撑大、relevance 永远过不了阈值。
 func meaningfulResearchConceptTokens(query string) []string {
 	raw := researchQueryConceptTokens(query)
 	out := []string{}
@@ -4660,7 +1949,6 @@ func meaningfulResearchConceptTokens(query string) []string {
 	}
 	return out
 }
-
 func matchedResearchTextConceptCount(text string, tokens []string) int {
 	text = strings.ToLower(text)
 	matched := 0
@@ -4671,10 +1959,6 @@ func matchedResearchTextConceptCount(text string, tokens []string) int {
 	}
 	return matched
 }
-
-// matchedResearchConceptTokenCount 统计命中的概念数。对 CJK 长概念词，
-// 若整词不在文本中，则按其 2-gram 分片做“部分命中”判断，只要有足够分片命中即视为命中该概念，
-// 从而兼顾召回（中文换种说法）与分母稳定（按概念而非碎片计数）。
 func matchedResearchConceptTokenCount(text string, concepts []string) int {
 	text = strings.ToLower(text)
 	matched := 0
@@ -4685,7 +1969,6 @@ func matchedResearchConceptTokenCount(text string, concepts []string) int {
 	}
 	return matched
 }
-
 func researchConceptMatchesText(text, concept string) bool {
 	concept = strings.ToLower(strings.TrimSpace(concept))
 	if concept == "" {
@@ -4695,11 +1978,9 @@ func researchConceptMatchesText(text, concept string) bool {
 		return true
 	}
 	runes := []rune(concept)
-	// 非 CJK 概念（英文词）不做分片，直接判定为未命中。
 	if researchQueryRuneClass([]rune(concept)[0]) != 2 || len(runes) < 3 {
 		return false
 	}
-	// CJK 长概念：用 2-gram 分片做部分命中。命中过半（或至少 2 片）即认为概念命中。
 	total := 0
 	hit := 0
 	for i := 0; i+2 <= len(runes); i++ {
@@ -4720,7 +2001,6 @@ func researchConceptMatchesText(text, concept string) bool {
 	}
 	return hit >= need
 }
-
 func researchTextMatchesToken(text, token string) bool {
 	for _, candidate := range researchQueryTokenExpansions(token) {
 		candidate = strings.ToLower(strings.TrimSpace(candidate))
@@ -4730,15 +2010,9 @@ func researchTextMatchesToken(text, token string) bool {
 	}
 	return false
 }
-
 func researchQueryStopToken(token string) bool {
-	return map[string]bool{
-		"如何": true, "怎么": true, "什么": true, "一下": true, "帮我": true, "请问": true, "请": true,
-		"the": true, "and": true, "for": true, "with": true, "about": true, "what": true, "how": true,
-		"why": true, "when": true, "where": true, "best": true, "practice": true, "practices": true,
-	}[token]
+	return map[string]bool{"如何": true, "怎么": true, "什么": true, "一下": true, "帮我": true, "请问": true, "请": true, "the": true, "and": true, "for": true, "with": true, "about": true, "what": true, "how": true, "why": true, "when": true, "where": true, "best": true, "practice": true, "practices": true}[token]
 }
-
 func researchQueryTokenExpansions(token string) []string {
 	switch token {
 	case "落地":
@@ -4755,7 +2029,6 @@ func researchQueryTokenExpansions(token string) []string {
 		return []string{token}
 	}
 }
-
 func cancelledResearchRun(store *ResearchRunStore, runID string, emit func(string, map[string]any)) {
 	completed := time.Now().UTC()
 	stats := currentResearchRunStats(store, runID)
@@ -4765,12 +2038,8 @@ func cancelledResearchRun(store *ResearchRunStore, runID string, emit func(strin
 		run.CompletedAt = &completed
 		run.Summary = summary
 	})
-	emit("research.cancelled", map[string]any{
-		"summary": summary,
-		"stats":   researchStatsPayload(stats),
-	})
+	emit("research.cancelled", map[string]any{"summary": summary, "stats": researchStatsPayload(stats)})
 }
-
 func interruptedResearchRun(store *ResearchRunStore, runID string, err error, emit func(string, map[string]any)) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		timedOutResearchRun(store, runID, emit)
@@ -4778,7 +2047,6 @@ func interruptedResearchRun(store *ResearchRunStore, runID string, err error, em
 	}
 	cancelledResearchRun(store, runID, emit)
 }
-
 func timedOutResearchRun(store *ResearchRunStore, runID string, emit func(string, map[string]any)) {
 	completed := time.Now().UTC()
 	stats := currentResearchRunStats(store, runID)
@@ -4788,12 +2056,7 @@ func timedOutResearchRun(store *ResearchRunStore, runID string, emit func(string
 		run.CompletedAt = &completed
 		run.Summary = summary
 	})
-	emit("research.error", map[string]any{
-		"error":   "research timeout",
-		"reason":  "timeout",
-		"summary": summary,
-		"stats":   researchStatsPayload(stats),
-	})
+	emit("research.error", map[string]any{"error": "research timeout", "reason": "timeout", "summary": summary, "stats": researchStatsPayload(stats)})
 }
 
 type researchFetchResult struct {
@@ -4817,7 +2080,6 @@ func fetchResearchDocuments(ctx context.Context, fetcher webFetcherClient, targe
 	if maxConcurrency > len(targets) {
 		maxConcurrency = len(targets)
 	}
-
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for worker := 0; worker < maxConcurrency; worker++ {
@@ -4846,7 +2108,6 @@ func fetchResearchDocuments(ctx context.Context, fetcher webFetcherClient, targe
 	wg.Wait()
 	return results
 }
-
 func researchEvidenceForSynthesisRetry(store *ResearchRunStore, runID string) []ResearchEvidence {
 	events, ok := store.Events(runID)
 	if !ok {
@@ -4875,7 +2136,6 @@ func researchEvidenceForSynthesisRetry(store *ResearchRunStore, runID string) []
 	})
 	return cloneResearchEvidenceWithCitationIDs(evidence)
 }
-
 func researchEvidenceSliceFromPayload(value any) []ResearchEvidence {
 	switch typed := value.(type) {
 	case []ResearchEvidence:
@@ -4894,7 +2154,6 @@ func researchEvidenceSliceFromPayload(value any) []ResearchEvidence {
 		return nil
 	}
 }
-
 func researchEvidenceFromPayload(value any) (ResearchEvidence, bool) {
 	switch typed := value.(type) {
 	case ResearchEvidence:
@@ -4913,7 +2172,6 @@ func researchEvidenceFromPayload(value any) (ResearchEvidence, bool) {
 		return ResearchEvidence{}, false
 	}
 }
-
 func cloneResearchEvidenceWithCitationIDs(evidence []ResearchEvidence) []ResearchEvidence {
 	out := append([]ResearchEvidence(nil), evidence...)
 	for i := range out {
@@ -4923,7 +2181,6 @@ func cloneResearchEvidenceWithCitationIDs(evidence []ResearchEvidence) []Researc
 	}
 	return out
 }
-
 func currentResearchRunStats(store *ResearchRunStore, runID string) researchrun.Stats {
 	run, ok := store.Get(runID)
 	if !ok {
@@ -4931,80 +2188,38 @@ func currentResearchRunStats(store *ResearchRunStore, runID string) researchrun.
 	}
 	return run.Stats
 }
-
 func researchStatsPayload(stats researchrun.Stats) map[string]any {
-	return map[string]any{
-		"query_count":             stats.QueryCount,
-		"search_result_count":     stats.SearchResultCount,
-		"fetch_count":             stats.FetchCount,
-		"accepted_evidence_count": stats.AcceptedEvidenceCount,
-		"rejected_evidence_count": stats.RejectedEvidenceCount,
-	}
+	return map[string]any{"query_count": stats.QueryCount, "search_result_count": stats.SearchResultCount, "fetch_count": stats.FetchCount, "accepted_evidence_count": stats.AcceptedEvidenceCount, "rejected_evidence_count": stats.RejectedEvidenceCount}
 }
-
 func completedResearchSummary(stats researchrun.Stats) string {
-	return fmt.Sprintf(
-		"已完成联网研究：搜索 %d 组 query，发现 %d 条候选，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。",
-		stats.QueryCount,
-		stats.SearchResultCount,
-		stats.FetchCount,
-		stats.AcceptedEvidenceCount,
-		stats.RejectedEvidenceCount,
-	)
+	return fmt.Sprintf("已完成联网研究：搜索 %d 组 query，发现 %d 条候选，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。", stats.QueryCount, stats.SearchResultCount, stats.FetchCount, stats.AcceptedEvidenceCount, stats.RejectedEvidenceCount)
 }
-
 func cancelledResearchSummary(stats researchrun.Stats) string {
 	if stats.QueryCount == 0 && stats.FetchCount == 0 && stats.AcceptedEvidenceCount == 0 && stats.RejectedEvidenceCount == 0 {
 		return "已取消联网研究。"
 	}
-	return fmt.Sprintf(
-		"已取消联网研究：已搜索 %d 组 query，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。",
-		stats.QueryCount,
-		stats.FetchCount,
-		stats.AcceptedEvidenceCount,
-		stats.RejectedEvidenceCount,
-	)
+	return fmt.Sprintf("已取消联网研究：已搜索 %d 组 query，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。", stats.QueryCount, stats.FetchCount, stats.AcceptedEvidenceCount, stats.RejectedEvidenceCount)
 }
-
 func timedOutResearchSummary(stats researchrun.Stats) string {
 	if stats.QueryCount == 0 && stats.FetchCount == 0 && stats.AcceptedEvidenceCount == 0 && stats.RejectedEvidenceCount == 0 {
 		return "联网研究超时。"
 	}
-	return fmt.Sprintf(
-		"联网研究超时：已搜索 %d 组 query，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。",
-		stats.QueryCount,
-		stats.FetchCount,
-		stats.AcceptedEvidenceCount,
-		stats.RejectedEvidenceCount,
-	)
+	return fmt.Sprintf("联网研究超时：已搜索 %d 组 query，读取 %d 个网页，采纳 %d 个来源，拒绝 %d 个。", stats.QueryCount, stats.FetchCount, stats.AcceptedEvidenceCount, stats.RejectedEvidenceCount)
 }
-
 func (s *Server) researchDeepSearchEnabled() bool {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
 	return s.cfg != nil && s.cfg.Search.DeepSearchEnabled
 }
-
 func (s *Server) defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
 	return researchBudgetFromConfigWithFallback(s.researchBudgetConfig(false), config.DefaultResearchBudget(), hint)
 }
-
 func defaultResearchBudget(hint *researchrun.Budget) researchrun.Budget {
 	return researchBudgetFromConfigWithFallback(config.DefaultResearchBudget(), config.DefaultResearchBudget(), hint)
 }
-
 func researchBudgetFromConfigWithFallback(cfg, fallback config.ResearchBudgetConfig, hint *researchrun.Budget) researchrun.Budget {
 	cfg = config.NormalizeResearchBudget(cfg, fallback)
-	budget := researchrun.Budget{
-		MaxQueries:       cfg.MaxQueries,
-		MaxSearchResults: cfg.MaxSearchResults,
-		MaxFetches:       cfg.MaxFetches,
-		MaxConcurrency:   cfg.MaxConcurrency,
-		MaxRunSeconds:    cfg.MaxRunSeconds,
-		MaxTokens:        cfg.MaxTokens,
-		ProviderQuota:    cfg.ProviderQuota,
-		Timeout:          time.Duration(cfg.MaxRunSeconds) * time.Second,
-	}
+	budget := researchrun.Budget{MaxQueries: cfg.MaxQueries, MaxSearchResults: cfg.MaxSearchResults, MaxFetches: cfg.MaxFetches, MaxConcurrency: cfg.MaxConcurrency, MaxRunSeconds: cfg.MaxRunSeconds, MaxTokens: cfg.MaxTokens, ProviderQuota: cfg.ProviderQuota, Timeout: time.Duration(cfg.MaxRunSeconds) * time.Second}
 	if hint != nil {
 		if hint.MaxQueries > 0 {
 			budget.MaxQueries = min(hint.MaxQueries, max(budget.MaxQueries, 12))
@@ -5031,7 +2246,6 @@ func researchBudgetFromConfigWithFallback(cfg, fallback config.ResearchBudgetCon
 	}
 	return budget
 }
-
 func (s *Server) researchBudgetConfig(deep bool) config.ResearchBudgetConfig {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
@@ -5046,7 +2260,6 @@ func (s *Server) researchBudgetConfig(deep bool) config.ResearchBudgetConfig {
 	}
 	return s.cfg.Research.Budget
 }
-
 func (s *Server) deepResearchBudget(budget researchrun.Budget) researchrun.Budget {
 	deep := researchBudgetFromConfigWithFallback(s.researchBudgetConfig(true), config.DefaultDeepResearchBudget(), nil)
 	budget.MaxQueries = max(budget.MaxQueries, deep.MaxQueries)
@@ -5059,7 +2272,6 @@ func (s *Server) deepResearchBudget(budget researchrun.Budget) researchrun.Budge
 	budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 	return budget
 }
-
 func deepResearchBudget(budget researchrun.Budget) researchrun.Budget {
 	budget.MaxQueries = max(budget.MaxQueries, 12)
 	budget.MaxSearchResults = max(budget.MaxSearchResults, 60)
@@ -5071,7 +2283,6 @@ func deepResearchBudget(budget researchrun.Budget) researchrun.Budget {
 	budget.Timeout = time.Duration(budget.MaxRunSeconds) * time.Second
 	return budget
 }
-
 func (s *Server) planResearch(ctx context.Context, query string, budget researchrun.Budget) ResearchPlan {
 	goal := query
 	questions := []string{query}
@@ -5087,31 +2298,17 @@ func (s *Server) planResearch(ctx context.Context, query string, budget research
 		queries = append(queries, researchPlanQueriesFromRaw(llmPlan.Queries)...)
 		llmEnglishQuery = strings.TrimSpace(llmPlan.EnglishQuery)
 	}
-	// 先对规划出的查询去重并按预算裁剪。英文双语伴随查询在裁剪之后再加入，
-	// 因此它是「附加」的：不占用 MaxQueries 预算，也绝不会挤掉任何已规划的来源查询。
 	queries = dedupeResearchPlanQueries(queries)
 	if len(queries) > budget.MaxQueries {
 		queries = queries[:budget.MaxQueries]
 	}
-	// Phase 6: 双语平行检索。含中文的查询生成英文等价版本，紧跟在用户原始查询之后
-	// （index 1），排在所有派生（site:/LLM 扩展）查询之前，获得与原始查询相邻的高优先级。
-	// 优先用 LLM 给出的忠实英文翻译（语义完整）；LLM 不可用/未给翻译时，
-	// 降级到字典桥接 bridgeChineseResearchQueryToEnglish（关键词级兜底）。
-	//
-	// 设计要点：
-	//   - 原始查询始终位于 index 0，永不被英文版挤掉，也永不被预算裁剪掉。
-	//   - 英文版作为附加平行轨道在裁剪后插入，是 MaxQueries 之外的额外一槽，
-	//     不会牺牲任何已规划的来源查询（arxiv/github/article 等）。
-	//   - SourceHint 标记为 "english_translation"，供下游优先级与遥测识别双语轨道。
 	if englishQuery := researchEnglishCompanionQuery(query, llmEnglishQuery); englishQuery != "" {
 		companion := ResearchPlanQuery{Text: englishQuery, SourceHint: "english_translation"}
-		// 仅当英文版尚未出现在查询列表时才插入，避免与已有英文 query 重复。
 		if !researchPlanQueriesContainText(queries, companion.Text) {
 			switch {
 			case len(queries) == 0:
 				queries = []ResearchPlanQuery{companion}
 			default:
-				// 在原始查询（index 0）之后插入英文等价版本。
 				rest := append([]ResearchPlanQuery{companion}, queries[1:]...)
 				queries = append(queries[:1:1], rest...)
 			}
@@ -5120,64 +2317,35 @@ func (s *Server) planResearch(ctx context.Context, query string, budget research
 	for i := range queries {
 		queries[i].ID = "q" + strconv.Itoa(i+1)
 	}
-	return ResearchPlan{
-		Goal:      goal,
-		Questions: questions,
-		Queries:   queries,
-		Budget:    budget,
-	}
+	return ResearchPlan{Goal: goal, Questions: questions, Queries: queries, Budget: budget}
 }
-
 func deterministicResearchQueries(query string) []ResearchPlanQuery {
 	queries := []ResearchPlanQuery{{Text: query}}
 	lower := strings.ToLower(query)
 	if wantsAcademicResearch(lower) {
-		queries = append(queries,
-			ResearchPlanQuery{Text: query + " site:arxiv.org", SourceHint: "paper"},
-			ResearchPlanQuery{Text: query + " site:openreview.net", SourceHint: "paper"},
-		)
+		queries = append(queries, ResearchPlanQuery{Text: query + " site:arxiv.org", SourceHint: "paper"}, ResearchPlanQuery{Text: query + " site:openreview.net", SourceHint: "paper"})
 	}
 	if wantsGitHubResearch(lower) {
-		queries = append(queries,
-			ResearchPlanQuery{Text: query + " site:github.com", SourceHint: "github"},
-		)
+		queries = append(queries, ResearchPlanQuery{Text: query + " site:github.com", SourceHint: "github"})
 	}
 	if wantsAgentImplementationResearch(lower) {
-		queries = append(queries,
-			ResearchPlanQuery{Text: query + " AI agent 落地 架构 实践 案例", SourceHint: "article"},
-			ResearchPlanQuery{Text: "AI agent implementation architecture best practices production case study", SourceHint: "docs"},
-			ResearchPlanQuery{Text: "enterprise AI agent deployment workflow tools guardrails evaluation", SourceHint: "article"},
-			ResearchPlanQuery{Text: "AI agent production case studies enterprise implementation examples", SourceHint: "article"},
-			ResearchPlanQuery{Text: "AI 智能体 落地 案例 企业 实践 架构 工作流", SourceHint: "article"},
-			ResearchPlanQuery{Text: "AI agent deployment examples customer support coding workflow operations", SourceHint: "article"},
-		)
+		queries = append(queries, ResearchPlanQuery{Text: query + " AI agent 落地 架构 实践 案例", SourceHint: "article"}, ResearchPlanQuery{Text: "AI agent implementation architecture best practices production case study", SourceHint: "docs"}, ResearchPlanQuery{Text: "enterprise AI agent deployment workflow tools guardrails evaluation", SourceHint: "article"}, ResearchPlanQuery{Text: "AI agent production case studies enterprise implementation examples", SourceHint: "article"}, ResearchPlanQuery{Text: "AI 智能体 落地 案例 企业 实践 架构 工作流", SourceHint: "article"}, ResearchPlanQuery{Text: "AI agent deployment examples customer support coding workflow operations", SourceHint: "article"})
 	}
 	return queries
 }
-
-// researchEnglishCompanionQuery 为含中文的研究查询挑一条英文等价 query。
-// 优先用 LLM 给出的忠实翻译；若 LLM 未给（或退化成和原文相同），降级到字典桥接。
-// 对纯英文/无中文的查询返回空串，避免重复占用预算。
 func researchEnglishCompanionQuery(query, llmEnglishQuery string) string {
 	if !researchQueryContainsChinese(query) {
 		return ""
 	}
 	english := strings.TrimSpace(llmEnglishQuery)
-	// LLM 偶尔会把原文照抄到 english_query，或返回仍含中文的串；这类退化结果不可用，走兜底。
 	if english != "" && english != strings.TrimSpace(query) && !researchQueryContainsChinese(english) {
 		return english
 	}
-	// 字典桥接只对「以中文为主」的查询有意义：若查询已大量包含英文 token，
-	// 其英文内容在原始查询里已可被检索，桥接只会把英文部分碎片化成噪声
-	// （如 "deep research agent 论文" 被切成 "de ee ep ..."）。对这类混合查询直接放弃伴随查询。
 	if researchQueryMostlyEnglish(query) {
 		return ""
 	}
 	return bridgeChineseResearchQueryToEnglish(query)
 }
-
-// researchQueryMostlyEnglish 判断查询的字母/数字 rune 是否以拉丁（class 1）为主。
-// 仅统计字母与数字 rune（忽略空白与标点），当 class-1 rune 占比 ≥ 0.5 时认为查询已以英文为主。
 func researchQueryMostlyEnglish(query string) bool {
 	latin := 0
 	han := 0
@@ -5194,8 +2362,6 @@ func researchQueryMostlyEnglish(query string) bool {
 	}
 	return latin*2 >= (latin + han)
 }
-
-// researchQueryContainsChinese 判断查询里是否含有汉字（rune class 2）。
 func researchQueryContainsChinese(query string) bool {
 	for _, r := range query {
 		if researchQueryRuneClass(r) == 2 {
@@ -5204,9 +2370,6 @@ func researchQueryContainsChinese(query string) bool {
 	}
 	return false
 }
-
-// bridgeChineseResearchQueryToEnglish 把含中文的查询里能识别的概念翻成英文，
-// 拼成一条英文 query。无法翻译的概念会被丢弃；若没有任何可翻译概念则返回空串。
 func bridgeChineseResearchQueryToEnglish(query string) string {
 	concepts := meaningfulResearchConceptTokens(query)
 	if len(concepts) == 0 {
@@ -5239,7 +2402,6 @@ func bridgeChineseResearchQueryToEnglish(query string) string {
 			}
 			continue
 		}
-		// 纯英文/数字概念直接保留。
 		if len(concept) > 0 && researchQueryRuneClass([]rune(concept)[0]) == 1 {
 			add(concept)
 		}
@@ -5252,8 +2414,6 @@ func bridgeChineseResearchQueryToEnglish(query string) string {
 	}
 	return strings.Join(terms, " ")
 }
-
-// researchConceptEnglishHint 给常见中文概念一个英文译法。优先复用 token 展开表里的英文项。
 func researchConceptEnglishHint(concept string) ([]string, bool) {
 	concept = strings.ToLower(strings.TrimSpace(concept))
 	if concept == "" {
@@ -5274,7 +2434,6 @@ func researchConceptEnglishHint(concept string) ([]string, bool) {
 			english = append(english, v)
 		}
 	}
-	// 先在词内做滑动窗口（2-4 rune）匹配已知词典，捕捉未分词中文串里的“智能体/大模型”等术语。
 	runes := []rune(concept)
 	for size := 4; size >= 2; size-- {
 		for i := 0; i+size <= len(runes); i++ {
@@ -5283,7 +2442,6 @@ func researchConceptEnglishHint(concept string) ([]string, bool) {
 			}
 		}
 	}
-	// 退而求其次：从 2-gram 展开表里收集英文项。
 	for i := 0; i+2 <= len(runes); i++ {
 		for _, exp := range researchQueryTokenExpansions(string(runes[i : i+2])) {
 			exp = strings.TrimSpace(exp)
@@ -5302,81 +2460,29 @@ func researchConceptEnglishHint(concept string) ([]string, bool) {
 	return english, true
 }
 
-var researchConceptEnglishDict = map[string][]string{
-	"智能体":  {"AI agent"},
-	"智能代理": {"AI agent"},
-	"大模型":  {"large language model", "LLM"},
-	"语言模型": {"language model"},
-	"落地":   {"implementation", "production"},
-	"部署":   {"deployment"},
-	"架构":   {"architecture"},
-	"方案":   {"solution"},
-	"案例":   {"case study"},
-	"实践":   {"best practices"},
-	"工作流":  {"workflow"},
-	"工具":   {"tools"},
-	"评估":   {"evaluation"},
-	"企业":   {"enterprise"},
-	"开源":   {"open source"},
-	"框架":   {"framework"},
-	"性能":   {"performance"},
-	"优化":   {"optimization"},
-	"对比":   {"comparison"},
-	"教程":   {"tutorial"},
-	"原理":   {"how it works", "principle"},
-}
+var researchConceptEnglishDict = map[string][]string{"智能体": {"AI agent"}, "智能代理": {"AI agent"}, "大模型": {"large language model", "LLM"}, "语言模型": {"language model"}, "落地": {"implementation", "production"}, "部署": {"deployment"}, "架构": {"architecture"}, "方案": {"solution"}, "案例": {"case study"}, "实践": {"best practices"}, "工作流": {"workflow"}, "工具": {"tools"}, "评估": {"evaluation"}, "企业": {"enterprise"}, "开源": {"open source"}, "框架": {"framework"}, "性能": {"performance"}, "优化": {"optimization"}, "对比": {"comparison"}, "教程": {"tutorial"}, "原理": {"how it works", "principle"}}
 
 func wantsAgentImplementationResearch(lower string) bool {
-	return containsAny(lower,
-		"agent", "智能体", "智能代理", "autogpt", "langchain", "crewai",
-	) && containsAny(lower,
-		"落地", "实践", "实施", "应用", "架构", "方案", "案例", "部署", "implementation", "production", "deploy", "deployment", "case study",
-	)
+	return containsAny(lower, "agent", "智能体", "智能代理", "autogpt", "langchain", "crewai") && containsAny(lower, "落地", "实践", "实施", "应用", "架构", "方案", "案例", "部署", "implementation", "production", "deploy", "deployment", "case study")
 }
-
 func wantsAcademicResearch(lower string) bool {
-	return containsAny(lower,
-		"论文", "学术", "paper", "papers", "arxiv", "openreview", "conference", "survey", "综述",
-	)
+	return containsAny(lower, "论文", "学术", "paper", "papers", "arxiv", "openreview", "conference", "survey", "综述")
 }
-
 func wantsMedicalResearch(lower string) bool {
-	return containsAny(lower,
-		"医学", "医疗", "临床", "诊断", "治疗", "药物", "疾病", "患者", "health", "medical", "clinical", "medicine", "disease", "therapy", "treatment", "drug", "pubmed",
-	)
+	return containsAny(lower, "医学", "医疗", "临床", "诊断", "治疗", "药物", "疾病", "患者", "health", "medical", "clinical", "medicine", "disease", "therapy", "treatment", "drug", "pubmed")
 }
-
 func wantsGitHubResearch(lower string) bool {
-	return containsAny(lower,
-		"github", "开源", "源码", "repo", "repository", "repositories", "代码实现", "实现项目",
-	)
+	return containsAny(lower, "github", "开源", "源码", "repo", "repository", "repositories", "代码实现", "实现项目")
 }
-
 func wantsNamedOpenSourceProjectResearch(lower string) bool {
-	return containsAny(lower,
-		"langchain", "crewai", "autogpt", "llamaindex", "autogen", "dify", "flowise", "open source",
-	)
+	return containsAny(lower, "langchain", "crewai", "autogpt", "llamaindex", "autogen", "dify", "flowise", "open source")
 }
-
 func wantsPackageResearch(lower string) bool {
-	return containsAny(lower,
-		"npm", "node", "nodejs", "javascript package", "typescript package",
-		"crate", "crates.io", "rust crate",
-		"maven", "gradle", "java package", "artifact",
-		"package", "library", "sdk", "依赖", "包", "库",
-	)
+	return containsAny(lower, "npm", "node", "nodejs", "javascript package", "typescript package", "crate", "crates.io", "rust crate", "maven", "gradle", "java package", "artifact", "package", "library", "sdk", "依赖", "包", "库")
 }
-
 func wantsTechnicalResearch(lower string) bool {
-	return wantsAgentImplementationResearch(lower) ||
-		wantsGitHubResearch(lower) ||
-		wantsNamedOpenSourceProjectResearch(lower) ||
-		wantsPackageResearch(lower) ||
-		containsAny(lower,
-			"编程", "开发", "代码", "技术", "系统", "架构", "工程", "部署", "框架", "api", "sdk", "software", "developer", "architecture", "deployment", "framework", "workflow", "agent",
-		)
+	return wantsAgentImplementationResearch(lower) || wantsGitHubResearch(lower) || wantsNamedOpenSourceProjectResearch(lower) || wantsPackageResearch(lower) || containsAny(lower, "编程", "开发", "代码", "技术", "系统", "架构", "工程", "部署", "框架", "api", "sdk", "software", "developer", "architecture", "deployment", "framework", "workflow", "agent")
 }
-
 func researchQueriesFromTexts(texts []string, sourceHint string) []ResearchPlanQuery {
 	queries := []ResearchPlanQuery{}
 	for _, text := range texts {
@@ -5388,7 +2494,6 @@ func researchQueriesFromTexts(texts []string, sourceHint string) []ResearchPlanQ
 	}
 	return queries
 }
-
 func cleanResearchQuestions(questions []string) []string {
 	out := []string{}
 	for _, question := range questions {
@@ -5399,7 +2504,6 @@ func cleanResearchQuestions(questions []string) []string {
 	}
 	return out
 }
-
 func researchPlanQueriesFromRaw(raw []json.RawMessage) []ResearchPlanQuery {
 	queries := []ResearchPlanQuery{}
 	for _, item := range raw {
@@ -5421,7 +2525,6 @@ func researchPlanQueriesFromRaw(raw []json.RawMessage) []ResearchPlanQuery {
 	}
 	return queries
 }
-
 func dedupeResearchPlanQueries(queries []ResearchPlanQuery) []ResearchPlanQuery {
 	out := []ResearchPlanQuery{}
 	seen := map[string]int{}
@@ -5443,10 +2546,6 @@ func dedupeResearchPlanQueries(queries []ResearchPlanQuery) []ResearchPlanQuery 
 	}
 	return out
 }
-
-// researchPlanQueriesContainText 判断查询列表中是否已存在与 text 等价的查询，
-// 大小写/首尾空白不敏感，与 dedupeResearchPlanQueries 的去重口径一致。
-// 用于在追加英文双语伴随查询前避免与已有英文 query 重复。
 func researchPlanQueriesContainText(queries []ResearchPlanQuery, text string) bool {
 	target := strings.ToLower(strings.TrimSpace(text))
 	if target == "" {
@@ -5459,7 +2558,6 @@ func researchPlanQueriesContainText(queries []ResearchPlanQuery, text string) bo
 	}
 	return false
 }
-
 func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries int) (llmResearchPlan, bool) {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
@@ -5481,7 +2579,6 @@ func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries i
 - source_hint 只能使用 paper、github、docs、official、product、article、community 之一；不确定就留空。
 - 最多生成 ` + strconv.Itoa(maxQueries) + ` 条。
 - 不要回答问题。`
-	// 规划输出 token 随 query 数放大，避免子问题/英文术语 query 被截断。
 	planTokens := 200 + maxQueries*80
 	if planTokens < 320 {
 		planTokens = 320
@@ -5499,7 +2596,6 @@ func (s *Server) llmResearchPlan(ctx context.Context, query string, maxQueries i
 	}
 	return parsed, len(parsed.Queries) > 0 || strings.TrimSpace(parsed.Goal) != "" || strings.TrimSpace(parsed.EnglishQuery) != "" || len(cleanResearchQuestions(parsed.Questions)) > 0
 }
-
 func (s *Server) webSearchProvider() webSearchProvider {
 	provider := s.researchProvider
 	if provider == nil {
@@ -5513,67 +2609,26 @@ func (s *Server) webSearchProvider() webSearchProvider {
 			agentProviderName, agentProvider, agentModel = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
 		}
 		s.cfgMu.RUnlock()
-		provider = defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(
-			web,
-			agentProviderName,
-			agentProvider,
-			agentModel,
-			s.ensureOpenAIWebSearchCapabilityCache(),
-			s.ensureDeepSeekWebSearchCapabilityCache(),
-		)
+		provider = defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web, agentProviderName, agentProvider, agentModel, s.ensureOpenAIWebSearchCapabilityCache(), s.ensureDeepSeekWebSearchCapabilityCache())
 	}
 	return cachedResearchProvider{inner: provider, cache: s.ensureResearchCache()}
 }
-
 func defaultResearchProviderFromWebSearchConfig(web config.ResearchWebSearchConfig) defaultResearchProvider {
 	return defaultResearchProviderFromWebSearchConfigWithOpenAIWebSearch(web, config.Provider{}, "", nil)
 }
-
 func defaultResearchProviderFromWebSearchConfigWithOpenAIWebSearch(web config.ResearchWebSearchConfig, agentProvider config.Provider, agentModel string, openAIWebSearchCache *openAIWebSearchCapabilityCache) defaultResearchProvider {
 	return defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web, "", agentProvider, agentModel, openAIWebSearchCache, nil)
 }
-
 func defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web config.ResearchWebSearchConfig, agentProviderName string, agentProvider config.Provider, agentModel string, openAIWebSearchCache, deepSeekWebSearchCache *openAIWebSearchCapabilityCache) defaultResearchProvider {
 	client := researchHTTPClient(web.ProxyURL, 15*time.Second)
-	provider := defaultResearchProvider{
-		duckDuckGo: duckDuckGoHTMLProvider{client: client},
-		bing:       bingHTMLProvider{client: client},
-		wikipedia:  wikipediaProvider{client: client, language: "en"},
-		stackEx:    stackExchangeProvider{client: client, site: "stackoverflow"},
-		hackerNews: hackerNewsAlgoliaProvider{client: client},
-		semantic:   semanticScholarProvider{client: client},
-		openAlex:   openAlexProvider{client: client},
-		crossref:   crossrefProvider{client: client},
-		pubmed:     europePMCProvider{client: client},
-		gitlab:     gitLabProjectProvider{client: client},
-		npm:        npmPackageProvider{client: client},
-		crates:     cratesPackageProvider{client: client},
-		maven:      mavenCentralProvider{client: client},
-		arxiv:      arxivAtomProvider{client: client},
-		github:     githubRepositoryProvider{client: client},
-		brave:      braveSearchAPIProvider{client: client, apiKey: strings.TrimSpace(web.BraveAPIKey)},
-		serpAPI:    serpAPISearchProvider{client: client, apiKey: strings.TrimSpace(web.SerpAPIKey)},
-		googleCSE:  googleCustomSearchProvider{client: client, apiKey: strings.TrimSpace(web.GoogleAPIKey), cx: strings.TrimSpace(web.GoogleCX)},
-	}
+	provider := defaultResearchProvider{duckDuckGo: duckDuckGoHTMLProvider{client: client}, bing: bingHTMLProvider{client: client}, wikipedia: wikipediaProvider{client: client, language: "en"}, stackEx: stackExchangeProvider{client: client, site: "stackoverflow"}, hackerNews: hackerNewsAlgoliaProvider{client: client}, semantic: semanticScholarProvider{client: client}, openAlex: openAlexProvider{client: client}, crossref: crossrefProvider{client: client}, pubmed: europePMCProvider{client: client}, gitlab: gitLabProjectProvider{client: client}, npm: npmPackageProvider{client: client}, crates: cratesPackageProvider{client: client}, maven: mavenCentralProvider{client: client}, arxiv: arxivAtomProvider{client: client}, github: githubRepositoryProvider{client: client}, brave: braveSearchAPIProvider{client: client, apiKey: strings.TrimSpace(web.BraveAPIKey)}, serpAPI: serpAPISearchProvider{client: client, apiKey: strings.TrimSpace(web.SerpAPIKey)}, googleCSE: googleCustomSearchProvider{client: client, apiKey: strings.TrimSpace(web.GoogleAPIKey), cx: strings.TrimSpace(web.GoogleCX)}}
 	openAIWebSearchEnabled := shouldEnableOpenAIWebSearch(agentProvider, agentModel)
 	deepSeekWebSearchEnabled := shouldEnableDeepSeekWebSearch(agentProviderName, agentProvider)
 	if openAIWebSearchEnabled {
-		provider.openAIWeb = openAIWebSearchProvider{
-			client:          client,
-			baseURL:         agentProvider.BaseURL,
-			apiKey:          agentProvider.APIKey,
-			model:           agentModel,
-			capabilityCache: openAIWebSearchCache,
-		}
+		provider.openAIWeb = openAIWebSearchProvider{client: client, baseURL: agentProvider.BaseURL, apiKey: agentProvider.APIKey, model: agentModel, capabilityCache: openAIWebSearchCache}
 	}
 	if deepSeekWebSearchEnabled {
-		provider.deepSeekWeb = deepSeekWebSearchProvider{
-			client:          researchHTTPClient(web.ProxyURL, deepSeekWebSearchTimeout),
-			baseURL:         deepSeekAnthropicSearchBaseURL(agentProvider),
-			apiKey:          agentProvider.APIKey,
-			model:           deepSeekWebSearchModel(agentModel),
-			capabilityCache: deepSeekWebSearchCache,
-		}
+		provider.deepSeekWeb = deepSeekWebSearchProvider{client: researchHTTPClient(web.ProxyURL, deepSeekWebSearchTimeout), baseURL: deepSeekAnthropicSearchBaseURL(agentProvider), apiKey: agentProvider.APIKey, model: deepSeekWebSearchModel(agentModel), capabilityCache: deepSeekWebSearchCache}
 	}
 	for _, endpoint := range normalizedResearchSearchList(web.SearxNGEndpoints) {
 		provider.searxng = append(provider.searxng, searxNGProvider{client: client, endpoint: endpoint})
@@ -5593,39 +2648,34 @@ func defaultResearchProviderFromWebSearchConfigWithHostedWebSearch(web config.Re
 	provider.providers = buildConfiguredResearchProviders(provider, providerNames, client)
 	return provider
 }
-
 func (s *Server) ensureOpenAIWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
-	if s.openAIWebSearchCache != nil {
-		return s.openAIWebSearchCache
+	if s.research.openAIWeb != nil {
+		return s.research.openAIWeb
 	}
-	s.openAIWebSearchCacheMu.Lock()
-	defer s.openAIWebSearchCacheMu.Unlock()
-	if s.openAIWebSearchCache == nil {
-		s.openAIWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	s.research.openAIWebMu.Lock()
+	defer s.research.openAIWebMu.Unlock()
+	if s.research.openAIWeb == nil {
+		s.research.openAIWeb = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
 	}
-	return s.openAIWebSearchCache
+	return s.research.openAIWeb
 }
-
 func (s *Server) ensureDeepSeekWebSearchCapabilityCache() *openAIWebSearchCapabilityCache {
-	if s.deepSeekWebSearchCache != nil {
-		return s.deepSeekWebSearchCache
+	if s.research.deepSeekWeb != nil {
+		return s.research.deepSeekWeb
 	}
-	s.deepSeekWebSearchCacheMu.Lock()
-	defer s.deepSeekWebSearchCacheMu.Unlock()
-	if s.deepSeekWebSearchCache == nil {
-		s.deepSeekWebSearchCache = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
+	s.research.deepSeekWebMu.Lock()
+	defer s.research.deepSeekWebMu.Unlock()
+	if s.research.deepSeekWeb == nil {
+		s.research.deepSeekWeb = newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute)
 	}
-	return s.deepSeekWebSearchCache
+	return s.research.deepSeekWeb
 }
-
 func shouldEnableOpenAIWebSearch(provider config.Provider, model string) bool {
 	return strings.TrimSpace(provider.APIKey) != "" && isGPTModel(model)
 }
-
 func shouldEnableDeepSeekWebSearch(providerName string, provider config.Provider) bool {
 	return strings.TrimSpace(provider.APIKey) != "" && isDeepSeekProvider(providerName, provider)
 }
-
 func isDeepSeekProvider(providerName string, provider config.Provider) bool {
 	if strings.Contains(strings.ToLower(strings.TrimSpace(providerName)), "deepseek") {
 		return true
@@ -5636,7 +2686,6 @@ func isDeepSeekProvider(providerName string, provider config.Provider) bool {
 	}
 	return strings.Contains(strings.ToLower(parsed.Hostname()), "deepseek.com")
 }
-
 func deepSeekAnthropicSearchBaseURL(provider config.Provider) string {
 	raw := strings.TrimRight(strings.TrimSpace(provider.BaseURL), "/")
 	if raw == "" {
@@ -5671,18 +2720,15 @@ func deepSeekAnthropicSearchBaseURL(provider config.Provider) string {
 	}
 	return "https://api.deepseek.com/anthropic"
 }
-
 func deepSeekWebSearchModel(agentModel string) string {
 	return "deepseek-v4-pro"
 }
-
 func isGPTModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	model = strings.TrimPrefix(model, "openai/")
 	model = strings.TrimPrefix(model, "models/")
 	return strings.HasPrefix(model, "gpt-")
 }
-
 func prependResearchProviderName(names []string, name string) []string {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -5697,7 +2743,6 @@ func prependResearchProviderName(names []string, name string) []string {
 	}
 	return out
 }
-
 func researchHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
@@ -5710,7 +2755,6 @@ func researchHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
 }
-
 func buildConfiguredResearchProviders(provider defaultResearchProvider, names []string, client *http.Client) []namedWebSearchProvider {
 	if len(names) == 0 {
 		names = defaultResearchProviderNames()
@@ -5723,10 +2767,7 @@ func buildConfiguredResearchProviders(provider defaultResearchProvider, names []
 		case "duckduckgo":
 			out = append(out, namedWebSearchProvider{name: "duckduckgo", provider: provider.duckDuckGo})
 		case "wikipedia":
-			out = append(out,
-				namedWebSearchProvider{name: "wikipedia_en", provider: wikipediaProvider{client: client, language: "en"}},
-				namedWebSearchProvider{name: "wikipedia_zh", provider: wikipediaProvider{client: client, language: "zh"}},
-			)
+			out = append(out, namedWebSearchProvider{name: "wikipedia_en", provider: wikipediaProvider{client: client, language: "en"}}, namedWebSearchProvider{name: "wikipedia_zh", provider: wikipediaProvider{client: client, language: "zh"}})
 		case "stackexchange":
 			out = append(out, namedWebSearchProvider{name: "stackoverflow", provider: provider.stackEx})
 		case "hackernews":
@@ -5783,11 +2824,9 @@ func buildConfiguredResearchProviders(provider defaultResearchProvider, names []
 	}
 	return out
 }
-
 func defaultResearchProviderNames() []string {
 	return []string{"bing", "duckduckgo", "wikipedia", "stackexchange", "hackernews", "semantic_scholar", "openalex", "crossref", "pubmed", "github", "gitlab", "npm", "crates", "maven", "arxiv", "searxng", "brave", "serpapi", "google_cse"}
 }
-
 func normalizedResearchProviderList(values []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -5833,7 +2872,6 @@ func normalizedResearchProviderList(values []string) []string {
 	}
 	return out
 }
-
 func normalizedResearchSearchList(values []string) []string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -5847,7 +2885,6 @@ func normalizedResearchSearchList(values []string) []string {
 	}
 	return out
 }
-
 func (s *Server) webFetcher() webFetcherClient {
 	fetcher := s.researchFetcher
 	if fetcher == nil {
@@ -5855,19 +2892,17 @@ func (s *Server) webFetcher() webFetcherClient {
 	}
 	return cachedResearchFetcher{inner: fetcher, cache: s.ensureResearchCache()}
 }
-
 func (s *Server) ensureResearchCache() *ResearchTTLCache {
-	if s.researchCache != nil {
-		return s.researchCache
+	if s.research.fetch != nil {
+		return s.research.fetch
 	}
-	s.researchCacheMu.Lock()
-	defer s.researchCacheMu.Unlock()
-	if s.researchCache == nil {
-		s.researchCache = NewResearchTTLCache(5 * time.Minute)
+	s.research.fetchMu.Lock()
+	defer s.research.fetchMu.Unlock()
+	if s.research.fetch == nil {
+		s.research.fetch = NewResearchTTLCache(5 * time.Minute)
 	}
-	return s.researchCache
+	return s.research.fetch
 }
-
 func (s *Server) researchSourcePolicy() config.ResearchSourcePolicyConfig {
 	s.cfgMu.RLock()
 	defer s.cfgMu.RUnlock()
@@ -5886,7 +2921,6 @@ func (s *Server) researchSourcePolicy() config.ResearchSourcePolicyConfig {
 	}
 	return policy
 }
-
 func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, maxTokens int) string {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
@@ -5898,9 +2932,7 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 	if llmClient == nil || providerName == "" || model == "" {
 		return fallbackResearchAnswer(query, evidence)
 	}
-	// 综合输出预算：maxTokens 是配置上限，实际回复 token 按问题复杂度和证据量动态分配。
 	synthTokens := researchSynthesisTokens(query, evidence, maxTokens)
-	// 单条证据摘录长度也随预算放大，保证综合器有足够上下文支撑结论。
 	excerptLimit := researchEvidenceExcerptLimit(maxTokens)
 	var b strings.Builder
 	for _, item := range evidence {
@@ -5928,8 +2960,6 @@ func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evi
 	}
 	return strings.TrimSpace(text)
 }
-
-// researchSynthesisTokens 在配置上限内动态分配“最终回答”输出 token。
 func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxTokens int) int {
 	capTokens := maxTokens
 	if capTokens <= 0 {
@@ -5941,31 +2971,21 @@ func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxToken
 	if capTokens > config.ResearchMaxTokens {
 		capTokens = config.ResearchMaxTokens
 	}
-
 	lower := strings.ToLower(strings.TrimSpace(query))
 	queryRunes := len([]rune(lower))
 	totalEvidenceRunes := 0
 	for _, item := range evidence {
 		totalEvidenceRunes += len([]rune(item.Content))
 	}
-
 	tokens := 1500
 	tokens += min(queryRunes*18, 3600)
 	tokens += min(len(researchQueryConceptTokens(lower))*120, 1800)
-
-	if containsAny(
-		lower,
-		"详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径",
-		"方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步",
-		"detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide",
-		"plan", "compare", "comparison", "evaluate", "practice", "project", "next steps",
-	) {
+	if containsAny(lower, "详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径", "方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步", "detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide", "plan", "compare", "comparison", "evaluate", "practice", "project", "next steps") {
 		tokens += 3200
 	}
 	if wantsTechnicalResearch(lower) || wantsAcademicResearch(lower) {
 		tokens += 1200
 	}
-
 	switch {
 	case len(evidence) >= 10:
 		tokens += 6000
@@ -5976,11 +2996,9 @@ func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxToken
 	case len(evidence) >= 1:
 		tokens += 500
 	}
-
 	if totalEvidenceRunes > 0 {
 		tokens += min(totalEvidenceRunes/2, capTokens/2)
 	}
-
 	if capTokens >= 32000 {
 		scale := 0.18
 		switch {
@@ -5991,13 +3009,7 @@ func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxToken
 		case queryRunes >= 32 || len(evidence) >= 3 || totalEvidenceRunes >= 6000:
 			scale = 0.28
 		}
-		if containsAny(
-			lower,
-			"详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径",
-			"方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步",
-			"detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide",
-			"plan", "compare", "comparison", "evaluate", "practice", "project", "next steps",
-		) {
+		if containsAny(lower, "详细", "系统", "完整", "全面", "深入", "展开", "长文", "路线", "路径", "方案", "计划", "对比", "比较", "评估", "实践", "项目", "风险", "下一步", "detailed", "comprehensive", "complete", "in-depth", "roadmap", "guide", "plan", "compare", "comparison", "evaluate", "practice", "project", "next steps") {
 			scale += 0.08
 		}
 		if wantsTechnicalResearch(lower) || wantsAcademicResearch(lower) {
@@ -6008,7 +3020,6 @@ func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxToken
 			tokens = target
 		}
 	}
-
 	if tokens < config.ResearchMinTokens {
 		tokens = config.ResearchMinTokens
 	}
@@ -6017,8 +3028,6 @@ func researchSynthesisTokens(query string, evidence []ResearchEvidence, maxToken
 	}
 	return tokens
 }
-
-// researchEvidenceExcerptLimit 给单条证据摘录一个随预算缩放的 rune 上限。
 func researchEvidenceExcerptLimit(budgetTokens int) int {
 	switch {
 	case budgetTokens >= 64000:
@@ -6035,7 +3044,6 @@ func researchEvidenceExcerptLimit(budgetTokens int) int {
 		return 2000
 	}
 }
-
 func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, conflictReport ResearchConflictReport, maxTokens int) (string, ResearchVerificationReport) {
 	answer := s.synthesizeResearchAnswer(ctx, query, evidence, maxTokens)
 	if strings.TrimSpace(answer) == "" {
@@ -6055,7 +3063,6 @@ func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query str
 	}
 	return answer, verificationReport
 }
-
 func fallbackResearchAnswer(query string, evidence []ResearchEvidence) string {
 	var b strings.Builder
 	b.WriteString("结论：已完成联网检索，但综合答案模型当前不可用（未配置应用驱动 AI 的 provider/model，或综合调用失败）。下面先给出已采纳来源的证据摘要。\n\n")
@@ -6069,7 +3076,6 @@ func fallbackResearchAnswer(query string, evidence []ResearchEvidence) string {
 	_ = query
 	return strings.TrimSpace(b.String())
 }
-
 func parseDuckDuckGoResults(body string, limit int) []webSearchResult {
 	results := []webSearchResult{}
 	re := regexp.MustCompile(`(?s)<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>`)
@@ -6108,23 +3114,8 @@ var pdfStringRe = regexp.MustCompile(`\(([^()\x00-\x08\x0b\x0c\x0e-\x1f]{20,})\)
 
 func looksLikeBrowserRenderedPage(body string) bool {
 	lower := strings.ToLower(body)
-	return containsAny(lower,
-		"__next_data__",
-		"id=\"root\"",
-		"id=\"app\"",
-		"id=\"__next\"",
-		"data-reactroot",
-		"ng-version",
-		"ng-app",
-		"app-root",
-		"window.__initial_state__",
-		"webpackjsonp",
-		"vite",
-		"you need to enable javascript",
-		"requires javascript",
-	)
+	return containsAny(lower, "__next_data__", "id=\"root\"", "id=\"app\"", "id=\"__next\"", "data-reactroot", "ng-version", "ng-app", "app-root", "window.__initial_state__", "webpackjsonp", "vite", "you need to enable javascript", "requires javascript")
 }
-
 func looksLikePDF(contentType, path string, data []byte) bool {
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	mediaType = strings.ToLower(mediaType)
@@ -6136,7 +3127,6 @@ func looksLikePDF(contentType, path string, data []byte) bool {
 	}
 	return len(data) >= 5 && bytesHasPrefix(data, []byte("%PDF-"))
 }
-
 func bytesHasPrefix(data, prefix []byte) bool {
 	if len(data) < len(prefix) {
 		return false
@@ -6148,7 +3138,6 @@ func bytesHasPrefix(data, prefix []byte) bool {
 	}
 	return true
 }
-
 func hasNoIndexRobotsHeader(values []string) bool {
 	for _, value := range values {
 		if robotsDirectiveHasNoIndex(value) {
@@ -6157,7 +3146,6 @@ func hasNoIndexRobotsHeader(values []string) bool {
 	}
 	return false
 }
-
 func htmlHasNoIndexMeta(body string) bool {
 	for _, tag := range htmlMetaTagRe.FindAllString(body, -1) {
 		attrs := htmlTagAttrs(tag)
@@ -6171,7 +3159,6 @@ func htmlHasNoIndexMeta(body string) bool {
 	}
 	return false
 }
-
 func robotsDirectiveHasNoIndex(value string) bool {
 	for _, part := range strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
 		return r == ',' || unicode.IsSpace(r) || r == ';'
@@ -6182,7 +3169,6 @@ func robotsDirectiveHasNoIndex(value string) bool {
 	}
 	return false
 }
-
 func extractHTMLCanonicalURL(body, baseURL string) string {
 	for _, tag := range htmlLinkTagRe.FindAllString(body, -1) {
 		attrs := htmlTagAttrs(tag)
@@ -6214,7 +3200,6 @@ func extractHTMLCanonicalURL(body, baseURL string) string {
 	}
 	return ""
 }
-
 func htmlRelContains(value, wanted string) bool {
 	wanted = strings.ToLower(strings.TrimSpace(wanted))
 	for _, part := range strings.Fields(strings.ToLower(value)) {
@@ -6224,7 +3209,6 @@ func htmlRelContains(value, wanted string) bool {
 	}
 	return false
 }
-
 func htmlTagAttrs(tag string) map[string]string {
 	attrs := map[string]string{}
 	for _, match := range htmlAttrRe.FindAllStringSubmatch(tag, -1) {
@@ -6239,7 +3223,6 @@ func htmlTagAttrs(tag string) map[string]string {
 	}
 	return attrs
 }
-
 func extractPDFTitle(data []byte) string {
 	match := pdfTitleRe.FindSubmatch(data)
 	if len(match) < 2 {
@@ -6247,7 +3230,6 @@ func extractPDFTitle(data []byte) string {
 	}
 	return cleanPDFString(string(match[1]))
 }
-
 func extractPDFText(data []byte) string {
 	matches := pdfStringRe.FindAllSubmatch(data, -1)
 	if len(matches) == 0 {
@@ -6272,7 +3254,6 @@ func extractPDFText(data []byte) string {
 	}
 	return strings.TrimSpace(text)
 }
-
 func cleanPDFString(value string) string {
 	value = strings.ReplaceAll(value, `\(`, "(")
 	value = strings.ReplaceAll(value, `\)`, ")")
@@ -6282,7 +3263,6 @@ func cleanPDFString(value string) string {
 	value = whitespaceRe.ReplaceAllString(value, " ")
 	return strings.TrimSpace(value)
 }
-
 func extractHTMLTitle(body string) string {
 	match := titleRe.FindStringSubmatch(body)
 	if len(match) < 2 {
@@ -6290,7 +3270,6 @@ func extractHTMLTitle(body string) string {
 	}
 	return cleanHTMLText(match[1])
 }
-
 func extractReadableText(body string) string {
 	body = scriptStyleRe.ReplaceAllString(body, " ")
 	body = strings.ReplaceAll(body, "</p>", "\n")
@@ -6313,7 +3292,6 @@ func extractReadableText(body string) string {
 	}
 	return strings.TrimSpace(text)
 }
-
 func cleanHTMLText(value string) string {
 	value = tagRe.ReplaceAllString(value, " ")
 	value = html.UnescapeString(value)
@@ -6321,7 +3299,6 @@ func cleanHTMLText(value string) string {
 	value = whitespaceRe.ReplaceAllString(value, " ")
 	return strings.TrimSpace(value)
 }
-
 func detectResearchLanguage(text string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -6357,7 +3334,6 @@ func detectResearchLanguage(text string) string {
 	}
 	return "unknown"
 }
-
 func classifyResearchSource(rawURL string) string {
 	host := ""
 	path := ""
@@ -6369,47 +3345,19 @@ func classifyResearchSource(rawURL string) string {
 	switch {
 	case host == "":
 		return "article"
-	case strings.HasPrefix(host, "docs."),
-		strings.Contains(host, ".readthedocs.io"),
-		strings.Contains(host, "developer."),
-		strings.Contains(host, "learn."),
-		strings.Contains(host, "devdocs."),
-		strings.HasPrefix(path, "/docs"),
-		strings.HasPrefix(path, "/documentation"),
-		strings.HasPrefix(path, "/developers"):
+	case strings.HasPrefix(host, "docs."), strings.Contains(host, ".readthedocs.io"), strings.Contains(host, "developer."), strings.Contains(host, "learn."), strings.Contains(host, "devdocs."), strings.HasPrefix(path, "/docs"), strings.HasPrefix(path, "/documentation"), strings.HasPrefix(path, "/developers"):
 		return "docs"
 	case researchHostMatches(host, "github.com"):
 		return "github"
 	case researchHostMatches(host, "gitlab.com"):
 		return "github"
-	case researchHostMatches(host, "arxiv.org"),
-		researchHostMatches(host, "openreview.net"),
-		researchHostMatches(host, "acm.org"),
-		researchHostMatches(host, "ieee.org"),
-		researchHostMatches(host, "semanticscholar.org"),
-		researchHostMatches(host, "openalex.org"),
-		researchHostMatches(host, "doi.org"),
-		researchHostMatches(host, "crossref.org"),
-		researchHostMatches(host, "pubmed.ncbi.nlm.nih.gov"),
-		researchHostMatches(host, "europepmc.org"),
-		strings.HasSuffix(host, ".scholar.google.com"):
+	case researchHostMatches(host, "arxiv.org"), researchHostMatches(host, "openreview.net"), researchHostMatches(host, "acm.org"), researchHostMatches(host, "ieee.org"), researchHostMatches(host, "semanticscholar.org"), researchHostMatches(host, "openalex.org"), researchHostMatches(host, "doi.org"), researchHostMatches(host, "crossref.org"), researchHostMatches(host, "pubmed.ncbi.nlm.nih.gov"), researchHostMatches(host, "europepmc.org"), strings.HasSuffix(host, ".scholar.google.com"):
 		return "paper"
-	case researchHostMatches(host, "npmjs.com"),
-		researchHostMatches(host, "crates.io"),
-		researchHostMatches(host, "central.sonatype.com"),
-		researchHostMatches(host, "search.maven.org"):
+	case researchHostMatches(host, "npmjs.com"), researchHostMatches(host, "crates.io"), researchHostMatches(host, "central.sonatype.com"), researchHostMatches(host, "search.maven.org"):
 		return "docs"
-	case researchHostMatches(host, "stackoverflow.com"),
-		researchHostMatches(host, "reddit.com"),
-		researchHostMatches(host, "news.ycombinator.com"),
-		researchHostMatches(host, "medium.com"),
-		researchHostMatches(host, "dev.to"):
+	case researchHostMatches(host, "stackoverflow.com"), researchHostMatches(host, "reddit.com"), researchHostMatches(host, "news.ycombinator.com"), researchHostMatches(host, "medium.com"), researchHostMatches(host, "dev.to"):
 		return "community"
-	case researchHostMatches(host, "x.com"),
-		researchHostMatches(host, "twitter.com"),
-		researchHostMatches(host, "linkedin.com"),
-		researchHostMatches(host, "facebook.com"),
-		researchHostMatches(host, "youtube.com"):
+	case researchHostMatches(host, "x.com"), researchHostMatches(host, "twitter.com"), researchHostMatches(host, "linkedin.com"), researchHostMatches(host, "facebook.com"), researchHostMatches(host, "youtube.com"):
 		return "social"
 	default:
 		if strings.Count(host, ".") <= 1 {
@@ -6418,11 +3366,9 @@ func classifyResearchSource(rawURL string) string {
 		return "article"
 	}
 }
-
 func researchHostMatches(host, domain string) bool {
 	return host == domain || strings.HasSuffix(host, "."+domain)
 }
-
 func researchSourceWeight(sourceType string) float64 {
 	switch sourceType {
 	case "official":
@@ -6441,7 +3387,6 @@ func researchSourceWeight(sourceType string) float64 {
 		return 0
 	}
 }
-
 func researchSourceWeightWithPolicy(sourceType string, policy config.ResearchSourcePolicyConfig) float64 {
 	sourceType = strings.ToLower(strings.TrimSpace(sourceType))
 	if policy.SourceWeights != nil {
@@ -6451,7 +3396,6 @@ func researchSourceWeightWithPolicy(sourceType string, policy config.ResearchSou
 	}
 	return researchSourceWeight(sourceType)
 }
-
 func applyResearchSourcePolicy(rawURL, sourceType string, policy config.ResearchSourcePolicyConfig) ResearchSourcePolicyDecision {
 	host := researchURLHost(rawURL)
 	if host != "" {
@@ -6467,7 +3411,6 @@ func applyResearchSourcePolicy(rawURL, sourceType string, policy config.Research
 	}
 	return ResearchSourcePolicyDecision{Allowed: true}
 }
-
 func researchDomainListMatches(host string, domains []string) bool {
 	host = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(host)), "www.")
 	for _, domain := range domains {
@@ -6478,7 +3421,6 @@ func researchDomainListMatches(host string, domains []string) bool {
 	}
 	return false
 }
-
 func researchURLHost(rawURL string) string {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
@@ -6486,11 +3428,9 @@ func researchURLHost(rawURL string) string {
 	}
 	return strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
 }
-
 func scoreResearchEvidence(query string, doc fetchedDocument, sourceType string) float64 {
 	return scoreResearchEvidenceWithWeight(query, doc, sourceType, researchSourceWeight(sourceType))
 }
-
 func scoreResearchEvidenceWithWeight(query string, doc fetchedDocument, sourceType string, sourceWeight float64) float64 {
 	score := 0.5
 	lower := strings.ToLower(doc.Title + " " + doc.Domain + " " + doc.Content[:min(len(doc.Content), 500)])
@@ -6514,12 +3454,8 @@ func scoreResearchEvidenceWithWeight(query string, doc fetchedDocument, sourceTy
 	}
 	return score
 }
-
 func assessResearchEvidenceQuality(query string, doc fetchedDocument, sourceType string, score float64, acceptedDomainCount int) ResearchEvidenceQuality {
-	quality := ResearchEvidenceQuality{
-		ContentLength:     len([]rune(doc.Content)),
-		MatchedQueryTerms: countResearchQueryMatches(query, doc),
-	}
+	quality := ResearchEvidenceQuality{ContentLength: len([]rune(doc.Content)), MatchedQueryTerms: countResearchQueryMatches(query, doc)}
 	if quality.ContentLength < 260 {
 		quality.Reason = "content too short after extraction"
 		return quality
@@ -6539,12 +3475,10 @@ func assessResearchEvidenceQuality(query string, doc fetchedDocument, sourceType
 	}
 	return quality
 }
-
 func countResearchQueryMatches(query string, doc fetchedDocument) int {
 	haystack := strings.ToLower(doc.Title + " " + doc.Domain + " " + doc.Content)
 	return matchedResearchTextConceptCount(haystack, meaningfulResearchQueryTokens(query))
 }
-
 func researchQueryTokens(query string) []string {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
@@ -6582,7 +3516,6 @@ func researchQueryTokens(query string) []string {
 	}
 	return tokens
 }
-
 func researchQueryRuneClass(r rune) int {
 	if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
 		return 2
@@ -6592,7 +3525,6 @@ func researchQueryRuneClass(r rune) int {
 	}
 	return 0
 }
-
 func appendResearchQueryToken(tokens []string, token string, tokenClass int) []string {
 	runes := []rune(token)
 	if len(runes) < 2 {
@@ -6609,9 +3541,6 @@ func appendResearchQueryToken(tokens []string, token string, tokenClass int) []s
 	}
 	return tokens
 }
-
-// researchQueryConceptTokens 与 researchQueryTokens 相同的分词方式，但不对 CJK 串做 2-gram 展开，
-// 只保留整词（含较长 CJK 串）。用于相关度的分母，避免中文被碎片化。
 func researchQueryConceptTokens(query string) []string {
 	query = strings.ToLower(strings.TrimSpace(query))
 	if query == "" {
@@ -6652,12 +3581,8 @@ func researchQueryConceptTokens(query string) []string {
 	}
 	return tokens
 }
-
 func checkResearchConflicts(evidence []ResearchEvidence) ResearchConflictReport {
-	report := ResearchConflictReport{
-		Status:      "agreement_limited",
-		SourceCount: len(evidence),
-	}
+	report := ResearchConflictReport{Status: "agreement_limited", SourceCount: len(evidence)}
 	domains := map[string]bool{}
 	sourceTypes := map[string]bool{}
 	weak := 0
@@ -6676,7 +3601,6 @@ func checkResearchConflicts(evidence []ResearchEvidence) ResearchConflictReport 
 	report.DomainCount = len(domains)
 	report.SourceTypes = sortedMapKeys(sourceTypes)
 	report.WeakCount = weak
-
 	if len(evidence) == 0 {
 		report.Status = "insufficient_evidence"
 		report.Notes = []string{"没有可用于冲突检查的采纳来源。"}
@@ -6731,16 +3655,9 @@ func researchConflictingClaims(evidence []ResearchEvidence) []string {
 			if len(tokens) < 2 {
 				continue
 			}
-			observations = append(observations, researchPolarityObservation{
-				Polarity:   polarity,
-				CitationID: item.CitationID,
-				Title:      item.Title,
-				Sentence:   sentence,
-				Tokens:     tokens,
-			})
+			observations = append(observations, researchPolarityObservation{Polarity: polarity, CitationID: item.CitationID, Title: item.Title, Sentence: sentence, Tokens: tokens})
 		}
 	}
-
 	claims := []string{}
 	seen := map[string]bool{}
 	for i := 0; i < len(observations); i++ {
@@ -6767,7 +3684,6 @@ func researchConflictingClaims(evidence []ResearchEvidence) []string {
 	}
 	return claims
 }
-
 func splitResearchEvidenceSentences(content string) []string {
 	content = whitespaceRe.ReplaceAllString(strings.TrimSpace(content), " ")
 	if content == "" {
@@ -6787,7 +3703,6 @@ func splitResearchEvidenceSentences(content string) []string {
 	}
 	return sentences
 }
-
 func detectResearchClaimPolarity(sentence string) string {
 	lower := strings.ToLower(sentence)
 	masked := lower
@@ -6813,7 +3728,6 @@ func detectResearchClaimPolarity(sentence string) string {
 	}
 	return ""
 }
-
 func researchClaimTopicTokens(sentence string) map[string]bool {
 	lower := strings.ToLower(sentence)
 	lower = citationRefRe.ReplaceAllString(lower, " ")
@@ -6834,7 +3748,6 @@ func researchClaimTopicTokens(sentence string) map[string]bool {
 	}
 	return tokens
 }
-
 func isLatinResearchToken(token string) bool {
 	for _, r := range token {
 		if r > 127 {
@@ -6843,14 +3756,12 @@ func isLatinResearchToken(token string) bool {
 	}
 	return true
 }
-
 func sameResearchEvidenceSource(left, right researchPolarityObservation) bool {
 	if left.CitationID > 0 && right.CitationID > 0 {
 		return left.CitationID == right.CitationID
 	}
 	return left.Title != "" && left.Title == right.Title
 }
-
 func researchTokenOverlap(left, right map[string]bool) (int, float64) {
 	if len(left) == 0 || len(right) == 0 {
 		return 0, 0
@@ -6867,7 +3778,6 @@ func researchTokenOverlap(left, right map[string]bool) (int, float64) {
 	}
 	return overlap, float64(overlap) / float64(union)
 }
-
 func researchConflictPairKey(left, right researchPolarityObservation) string {
 	a := clampResearchText(left.Sentence, 80)
 	b := clampResearchText(right.Sentence, 80)
@@ -6876,87 +3786,16 @@ func researchConflictPairKey(left, right researchPolarityObservation) string {
 	}
 	return a + "\n" + b
 }
-
 func formatResearchConflictingClaim(left, right researchPolarityObservation) string {
-	return fmt.Sprintf("%s：%s；%s：%s",
-		firstNonEmpty(left.Title, fmt.Sprintf("[%d]", left.CitationID)),
-		clampResearchText(left.Sentence, 120),
-		firstNonEmpty(right.Title, fmt.Sprintf("[%d]", right.CitationID)),
-		clampResearchText(right.Sentence, 120),
-	)
+	return fmt.Sprintf("%s：%s；%s：%s", firstNonEmpty(left.Title, fmt.Sprintf("[%d]", left.CitationID)), clampResearchText(left.Sentence, 120), firstNonEmpty(right.Title, fmt.Sprintf("[%d]", right.CitationID)), clampResearchText(right.Sentence, 120))
 }
 
-var researchNegativeClaimPhrases = []string{
-	"not supported",
-	"does not support",
-	"do not support",
-	"unsupported",
-	"not compatible",
-	"incompatible",
-	"not allowed",
-	"not recommended",
-	"not feasible",
-	"not possible",
-	"cannot",
-	"can't",
-	"fails",
-	"failed",
-	"failure",
-	"forbidden",
-	"prohibited",
-	"不支持",
-	"无法支持",
-	"不兼容",
-	"不可行",
-	"不可用",
-	"不能",
-	"无法",
-	"失败",
-	"禁止",
-	"不允许",
-	"不推荐",
-}
-
-var researchPositiveClaimPhrases = []string{
-	"supported",
-	"supports",
-	"compatible",
-	"works",
-	"allowed",
-	"recommended",
-	"feasible",
-	"possible",
-	"can",
-	"succeeds",
-	"successful",
-	"available",
-	"enabled",
-	"支持",
-	"兼容",
-	"可行",
-	"可用",
-	"可以",
-	"成功",
-	"允许",
-	"推荐",
-}
-
-var researchClaimStopTokens = map[string]bool{
-	"a": true, "an": true, "and": true, "are": true, "as": true, "at": true, "be": true, "but": true,
-	"by": true, "for": true, "from": true, "in": true, "into": true, "is": true, "it": true, "of": true,
-	"on": true, "or": true, "that": true, "the": true, "this": true, "to": true, "with": true,
-	"without": true, "when": true, "where": true, "while": true,
-	"not": true, "support": true, "supported": true, "supports": true, "unsupported": true, "works": true,
-	"fails": true, "failed": true, "allowed": true, "recommended": true, "feasible": true, "possible": true,
-	"支持": true, "不支持": true, "可行": true, "不可行": true, "成功": true, "失败": true,
-	"允许": true, "禁止": true, "推荐": true, "不推荐": true, "可以": true, "不能": true, "无法": true,
-}
+var researchNegativeClaimPhrases = []string{"not supported", "does not support", "do not support", "unsupported", "not compatible", "incompatible", "not allowed", "not recommended", "not feasible", "not possible", "cannot", "can't", "fails", "failed", "failure", "forbidden", "prohibited", "不支持", "无法支持", "不兼容", "不可行", "不可用", "不能", "无法", "失败", "禁止", "不允许", "不推荐"}
+var researchPositiveClaimPhrases = []string{"supported", "supports", "compatible", "works", "allowed", "recommended", "feasible", "possible", "can", "succeeds", "successful", "available", "enabled", "支持", "兼容", "可行", "可用", "可以", "成功", "允许", "推荐"}
+var researchClaimStopTokens = map[string]bool{"a": true, "an": true, "and": true, "are": true, "as": true, "at": true, "be": true, "but": true, "by": true, "for": true, "from": true, "in": true, "into": true, "is": true, "it": true, "of": true, "on": true, "or": true, "that": true, "the": true, "this": true, "to": true, "with": true, "without": true, "when": true, "where": true, "while": true, "not": true, "support": true, "supported": true, "supports": true, "unsupported": true, "works": true, "fails": true, "failed": true, "allowed": true, "recommended": true, "feasible": true, "possible": true, "支持": true, "不支持": true, "可行": true, "不可行": true, "成功": true, "失败": true, "允许": true, "禁止": true, "推荐": true, "不推荐": true, "可以": true, "不能": true, "无法": true}
 
 func verifyResearchAnswer(answer string, evidence []ResearchEvidence) ResearchVerificationReport {
-	report := ResearchVerificationReport{
-		Status:        "supported",
-		EvidenceCount: len(evidence),
-	}
+	report := ResearchVerificationReport{Status: "supported", EvidenceCount: len(evidence)}
 	if strings.TrimSpace(answer) == "" {
 		report.Status = "empty_answer"
 		report.Notes = []string{"最终答案为空，无法校验证据覆盖。"}
@@ -7026,8 +3865,6 @@ func verifyResearchAnswer(answer string, evidence []ResearchEvidence) ResearchVe
 
 var citationRefRe = regexp.MustCompile(`\[(\d+)\]`)
 
-// researchWeakClaimQueries 从校验报告里挑出无支撑/弱支撑结论文本，整理成补充检索 query。
-// 优先无支撑结论；去掉引用标记，做长度裁剪与去重，最多返回 3 条，控制额外检索成本。
 func researchWeakClaimQueries(report ResearchVerificationReport) []string {
 	raw := append(append([]string{}, report.UnsupportedClaimTexts...), report.WeakClaimTexts...)
 	queries := []string{}
@@ -7052,7 +3889,6 @@ func researchWeakClaimQueries(report ResearchVerificationReport) []string {
 	}
 	return queries
 }
-
 func applyResearchCitationPolicy(answer string, evidence []ResearchEvidence) (string, ResearchCitationPolicyReport) {
 	validCitations := map[int]bool{}
 	for _, item := range evidence {
@@ -7079,10 +3915,7 @@ func applyResearchCitationPolicy(answer string, evidence []ResearchEvidence) (st
 		return ""
 	})
 	cleaned = cleanupResearchCitationSpacing(cleaned)
-
-	report := ResearchCitationPolicyReport{
-		InvalidCitations: sortedIntSet(invalidCitations),
-	}
+	report := ResearchCitationPolicyReport{InvalidCitations: sortedIntSet(invalidCitations)}
 	unused := map[int]bool{}
 	for citationID := range validCitations {
 		if !usedCitations[citationID] {
@@ -7098,7 +3931,6 @@ func applyResearchCitationPolicy(answer string, evidence []ResearchEvidence) (st
 	}
 	return cleaned, report
 }
-
 func cleanupResearchCitationSpacing(answer string) string {
 	lines := strings.Split(answer, "\n")
 	for i, line := range lines {
@@ -7111,7 +3943,6 @@ func cleanupResearchCitationSpacing(answer string) string {
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
-
 func appendResearchVerificationNotice(answer string, report ResearchVerificationReport) string {
 	citationNotes := []string{}
 	if len(report.InvalidCitations) > 0 {
@@ -7136,7 +3967,6 @@ func appendResearchVerificationNotice(answer string, report ResearchVerification
 	}
 	return strings.TrimSpace(answer) + "\n\n证据复核提示：" + strings.Join(notes, " ")
 }
-
 func formatResearchReviewClaims(claims []string) string {
 	out := []string{}
 	seen := map[string]bool{}
@@ -7158,7 +3988,6 @@ func formatResearchReviewClaims(claims []string) string {
 	}
 	return strings.Join(out, "、")
 }
-
 func appendResearchConflictNotice(answer string, report ResearchConflictReport) string {
 	answer = strings.TrimSpace(answer)
 	if report.ConflictCount <= 0 {
@@ -7176,7 +4005,6 @@ func appendResearchConflictNotice(answer string, report ResearchConflictReport) 
 	}
 	return answer + "\n\n" + notice
 }
-
 func formatCitationIDs(values []int) string {
 	parts := []string{}
 	for _, value := range values {
@@ -7184,7 +4012,6 @@ func formatCitationIDs(values []int) string {
 	}
 	return strings.Join(parts, ", ")
 }
-
 func sortedIntSet(values map[int]bool) []int {
 	out := []int{}
 	for value := range values {
@@ -7213,9 +4040,6 @@ func checkResearchAnswerClaims(answer string, evidenceByCitation map[int]Researc
 		if isResearchVerifierProcessLine(line) {
 			continue
 		}
-		// 逐句校验：一行常常塞多个独立结论 + 一组尾部引用（如「…[2][5]」）。
-		// 整行打散成 token 去比对会让分母虚高、相似度被稀释，导致有据结论被误判为弱/无支撑。
-		// 拆成句子后，每句单独跟它自己（或同行尾部）的引用算重叠，判定更贴近真实支撑度。
 		lineCitations := researchLineCitationIDs(line, evidenceByCitation)
 		sentences := splitResearchClaimSentences(line)
 		if len(sentences) == 0 {
@@ -7229,7 +4053,6 @@ func checkResearchAnswerClaims(answer string, evidenceByCitation map[int]Researc
 			if len([]rune(strings.TrimSpace(stripResearchCitations(sentence)))) < 6 {
 				continue
 			}
-			// 句内自带引用优先；没有就回退到整行尾部引用（中文常把引用放在段末）。
 			sentCitations := researchLineCitationIDs(sentence, evidenceByCitation)
 			if len(sentCitations) == 0 {
 				sentCitations = lineCitations
@@ -7238,8 +4061,6 @@ func checkResearchAnswerClaims(answer string, evidenceByCitation map[int]Researc
 		}
 	}
 	if len(checks) == 0 && strings.TrimSpace(answer) != "" {
-		// 没有抽出任何可校验句子。若全文确实带了有效引用，按弱支撑处理而非直接判无支撑，
-		// 避免把“结构紧凑但有引用”的答案误报为缺乏证据。
 		status := "unsupported"
 		if citationRefRe.MatchString(answer) {
 			status = "weak"
@@ -7248,10 +4069,6 @@ func checkResearchAnswerClaims(answer string, evidenceByCitation map[int]Researc
 	}
 	return checks
 }
-
-// splitResearchClaimSentences 把答案里的一行拆成可独立校验的结论句。
-// 与 splitResearchEvidenceSentences 不同：这里保留引用标记（校验需要按句取引用），
-// 且不丢弃短句（中文结论常很短但仍是独立断言）。
 func splitResearchClaimSentences(line string) []string {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -7276,24 +4093,15 @@ var researchClaimSentenceSplitRe = regexp.MustCompile(`[。！？!?；;]+|\.\s+`
 
 func isResearchVerifierProcessLine(line string) bool {
 	line = strings.TrimSpace(line)
-	return strings.Contains(line, "已完成联网检索") ||
-		strings.Contains(line, "当前没有可用模型进行深度综合") ||
-		strings.Contains(line, "证据冲突提示") ||
-		strings.Contains(strings.ToLower(line), "completed online research")
+	return strings.Contains(line, "已完成联网检索") || strings.Contains(line, "当前没有可用模型进行深度综合") || strings.Contains(line, "证据冲突提示") || strings.Contains(strings.ToLower(line), "completed online research")
 }
-
 func checkResearchAnswerClaim(line string, citations []int, evidenceByCitation map[int]ResearchEvidence) researchAnswerClaimCheck {
-	check := researchAnswerClaimCheck{
-		Text:      clampResearchText(stripResearchCitations(line), 180),
-		Status:    "unsupported",
-		Citations: citations,
-	}
+	check := researchAnswerClaimCheck{Text: clampResearchText(stripResearchCitations(line), 180), Status: "unsupported", Citations: citations}
 	if len(citations) == 0 {
 		return check
 	}
 	claimTokens := researchClaimTopicTokens(line)
 	if len(claimTokens) == 0 {
-		// 没有可比对的主题 token，但既然带了有效引用，至少算弱支撑，不再直接判为无支撑。
 		check.Status = "weak"
 		return check
 	}
@@ -7308,9 +4116,6 @@ func checkResearchAnswerClaim(line string, citations []int, evidenceByCitation m
 			bestSimilarity = similarity
 		}
 	}
-	// 阈值放宽：中文结论经常很短、token 少，旧的“>=3 overlap 才算支撑”过于苛刻，
-	// 导致大量有引用、且与证据共享主题的结论被误判。
-	// 但仍保留“零重叠=无支撑”，以便抓出引用了无关来源的臆测结论。
 	switch {
 	case bestOverlap >= 2 || (bestOverlap >= 1 && bestSimilarity >= 0.12):
 		check.Status = "supported"
@@ -7321,7 +4126,6 @@ func checkResearchAnswerClaim(line string, citations []int, evidenceByCitation m
 	}
 	return check
 }
-
 func researchLineCitationIDs(line string, evidenceByCitation map[int]ResearchEvidence) []int {
 	citations := []int{}
 	for _, match := range citationRefRe.FindAllStringSubmatch(line, -1) {
@@ -7337,12 +4141,10 @@ func researchLineCitationIDs(line string, evidenceByCitation map[int]ResearchEvi
 	}
 	return uniqueInts(citations)
 }
-
 func stripResearchCitations(line string) string {
 	line = citationRefRe.ReplaceAllString(line, " ")
 	return strings.TrimSpace(whitespaceRe.ReplaceAllString(line, " "))
 }
-
 func uniqueInts(values []int) []int {
 	seen := map[int]bool{}
 	out := []int{}
@@ -7355,7 +4157,6 @@ func uniqueInts(values []int) []int {
 	}
 	return out
 }
-
 func sortedMapKeys(values map[string]bool) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -7364,7 +4165,6 @@ func sortedMapKeys(values map[string]bool) []string {
 	sort.Strings(keys)
 	return keys
 }
-
 func normalizeURLForDedup(raw string) string {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Host == "" {
@@ -7373,7 +4173,6 @@ func normalizeURLForDedup(raw string) string {
 	parsed.Fragment = ""
 	return strings.ToLower(parsed.String())
 }
-
 func contentFingerprint(content string) string {
 	content = strings.TrimSpace(content)
 	if content == "" {
@@ -7385,7 +4184,6 @@ func contentFingerprint(content string) string {
 	hash := sha1.Sum([]byte(content))
 	return hex.EncodeToString(hash[:])
 }
-
 func contentSimilaritySignature(content string) map[string]bool {
 	content = strings.ToLower(strings.TrimSpace(content))
 	if content == "" {
@@ -7424,7 +4222,6 @@ func contentSimilaritySignature(content string) map[string]bool {
 	flush()
 	return signature
 }
-
 func appendContentSignatureToken(signature map[string]bool, token string, tokenClass int) {
 	runes := []rune(token)
 	if tokenClass == 2 {
@@ -7442,10 +4239,7 @@ func appendContentSignatureToken(signature map[string]bool, token string, tokenC
 	signature[token] = true
 }
 
-var researchContentStopWords = map[string]bool{
-	"about": true, "after": true, "also": true, "from": true, "have": true, "into": true, "that": true,
-	"their": true, "there": true, "this": true, "with": true, "without": true,
-}
+var researchContentStopWords = map[string]bool{"about": true, "after": true, "also": true, "from": true, "have": true, "into": true, "that": true, "their": true, "there": true, "this": true, "with": true, "without": true}
 
 func maxContentSimilarity(signature map[string]bool, seen []map[string]bool) float64 {
 	if len(signature) < 8 {
@@ -7463,7 +4257,6 @@ func maxContentSimilarity(signature map[string]bool, seen []map[string]bool) flo
 	}
 	return maxSimilarity
 }
-
 func contentSignatureSimilarity(a, b map[string]bool) float64 {
 	if len(a) == 0 || len(b) == 0 {
 		return 0
@@ -7480,14 +4273,12 @@ func contentSignatureSimilarity(a, b map[string]bool) float64 {
 	}
 	return float64(intersection) / float64(union)
 }
-
 func finalParsedHostTitle(parsed *url.URL) string {
 	if parsed == nil {
 		return ""
 	}
 	return parsed.Hostname()
 }
-
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
@@ -7496,7 +4287,6 @@ func firstNonEmpty(values ...string) string {
 	}
 	return ""
 }
-
 func clampResearchText(value string, maxRunes int) string {
 	value = strings.TrimSpace(value)
 	if maxRunes <= 0 {
