@@ -48,10 +48,22 @@ public final class GoServerManager {
         try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
         proc.currentDirectoryURL = workingDirectory
 
-        let logPath = "/tmp/lazy-tool-server.log"
-        FileManager.default.createFile(atPath: logPath, contents: nil)
-        proc.standardOutput = FileHandle(forWritingAtPath: logPath)!
-        proc.standardError = FileHandle(forWritingAtPath: logPath)!
+        let logDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("com.lazytool", isDirectory: true)
+        if let logDirectory {
+            try? FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        }
+        let outLogURL = (logDirectory ?? URL(fileURLWithPath: "/tmp")).appendingPathComponent("lazy-tool-server.out.log")
+        let errLogURL = (logDirectory ?? URL(fileURLWithPath: "/tmp")).appendingPathComponent("lazy-tool-server.err.log")
+        FileManager.default.createFile(atPath: outLogURL.path, contents: nil, attributes: nil)
+        FileManager.default.createFile(atPath: errLogURL.path, contents: nil, attributes: nil)
+        guard let outHandle = FileHandle(forWritingAtPath: outLogURL.path),
+              let errHandle = FileHandle(forWritingAtPath: errLogURL.path) else {
+            state = .error
+            throw ServerError.logFileUnavailable
+        }
+        proc.standardOutput = outHandle
+        proc.standardError = errHandle
 
         do {
             try proc.run()
@@ -197,4 +209,5 @@ public final class GoServerManager {
 public enum ServerError: Error {
     case healthCheckTimeout
     case launchedProcessExited
+    case logFileUnavailable
 }

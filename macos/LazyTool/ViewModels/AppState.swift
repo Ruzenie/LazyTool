@@ -106,6 +106,26 @@ public struct AppNotificationItem: Identifiable {
     public let createdAt: Date
     public let level: AppNotificationLevel
     public var isRead: Bool
+    public let page: NavigationPage?
+    public let action: (() -> Void)?
+
+    public init(
+        title: String,
+        message: String,
+        createdAt: Date = Date(),
+        level: AppNotificationLevel,
+        isRead: Bool = false,
+        page: NavigationPage? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.message = message
+        self.createdAt = createdAt
+        self.level = level
+        self.isRead = isRead
+        self.page = page
+        self.action = action
+    }
 }
 
 public struct AppToastMessage: Identifiable, Equatable {
@@ -218,22 +238,89 @@ public final class AppState {
             addNotification(title: "后端已启动", message: "LazyTool 服务正在运行。", level: .success)
             wsClient.connect()
             wsClient.onDeviceUpdate = { [weak self] device in
-                self?.deviceVM.updateDevice(device)
+                guard let self else { return }
+                let change = self.deviceVM.updateDevice(device)
+                switch change {
+                case .cameOnline:
+                    self.addNotification(
+                        title: "设备上线",
+                        message: device.name,
+                        level: .success,
+                        page: .devices
+                    )
+                case .wentOffline:
+                    self.addNotification(
+                        title: "设备离线",
+                        message: device.name,
+                        level: .warning,
+                        page: .devices
+                    )
+                case .unchanged:
+                    break
+                }
             }
             wsClient.onTaskCompleted = { [weak self] task in
-                self?.taskVM.addTask(task)
-                if task.status == .failed {
-                    self?.addNotification(
+                guard let self else { return }
+                self.taskVM.addTask(task)
+                switch task.status {
+                case .failed:
+                    self.addNotification(
                         title: "任务执行失败",
                         message: task.name,
                         level: .error,
                         page: .tasks
                     )
+                case .success:
+                    self.addNotification(
+                        title: "任务执行成功",
+                        message: task.name,
+                        level: .success,
+                        page: .tasks
+                    )
+                default:
+                    break
                 }
+            }
+            wsClient.onWorkflowRunCompleted = { [weak self] run in
+                guard let self else { return }
+                let level: AppNotificationLevel = run.status == .succeeded ? .success : .error
+                let title = run.status == .succeeded ? "工作流运行成功" : "工作流运行失败"
+                self.addNotification(
+                    title: title,
+                    message: "\(run.trigger) · \(run.id)",
+                    level: level,
+                    page: .rules
+                )
+            }
+            wsClient.onAutomationExecuted = { [weak self] event in
+                guard let self else { return }
+                let level: AppNotificationLevel = event.status == "success" ? .success : .error
+                let title = event.status == "success" ? "自动化动作已执行" : "自动化动作执行失败"
+                self.addNotification(
+                    title: title,
+                    message: event.summary,
+                    level: level,
+                    page: .home
+                )
             }
             wsClient.onAgentSessionEvent = { [weak self] event in
                 Task { @MainActor in
                     self?.hostedAgentVM.applyEvent(event)
+                    if event.type == "agent.completed" {
+                        self?.addNotification(
+                            title: "托管会话已完成",
+                            message: event.sessionID,
+                            level: .success,
+                            page: .agents
+                        )
+                    } else if event.type == "agent.failed" {
+                        self?.addNotification(
+                            title: "托管会话失败",
+                            message: event.sessionID,
+                            level: .error,
+                            page: .agents
+                        )
+                    }
                 }
             }
             try await refreshInitializationGate()
@@ -290,6 +377,7 @@ public final class AppState {
         message: String,
         level: AppNotificationLevel = .info,
         page: NavigationPage? = nil,
+        action: (() -> Void)? = nil,
         sendSystemNotification: Bool = true
     ) {
         notifications.insert(
@@ -298,7 +386,9 @@ public final class AppState {
                 message: message,
                 createdAt: Date(),
                 level: level,
-                isRead: false
+                isRead: false,
+                page: page,
+                action: action
             ),
             at: 0
         )
@@ -323,6 +413,14 @@ public final class AppState {
         for index in notifications.indices {
             notifications[index].isRead = true
         }
+    }
+
+    public func removeNotification(id: UUID) {
+        notifications.removeAll { $0.id == id }
+    }
+
+    public func clearNotifications() {
+        notifications.removeAll()
     }
 
     @MainActor

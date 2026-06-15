@@ -1971,49 +1971,55 @@ private struct AgentThinkingBubble: View {
 }
 
 private struct ThinkingDots: View {
+    @State private var activeIndex = 0
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.1)) { timeline in
-            let beat = Int(timeline.date.timeIntervalSinceReferenceDate * 3) % 3
-            HStack(spacing: 5) {
-                ForEach(0..<3, id: \.self) { index in
-                    let isActive = index == beat
-                    Circle()
-                        .fill(Theme.primary)
-                        .frame(width: 5, height: 5)
-                        .scaleEffect(isActive ? 1.2 : 0.92)
-                        .offset(y: isActive ? -2 : 0)
-                        .opacity(isActive ? 1.0 : 0.42)
-                        .animation(.easeOut(duration: 0.28), value: beat)
-                }
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(Theme.primary)
+                    .frame(width: 5, height: 5)
+                    .scaleEffect(index == activeIndex ? 1.2 : 0.92)
+                    .offset(y: index == activeIndex ? -2 : 0)
+                    .opacity(index == activeIndex ? 1.0 : 0.42)
+                    .animation(.easeOut(duration: 0.28), value: activeIndex)
             }
-            .frame(width: 28, height: 12)
+        }
+        .frame(width: 28, height: 12)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(330))
+                activeIndex = (activeIndex + 1) % 3
+            }
         }
     }
 }
 
 /// A text view with a scanning shimmer — a bright beam sweeps left-to-right
-/// across the text like a spotlight. Uses TimelineView + LinearGradient as
-/// foregroundStyle (no GeometryReader, no mask) so it is high-performance
-/// even when the surrounding text updates every 14 ms during streaming.
+/// across the text like a spotlight. Uses a single repeating `withAnimation`
+/// instead of `TimelineView` so the view body is not re-evaluated on every
+/// frame.
 private struct WaveHighlightText: View {
     let text: String
     let font: Font
     let baseColor: Color
+    @State private var phase: Double = -0.2
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.05)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = (t.truncatingRemainder(dividingBy: 2.0)) / 2.0
-            Text(text)
-                .font(font)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
-                        startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
-                        endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
-                    )
+        Text(text)
+            .font(font)
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
+                    startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
+                    endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
                 )
-        }
+            )
+            .onAppear {
+                withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                    phase = 1.2
+                }
+            }
     }
 }
 

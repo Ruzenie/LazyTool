@@ -381,7 +381,24 @@ public struct MainWindowView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                StatusPill("\(appState.notifications.count)", color: Theme.textTertiary)
+                if appState.unreadNotificationCount > 0 {
+                    StatusPill("\(appState.unreadNotificationCount) 未读", color: Theme.primary)
+                } else {
+                    StatusPill("\(appState.notifications.count)", color: Theme.textTertiary)
+                }
+                if !appState.notifications.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                            appState.clearNotifications()
+                        }
+                    } label: {
+                        Text("清空")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空全部通知")
+                }
             }
 
             if appState.notifications.isEmpty {
@@ -393,8 +410,21 @@ public struct MainWindowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             } else {
                 VStack(spacing: 8) {
-                    ForEach(appState.notifications.prefix(6)) { item in
-                        NotificationRow(item: item)
+                    ForEach(appState.notifications.prefix(20)) { item in
+                        NotificationRow(
+                            item: item,
+                            onDelete: { appState.removeNotification(id: item.id) },
+                            onTap: {
+                                if let page = item.page {
+                                    appState.currentPage = page
+                                }
+                                item.action?()
+                                appState.markNotificationsRead()
+                                withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                                    isNotificationPanelVisible = false
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -450,30 +480,43 @@ public struct MainWindowView: View {
                     }
                 }
             case .devices:
-                if filteredDevices.isEmpty && !appState.isListCollapsed {
-                    ListColumnEmptyState(
-                        icon: "desktopcomputer",
-                        title: "暂无设备",
-                        message: "设备上线后会显示在这里。"
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.top, 12)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredDevices) { device in
-                                DeviceListItem(
-                                    device: device,
-                                    isSelected: appState.deviceVM.selectedDeviceID == device.id,
-                                    isCollapsed: appState.isListCollapsed
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    appState.deviceVM.selectedDeviceID = device.id
+                VStack(spacing: 0) {
+                    if let errorMessage = appState.deviceVM.errorMessage {
+                        ErrorBanner(message: errorMessage) {
+                            appState.deviceVM.dismissError()
+                        }
+                    }
+                    if appState.deviceVM.isLoading && appState.deviceVM.devices.isEmpty {
+                        Spacer()
+                        ProgressView("加载设备中…")
+                            .progressViewStyle(.circular)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                    } else if filteredDevices.isEmpty && !appState.isListCollapsed {
+                        ListColumnEmptyState(
+                            icon: "desktopcomputer",
+                            title: "暂无设备",
+                            message: "设备上线后会显示在这里。"
+                        )
+                        .padding(.horizontal, 8)
+                        .padding(.top, 12)
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredDevices) { device in
+                                    DeviceListItem(
+                                        device: device,
+                                        isSelected: appState.deviceVM.selectedDeviceID == device.id,
+                                        isCollapsed: appState.isListCollapsed
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.deviceVM.selectedDeviceID = device.id
+                                    }
                                 }
                             }
+                            .padding(.vertical, 10)
                         }
-                        .padding(.vertical, 10)
                     }
                 }
             case .assets:
@@ -562,28 +605,43 @@ public struct MainWindowView: View {
                     .padding(.vertical, 10)
                 }
             case .tasks:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredTasks) { task in
-                            TaskListItem(
-                                task: task,
-                                isSelected: appState.taskVM.selectedTaskID == task.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                appState.taskVM.selectedTaskID = task.id
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    Task { await appState.taskVM.deleteTask(id: task.id) }
-                                } label: {
-                                    Label("删除任务", systemImage: "trash")
-                                }
-                            }
+                VStack(spacing: 0) {
+                    if let errorMessage = appState.taskVM.errorMessage {
+                        ErrorBanner(message: errorMessage) {
+                            appState.taskVM.dismissError()
                         }
                     }
-                    .padding(.vertical, 10)
+                    if appState.taskVM.isLoading && appState.taskVM.tasks.isEmpty {
+                        Spacer()
+                        ProgressView("加载任务中…")
+                            .progressViewStyle(.circular)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredTasks) { task in
+                                    TaskListItem(
+                                        task: task,
+                                        isSelected: appState.taskVM.selectedTaskID == task.id,
+                                        isCollapsed: appState.isListCollapsed
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.taskVM.selectedTaskID = task.id
+                                    }
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            Task { await appState.taskVM.deleteTask(id: task.id) }
+                                        } label: {
+                                            Label("删除任务", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 10)
+                        }
+                    }
                 }
             case .settings:
                 ScrollView {
@@ -1079,30 +1137,61 @@ private struct WindowControlButton: View {
 
 private struct NotificationRow: View {
     let item: AppNotificationItem
+    let onDelete: () -> Void
+    let onTap: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: item.level.icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(item.level.color)
-                .frame(width: 26, height: 26)
-                .background(item.level.color.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.level.icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text(item.message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(2)
+                    .foregroundStyle(item.level.color)
+                    .frame(width: 26, height: 26)
+                    .background(item.level.color.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(item.createdAt, style: .time)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    Text(item.message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    onDelete()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 20, height: 20)
+                        .background(Color.clear)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("删除通知")
+                .accessibilityLabel("删除通知")
             }
-            Spacer(minLength: 0)
+            .padding(10)
+            .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
-        .padding(10)
-        .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive, action: onDelete) {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 }
 
@@ -1324,6 +1413,36 @@ private struct ListColumnEmptyState: View {
         .overlay {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
+private struct ErrorBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.08))
+        .overlay {
+            Rectangle()
+                .stroke(Color.orange.opacity(0.24), lineWidth: Theme.hairline)
         }
     }
 }

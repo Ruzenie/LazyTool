@@ -5,7 +5,12 @@ public struct WorkflowCanvasView: View {
     @State private var canvasState = WorkflowCanvasState()
     @State private var isInspectorVisible = false
     @State private var showAddNodeSheet = false
+    @Environment(\.scenePhase) private var scenePhase
     private let inspectorToolbarAvoidance: CGFloat = 374
+
+    private var isEdgeAnimationActive: Bool {
+        scenePhase == .active && viewModel.selectedRun?.status == .running
+    }
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
     public let onRunWorkflowActions: ([AppAgentAction]) -> Void
@@ -73,17 +78,15 @@ public struct WorkflowCanvasView: View {
                     .gesture(canvasPanGesture)
 
                 if let workflow = viewModel.selectedWorkflow {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                        Canvas { context, _ in
-                            let phase = timeline.date.timeIntervalSinceReferenceDate
-                                .truncatingRemainder(dividingBy: 1.6) * 24
-                            drawEdges(context: context, workflow: workflow, animationPhase: phase)
-                            if let pending = canvasState.pendingConnection {
-                                drawPendingConnection(context: context, workflow: workflow, pending: pending)
-                            }
+                    if isEdgeAnimationActive {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                            edgeCanvas(workflow: workflow, timeline: timeline)
                         }
+                        .allowsHitTesting(false)
+                    } else {
+                        edgeCanvas(workflow: workflow, timeline: nil)
+                            .allowsHitTesting(false)
                     }
-                    .allowsHitTesting(false)
 
                     workflowHeader(workflow)
                         .padding(.top, 16)
@@ -522,6 +525,23 @@ public struct WorkflowCanvasView: View {
             .onEnded { _ in
                 canvasState.activeZoomStart = nil
             }
+    }
+
+    @ViewBuilder
+    private func edgeCanvas(workflow: Workflow, timeline: TimelineViewDefaultContext?) -> some View {
+        Canvas { context, _ in
+            let phase: Double
+            if let timeline {
+                phase = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.6) * 24
+            } else {
+                phase = 0
+            }
+            drawEdges(context: context, workflow: workflow, animationPhase: phase)
+            if let pending = canvasState.pendingConnection {
+                drawPendingConnection(context: context, workflow: workflow, pending: pending)
+            }
+        }
     }
 
     private func drawEdges(context: GraphicsContext, workflow: Workflow, animationPhase: Double) {

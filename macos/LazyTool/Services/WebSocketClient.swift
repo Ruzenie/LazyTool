@@ -44,6 +44,20 @@ public final class WebSocketClient {
     public var onDeviceUpdate: ((Device) -> Void)?
     public var onTaskCompleted: ((TaskRecord) -> Void)?
     public var onAgentSessionEvent: ((HostedAgentSessionEvent) -> Void)?
+    public var onWorkflowRunCompleted: ((WorkflowRun) -> Void)?
+    public var onAutomationExecuted: ((AutomationExecutedEvent) -> Void)?
+
+    public struct AutomationExecutedEvent: Codable {
+        public let id: String
+        public let action: String
+        public let status: String
+        public let summary: String
+        public let target: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, action, status, summary, target
+        }
+    }
 
     public init(url: URL = URL(string: "ws://localhost:8080/ws")!) {
         self.url = url
@@ -95,6 +109,16 @@ public final class WebSocketClient {
             if let taskData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
                let task = try? decoder.decode(TaskRecord.self, from: taskData) {
                 Task { @MainActor in self.onTaskCompleted?(task) }
+            }
+        case "workflow.run.completed":
+            if let runData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
+               let run = try? decoder.decode(WorkflowRun.self, from: runData) {
+                Task { @MainActor in self.onWorkflowRunCompleted?(run) }
+            }
+        case "automation.executed":
+            if let data = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
+               let event = try? decoder.decode(AutomationExecutedEvent.self, from: data) {
+                Task { @MainActor in self.onAutomationExecuted?(event) }
             }
         case "agent.started", "agent.output", "agent.input", "agent.waiting_input", "agent.message", "agent.completed", "agent.failed", "agent.cancelled":
             if let eventData = try? JSONSerialization.data(withJSONObject: wsMsg.data?.value ?? [:]),
