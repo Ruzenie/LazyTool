@@ -26,7 +26,6 @@ public struct InitializationView: View {
             WindowDragRegion()
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titlebarInsetHeight)
-            trafficLights
             VStack(spacing: 18) {
                 header
                 content
@@ -38,17 +37,6 @@ public struct InitializationView: View {
         .onAppear {
             applyPreset(selectedPreset)
         }
-    }
-
-    private var trafficLights: some View {
-        HStack(spacing: 9) {
-            OnboardingWindowButton(color: Color(hex: 0xFF5F57), action: closeWindow)
-            OnboardingWindowButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
-            OnboardingWindowButton(color: Color(hex: 0x28C840), action: zoomWindow)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 26)
-        .padding(.leading, 30)
     }
 
     private var header: some View {
@@ -425,42 +413,6 @@ public struct InitializationView: View {
         case "openai_responses_api": return "OpenAI Responses API"
         default: return "OpenAI Chat Completions"
         }
-    }
-
-    private func closeWindow() {
-        activeWindow?.performClose(nil)
-    }
-
-    private func minimizeWindow() {
-        activeWindow?.miniaturize(nil)
-    }
-
-    private func zoomWindow() {
-        activeWindow?.zoom(nil)
-    }
-
-    private var activeWindow: NSWindow? {
-        NSApplication.shared.keyWindow
-            ?? NSApplication.shared.mainWindow
-            ?? NSApplication.shared.windows.first { $0.canBecomeMain }
-    }
-}
-
-private struct OnboardingWindowButton: View {
-    let color: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Circle()
-                .fill(color)
-                .frame(width: 13, height: 13)
-                .overlay {
-                    Circle()
-                        .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
-                }
-        }
-        .buttonStyle(.plain)
     }
 }
 

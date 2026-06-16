@@ -69,11 +69,11 @@ struct LazyToolApp: App {
             rootView
                 .frame(minWidth: 900, minHeight: 600)
                 .ignoresSafeArea(.container, edges: .top)
-                .toolbar(.hidden, for: .windowToolbar)
                 .task { await appState.bootstrapIfNeeded() }
                 .background(MainWindowConfigurator())
         }
         .defaultSize(width: 1100, height: 700)
+        .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra(systemTitle, systemImage: "cpu") {
             MenuBarPanel(appState: appState)
@@ -109,13 +109,23 @@ private struct MainWindowConfigurator: NSViewRepresentable {
     private func configure(window: NSWindow?) {
         guard let window else { return }
         ThemeManager.shared.configure(window: window)
-        window.styleMask.insert(.fullSizeContentView)
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
-        window.standardWindowButton(.closeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isHidden = true
+
+        positionTrafficLights(in: window)
+    }
+
+    private func positionTrafficLights(in window: NSWindow) {
+        guard let container = window.contentView?.superview else { return }
+
+        let host: TrafficLightContainer
+        if let existing = container.subviews.first(where: { $0 is TrafficLightContainer }) as? TrafficLightContainer {
+            host = existing
+        } else {
+            host = TrafficLightContainer(window: window)
+            container.addSubview(host, positioned: .above, relativeTo: window.contentView)
+        }
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
     }
 }

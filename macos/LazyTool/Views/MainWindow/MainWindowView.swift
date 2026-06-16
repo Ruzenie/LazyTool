@@ -42,7 +42,6 @@ public struct MainWindowView: View {
             WindowDragRegion()
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titlebarInsetHeight)
-            customTrafficLights
             if isNotificationPanelVisible {
                 notificationDismissOverlay
             }
@@ -304,18 +303,6 @@ public struct MainWindowView: View {
         isAssetSourceFormPresented = false
     }
 
-    private var customTrafficLights: some View {
-        MainWindowPassThroughFrame(alignment: .topLeading) {
-            HStack(spacing: 9) {
-                WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
-                WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
-                WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
-            }
-            .padding(.top, 26)
-            .padding(.leading, 30)
-        }
-    }
-
     private var notificationChrome: some View {
         MainWindowPassThroughFrame(alignment: .topTrailing) {
             VStack(alignment: .trailing, spacing: 8) {
@@ -389,24 +376,6 @@ public struct MainWindowView: View {
         }
         .buttonStyle(.plain)
         .help("通知")
-    }
-
-    private func closeWindow() {
-        activeWindow?.performClose(nil)
-    }
-
-    private func minimizeWindow() {
-        activeWindow?.miniaturize(nil)
-    }
-
-    private func zoomWindow() {
-        activeWindow?.zoom(nil)
-    }
-
-    private var activeWindow: NSWindow? {
-        NSApplication.shared.keyWindow
-            ?? NSApplication.shared.mainWindow
-            ?? NSApplication.shared.windows.first { $0.canBecomeMain }
     }
 
     private var notificationPanel: some View {
@@ -1240,24 +1209,6 @@ private struct MainDetailSurface<Content: View>: View {
             .background(Theme.workspace)
             .clipShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: Theme.columnSurfaceRadius, style: .continuous))
-    }
-}
-
-private struct WindowControlButton: View {
-    let color: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Circle()
-                .fill(color)
-                .frame(width: 13, height: 13)
-                .overlay {
-                    Circle()
-                        .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
-                }
-        }
-        .buttonStyle(.plain)
     }
 }
 
