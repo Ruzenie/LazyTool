@@ -1,17 +1,19 @@
 import AppKit
 
-/// Moves the system's standard traffic-light buttons into the content area
-/// at the app's custom position while keeping their native hover/click behavior.
+/// Small host for the native traffic-light buttons in windowed mode.
+/// Full-screen restores the buttons to their original AppKit host.
 final class TrafficLightContainer: NSView {
     private weak var targetWindow: NSWindow?
+    private var systemButtonHost: NSView?
     private let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var observers: [NSObjectProtocol] = []
 
     init(window: NSWindow) {
         self.targetWindow = window
-        super.init(frame: .zero)
-        addButtons()
+        super.init(frame: NSRect(x: 30, y: 21, width: 82, height: 28))
+        systemButtonHost = window.standardWindowButton(.closeButton)?.superview
         startObserving()
+        syncForCurrentWindowMode()
     }
 
     required init?(coder: NSCoder) {
@@ -22,69 +24,104 @@ final class TrafficLightContainer: NSView {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
     }
 
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        syncForCurrentWindowMode()
+    }
+
     private func startObserving() {
         guard let window = targetWindow else { return }
-        let names: [Notification.Name] = [
-            NSWindow.didResizeNotification,
-            NSWindow.didEnterFullScreenNotification,
-            NSWindow.didExitFullScreenNotification,
-            NSWindow.didBecomeKeyNotification
-        ]
-        for name in names {
+
+        observe(NSWindow.willEnterFullScreenNotification) { [weak self] in
+            self?.restoreToSystemHost()
+        }
+        observe(NSWindow.didEnterFullScreenNotification) { [weak self] in
+            self?.restoreToSystemHost()
+        }
+        observe(NSWindow.willExitFullScreenNotification) { [weak self] in
+            self?.restoreToSystemHost()
+        }
+        observe(NSWindow.didExitFullScreenNotification) { [weak self] in
+            self?.syncForCurrentWindowMode()
+        }
+        observe(NSWindow.didResizeNotification) { [weak self] in
+            self?.syncForCurrentWindowMode()
+        }
+        observe(NSWindow.didBecomeKeyNotification) { [weak self] in
+            self?.syncForCurrentWindowMode()
+        }
+
+        func observe(_ name: Notification.Name, handler: @escaping () -> Void) {
             let observer = NotificationCenter.default.addObserver(
                 forName: name,
                 object: window,
                 queue: .main
-            ) { [weak self] _ in
-                self?.addButtons()
-                self?.layoutButtons()
+            ) { _ in
+                handler()
             }
             observers.append(observer)
         }
     }
 
-    private func addButtons() {
+    private func syncForCurrentWindowMode() {
         guard let window = targetWindow else { return }
 
-        // macOS may recreate the standard buttons after full-screen transitions.
-        // Drop any existing buttons from this container so we always host the
-        // current set returned by the window.
-        subviews.forEach { $0.removeFromSuperview() }
-
-        for type in types {
-            guard let button = window.standardWindowButton(type) else { continue }
-            button.isHidden = false
-            addSubview(button)
+        if window.styleMask.contains(.fullScreen) {
+            restoreToSystemHost()
+        } else {
+            hostWindowedButtons()
         }
-        layoutButtons()
     }
 
-    private func layoutButtons() {
+    private func hostWindowedButtons() {
+        guard let window = targetWindow else { return }
+        guard !window.styleMask.contains(.fullScreen) else {
+            restoreToSystemHost()
+            return
+        }
+        guard let superview = superview else { return }
+
+        let containerHeight: CGFloat = 28
+        let topOffset: CGFloat = 21
+        frame = NSRect(
+            x: 30,
+            y: superview.bounds.height - topOffset - containerHeight,
+            width: 82,
+            height: containerHeight
+        )
+
         let size: CGFloat = 14
         let spacing: CGFloat = 8
-        let left: CGFloat = 30
-        // The host superview uses a flipped coordinate system, so a small y
-        // places the buttons near the top-left of the window.
-        let top: CGFloat = 26
-
         for (index, type) in types.enumerated() {
-            guard let button = targetWindow?.standardWindowButton(type) else { continue }
+            guard let button = window.standardWindowButton(type) else { continue }
+            if button.superview !== self {
+                button.removeFromSuperview()
+                addSubview(button)
+            }
+            button.isHidden = false
             button.frame = NSRect(
-                x: left + CGFloat(index) * (size + spacing),
-                y: top,
+                x: CGFloat(index) * (size + spacing),
+                y: (bounds.height - size) / 2,
                 width: size,
                 height: size
             )
         }
     }
 
-    override var isFlipped: Bool { true }
+    private func restoreToSystemHost() {
+        guard let window = targetWindow else { return }
+        let host = systemButtonHost ?? window.standardWindowButton(.closeButton)?.superview
+        guard let host, host !== self else { return }
 
-    override func layout() {
-        if let superview = superview {
-            frame = superview.bounds
+        for type in types {
+            guard let button = window.standardWindowButton(type) else { continue }
+            if button.superview !== host {
+                button.removeFromSuperview()
+                host.addSubview(button)
+            }
+            button.isHidden = false
         }
-        super.layout()
-        layoutButtons()
     }
+
+    override var isFlipped: Bool { true }
 }

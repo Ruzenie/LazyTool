@@ -161,6 +161,4 @@ private func positionTrafficLights(in window: NSWindow) {
         host = TrafficLightContainer(window: window)
         container.addSubview(host, positioned: .above, relativeTo: window.contentView)
     }
-    host.frame = container.bounds
-    host.autoresizingMask = [.width, .height]
 }
