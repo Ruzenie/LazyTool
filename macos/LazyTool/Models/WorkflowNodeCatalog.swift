@@ -6,6 +6,7 @@ public enum WorkflowConfigFieldKind: String, Codable, Equatable {
     case picker
     case number
     case keyValue
+    case images
 }
 
 public struct WorkflowConfigOption: Identifiable, Codable, Equatable {
@@ -259,6 +260,7 @@ public enum WorkflowNodeCatalog {
                     field("model", "模型", "默认模型"),
                     field("system", "系统提示", "你是一个有用的助手", kind: .multiline),
                     field("prompt", "提示词", "需要模型完成的任务，可用 {{nodes.x.output.y}} 引用上游", kind: .multiline, required: true),
+                    field("images", "图片", "", kind: .images),
                     field("max_tokens", "最大 token", "800", kind: .number)
                 ],
                 required: ["prompt"]
@@ -335,10 +337,18 @@ public enum WorkflowNodeCatalog {
                 title: "联网调研",
                 summary: "联网检索并综合回答",
                 icon: "network",
-                defaults: ["capability": .string("search.web"), "query": .string(""), "max_results": .string("")],
+                defaults: [
+                    "capability": .string("search.web"),
+                    "query": .string(""),
+                    "max_results": .string(""),
+                    "provider": .string(""),
+                    "model": .string("")
+                ],
                 fields: [
                     field("query", "调研问题", "调研主题", kind: .multiline, required: true),
-                    field("max_results", "来源上限", "10", kind: .number)
+                    field("max_results", "来源上限", "10", kind: .number),
+                    field("provider", "模型服务", "默认 Agent 服务"),
+                    field("model", "模型", "默认模型")
                 ],
                 required: ["query"]
             )
@@ -510,6 +520,9 @@ public enum WorkflowNodeCatalog {
         }
         if node.type == .searchStep, let capability = stringValue(node.config["capability"]) {
             return template(id: capability)
+        }
+        if node.type == .llmChat {
+            return template(id: "llm.chat")
         }
         return nil
     }

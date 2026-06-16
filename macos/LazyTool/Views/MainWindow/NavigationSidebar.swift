@@ -109,6 +109,9 @@ private struct NavItem: View {
         }
         .buttonStyle(.plain)
         .help(isCollapsed ? page.rawValue : "")
+        .accessibilityLabel(page.rawValue)
+        .accessibilityValue(isSelected ? "已选中" : "未选中")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
     @ViewBuilder

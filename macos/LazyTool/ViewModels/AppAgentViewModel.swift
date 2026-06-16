@@ -14,6 +14,7 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
     public let id: UUID
     public let role: AppAgentMessageRole
     public var content: String
+    public var images: [String]
     public let createdAt: Date
     public var kind: AppAgentMessageKind
     public let actions: [AppAgentAction]
@@ -28,6 +29,7 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         case id
         case role
         case content
+        case images
         case createdAt
         case kind
         case actions
@@ -43,6 +45,7 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         id: UUID = UUID(),
         role: AppAgentMessageRole,
         content: String,
+        images: [String] = [],
         createdAt: Date = Date(),
         kind: AppAgentMessageKind = .text,
         actions: [AppAgentAction] = [],
@@ -56,6 +59,7 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         self.id = id
         self.role = role
         self.content = content
+        self.images = images
         self.createdAt = createdAt
         self.kind = kind
         self.actions = actions
@@ -72,6 +76,7 @@ public struct AppAgentMessage: Identifiable, Equatable, Codable {
         id = try container.decode(UUID.self, forKey: .id)
         role = try container.decode(AppAgentMessageRole.self, forKey: .role)
         content = try container.decode(String.self, forKey: .content)
+        images = try container.decodeIfPresent([String].self, forKey: .images) ?? []
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         kind = try container.decodeIfPresent(AppAgentMessageKind.self, forKey: .kind) ?? .text
         actions = try container.decodeIfPresent([AppAgentAction].self, forKey: .actions) ?? []
@@ -582,13 +587,13 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
-    public func send(_ text: String) async -> AppAgentResponse? {
-        await send(text, appendUserMessage: true)
+    public func send(_ text: String, images: [String] = []) async -> AppAgentResponse? {
+        await send(text, images: images, appendUserMessage: true)
     }
 
     @MainActor
-    public func sendResearch(_ text: String) async -> AppAgentResponse? {
-        await send(text, appendUserMessage: true, forceNetwork: true)
+    public func sendResearch(_ text: String, images: [String] = []) async -> AppAgentResponse? {
+        await send(text, images: images, appendUserMessage: true, forceNetwork: true)
     }
 
     @MainActor
@@ -603,7 +608,7 @@ public final class AppAgentViewModel {
         sessions[sessionIndex].messages.remove(at: messageIndex)
         sessions[sessionIndex].updatedAt = Date()
         persistSessions()
-        return await send(previousUser.content, appendUserMessage: false)
+        return await send(previousUser.content, images: previousUser.images, appendUserMessage: false)
     }
 
     @MainActor
@@ -687,9 +692,9 @@ public final class AppAgentViewModel {
     }
 
     @MainActor
-    private func send(_ text: String, appendUserMessage: Bool, forceNetwork: Bool = false) async -> AppAgentResponse? {
+    private func send(_ text: String, images: [String], appendUserMessage: Bool, forceNetwork: Bool = false) async -> AppAgentResponse? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isSending else { return nil }
+        guard (!trimmed.isEmpty || !images.isEmpty), !isSending else { return nil }
 
         guard let sessionIndex = ensureSelectedSessionIndex() else { return nil }
         pendingDraftText = ""
@@ -697,10 +702,10 @@ public final class AppAgentViewModel {
         let requestMemory = requestMemory(for: trimmed, stored: sessions[sessionIndex].memory)
 
         let history = sessions[sessionIndex].messages.suffix(30).map {
-            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
+            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content, images: $0.images)
         }
         if appendUserMessage {
-            appendMessage(AppAgentMessage(role: .user, content: trimmed), to: sessionIndex)
+            appendMessage(AppAgentMessage(role: .user, content: trimmed, images: images), to: sessionIndex)
             updateSessionTitleIfNeeded(at: sessionIndex, prompt: trimmed)
             sessions[sessionIndex].draftText = ""
         }
@@ -718,6 +723,7 @@ public final class AppAgentViewModel {
             if forceNetwork {
                 let result = try await streamAgentTurnResult(
                     trimmed,
+                    images: images,
                     sessionID: sessionID,
                     history: history,
                     memory: requestMemory,
@@ -737,6 +743,7 @@ public final class AppAgentViewModel {
                 // event. No client-side intent guessing.
                 response = try await streamSearch(
                     trimmed,
+                    images: images,
                     sessionID: sessionID,
                     history: history,
                     memory: requestMemory
@@ -784,6 +791,7 @@ public final class AppAgentViewModel {
     @MainActor
     private func streamSearch(
         _ query: String,
+        images: [String],
         sessionID: String,
         history: [AppAgentHistoryItem],
         memory: AppAgentMemory
@@ -792,6 +800,7 @@ public final class AppAgentViewModel {
         var finalResult: AgentTurnResult?
         try await apiClient.streamAgentTurn(
             query,
+            images: images,
             sessionID: sessionID,
             history: history,
             memory: memory
@@ -854,6 +863,7 @@ public final class AppAgentViewModel {
     @MainActor
     private func streamAgentTurnResult(
         _ message: String,
+        images: [String] = [],
         sessionID: String,
         history: [AppAgentHistoryItem],
         memory: AppAgentMemory = AppAgentMemory(),
@@ -865,6 +875,7 @@ public final class AppAgentViewModel {
         var finalResult: AgentTurnResult?
         try await apiClient.streamAgentTurn(
             message,
+            images: images,
             sessionID: sessionID,
             history: history,
             memory: memory,
@@ -1086,7 +1097,7 @@ public final class AppAgentViewModel {
     private func historyItems(forSessionID sessionID: String) -> [AppAgentHistoryItem] {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return [] }
         return session.messages.suffix(30).map {
-            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content)
+            AppAgentHistoryItem(role: $0.role.rawValue, content: $0.content, images: $0.images)
         }
     }
 

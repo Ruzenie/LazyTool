@@ -35,6 +35,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
     public let `protocol`: String
     public let models: [String]
     public let available: Bool
+    public let multimodal: Bool
 
     public var id: String { name }
 
@@ -47,6 +48,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
         case `protocol`
         case models
         case available
+        case multimodal
     }
 
     public init(from decoder: Decoder) throws {
@@ -59,6 +61,7 @@ public struct LLMProviderInfo: Identifiable, Decodable, Equatable {
         `protocol` = try container.decode(String.self, forKey: .protocol)
         models = try container.decode([String].self, forKey: .models)
         available = try container.decode(Bool.self, forKey: .available)
+        multimodal = try container.decodeIfPresent(Bool.self, forKey: .multimodal) ?? false
     }
 }
 
@@ -745,17 +748,23 @@ public struct AgentCommandSuggestion: Decodable, Equatable, Identifiable {
 public struct AppAgentHistoryItem {
     public let role: String
     public let content: String
+    public let images: [String]
 
-    public init(role: String, content: String) {
+    public init(role: String, content: String, images: [String] = []) {
         self.role = role
         self.content = content
+        self.images = images
     }
 
     var body: [String: Any] {
-        [
+        var dict: [String: Any] = [
             "role": role,
             "content": content
         ]
+        if !images.isEmpty {
+            dict["images"] = images
+        }
+        return dict
     }
 }
 
@@ -2750,6 +2759,7 @@ public final class APIClient {
 
     public func streamAgentTurn(
         _ message: String,
+        images: [String] = [],
         sessionID: String? = nil,
         history: [AppAgentHistoryItem] = [],
         memory: AppAgentMemory = AppAgentMemory(),
@@ -2772,6 +2782,9 @@ public final class APIClient {
             "history": history.map(\.body),
             "memory": try jsonObject(from: memory)
         ]
+        if !images.isEmpty {
+            body["images"] = images
+        }
         if let sessionID, !sessionID.isEmpty {
             body["session_id"] = sessionID
         }

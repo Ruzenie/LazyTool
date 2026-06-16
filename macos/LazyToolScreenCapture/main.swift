@@ -11,19 +11,35 @@ struct Arguments {
     var previewID: String = ""
     var outputDir: String = ""
     var mode: String = "screen"
+    var imagePath: String = ""
     var languages: [String] = ["zh-Hans", "en-US"]
 }
 
 struct CallbackPayload: Codable {
     let token: String
     let preview_id: String
-    let result: OCRResult
+    let result: ScreenCaptureResult
 }
 
-struct OCRResult: Codable {
+struct ScreenCaptureResult: Codable {
     let text: String
+    let tags: [String]
+    let scenes: [String]
+    let barcodes: [String]
+    let rectangles: Int
+    let faces: Int
+    let ocr_blocks: [OCRBlock]
     let image_path: String
     let mime_type: String
+}
+
+struct OCRBlock: Codable {
+    let text: String
+    let confidence: Float
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
 }
 
 enum ScreenCaptureError: Error, CustomStringConvertible {
@@ -87,6 +103,10 @@ struct LazyToolScreenCapture {
                 index += 1
                 guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--mode") }
                 args.mode = arguments[index]
+            case "--image-path":
+                index += 1
+                guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--image-path") }
+                args.imagePath = arguments[index]
             case "--lang":
                 index += 1
                 guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--lang") }
@@ -104,11 +124,33 @@ struct LazyToolScreenCapture {
         return args
     }
 
-    static func captureAndRecognize(args: Arguments) async throws -> OCRResult {
-        let image = try await captureScreen(mode: args.mode)
+    static func captureAndRecognize(args: Arguments) async throws -> ScreenCaptureResult {
+        let image: CGImage
+        if !args.imagePath.isEmpty {
+            image = try loadImage(from: args.imagePath)
+        } else {
+            image = try await captureScreen(mode: args.mode)
+        }
         let fileURL = try savePNG(image: image, to: args.outputDir)
-        let text = try recognizeText(image: image, languages: args.languages)
-        return OCRResult(text: text, image_path: fileURL.path, mime_type: "image/png")
+        let preprocessed = preprocessImage(image)
+        let blocks = try recognizeTextRobust(image: preprocessed, languages: args.languages)
+        let text = blocks.map { $0.text }.joined(separator: "\n")
+        if args.mode == "understand" {
+            return try understandImage(image: image, imagePath: fileURL.path, languages: args.languages, blocks: blocks)
+        }
+        return ScreenCaptureResult(text: text, tags: [], scenes: [], barcodes: [], rectangles: 0, faces: 0, ocr_blocks: blocks, image_path: fileURL.path, mime_type: "image/png")
+    }
+
+    static func loadImage(from path: String) throws -> CGImage {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else {
+            throw ScreenCaptureError.captureFailed("image file not found: \(path)")
+        }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ScreenCaptureError.captureFailed("failed to load image: \(path)")
+        }
+        return cgImage
     }
 
     static func captureScreen(mode: String) async throws -> CGImage {
@@ -158,11 +200,64 @@ struct LazyToolScreenCapture {
         return fileURL
     }
 
-    static func recognizeText(image: CGImage, languages: [String]) throws -> String {
+    static func understandImage(image: CGImage, imagePath: String, languages: [String], blocks: [OCRBlock]) throws -> ScreenCaptureResult {
+        let text = blocks.map { $0.text }.joined(separator: "\n")
+        let tags = (try? classifyImage(image: image)) ?? []
+        let scenes = (try? classifyScenes(image: image)) ?? []
+        let barcodes = (try? detectBarcodes(image: image)) ?? []
+        let rectangles = (try? detectRectangles(image: image)) ?? 0
+        let faces = (try? detectFaces(image: image)) ?? 0
+        return ScreenCaptureResult(
+            text: text,
+            tags: tags,
+            scenes: scenes,
+            barcodes: barcodes,
+            rectangles: rectangles,
+            faces: faces,
+            ocr_blocks: blocks,
+            image_path: imagePath,
+            mime_type: "image/png"
+        )
+    }
+
+    static func recognizeTextRobust(image: CGImage, languages: [String]) throws -> [OCRBlock] {
+        let base = try recognizeTextBlocks(image: image, languages: languages)
+        if isGoodOCRResult(base) {
+            return base
+        }
+        // Fallback: try rotating the image and pick the best result.
+        var best = base
+        for degrees in [90, 180, 270] {
+            guard let rotated = rotateImage(image, byDegrees: degrees) else { continue }
+            if let blocks = try? recognizeTextBlocks(image: rotated, languages: languages),
+               ocrScore(blocks) > ocrScore(best) {
+                best = blocks
+            }
+        }
+        if best.isEmpty, let fast = try? recognizeTextBlocks(image: image, languages: languages, level: .fast) {
+            best = fast
+        }
+        return best
+    }
+
+    static func isGoodOCRResult(_ blocks: [OCRBlock]) -> Bool {
+        if blocks.isEmpty { return false }
+        let avg = blocks.map { Double($0.confidence) }.reduce(0, +) / Double(blocks.count)
+        return avg > 0.6
+    }
+
+    static func ocrScore(_ blocks: [OCRBlock]) -> Double {
+        if blocks.isEmpty { return 0 }
+        let confidenceScore = blocks.map { Double($0.confidence) }.reduce(0, +) / Double(blocks.count)
+        let countScore = min(Double(blocks.count) * 0.05, 1.0)
+        return confidenceScore * 0.7 + countScore * 0.3
+    }
+
+    static func recognizeTextBlocks(image: CGImage, languages: [String], level: VNRequestTextRecognitionLevel = .accurate) throws -> [OCRBlock] {
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = languages
         request.usesLanguageCorrection = true
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = level
 
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
@@ -171,14 +266,118 @@ struct LazyToolScreenCapture {
             throw ScreenCaptureError.ocrFailed(error.localizedDescription)
         }
 
-        guard let observations = request.results else { return "" }
-        let lines = observations.compactMap { observation -> String? in
-            observation.topCandidates(1).first?.string
+        guard let observations = request.results else { return [] }
+        var blocks: [OCRBlock] = []
+        for observation in observations {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+            let box = observation.boundingBox
+            blocks.append(OCRBlock(
+                text: candidate.string,
+                confidence: candidate.confidence,
+                x: Double(box.origin.x),
+                y: Double(box.origin.y),
+                width: Double(box.size.width),
+                height: Double(box.size.height)
+            ))
         }
-        return lines.joined(separator: "\n")
+        // Vision's boundingBox origin is bottom-left. Sort top-to-bottom, left-to-right.
+        return blocks.sorted {
+            let yGap = abs($0.y - $1.y)
+            if yGap > 0.02 { return $0.y > $1.y }
+            return $0.x < $1.x
+        }
     }
 
-    static func sendCallback(args: Arguments, result: OCRResult) async throws {
+    static func preprocessImage(_ image: CGImage) -> CGImage {
+        let ciImage = CIImage(cgImage: image)
+        guard let filter = CIFilter(name: "CIColorControls") else { return image }
+        filter.setValue(ciImage, forKey: kCIInputImageKey)
+        filter.setValue(1.15, forKey: kCIInputContrastKey)
+        filter.setValue(0.05, forKey: kCIInputBrightnessKey)
+        guard let output = filter.outputImage,
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else {
+            return image
+        }
+        return cgImage
+    }
+
+    static func rotateImage(_ image: CGImage, byDegrees degrees: Int) -> CGImage? {
+        let radians = CGFloat(degrees) * .pi / 180
+        let width = CGFloat(image.width)
+        let height = CGFloat(image.height)
+        let newWidth = (degrees == 90 || degrees == 270) ? height : width
+        let newHeight = (degrees == 90 || degrees == 270) ? width : height
+        guard let colorSpace = image.colorSpace else { return nil }
+        guard let context = CGContext(
+            data: nil,
+            width: Int(newWidth),
+            height: Int(newHeight),
+            bitsPerComponent: image.bitsPerComponent,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: image.bitmapInfo.rawValue
+        ) else { return nil }
+
+        context.translateBy(x: newWidth / 2, y: newHeight / 2)
+        context.rotate(by: radians)
+        context.translateBy(x: -width / 2, y: -height / 2)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    static func classifyImage(image: CGImage) throws -> [String] {
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        guard let observations = request.results else { return [] }
+        return observations
+            .filter { $0.confidence > 0.5 }
+            .prefix(5)
+            .map { $0.identifier }
+    }
+
+    static func classifyScenes(image: CGImage) throws -> [String] {
+        // VNClassifyImageRequest already covers scene categories; this helper
+        // keeps the output field separate for downstream formatting.
+        let request = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        guard let observations = request.results else { return [] }
+        let sceneKeywords = ["indoor", "outdoor", "nature", "urban", "landscape", "portrait", "screenshot", "text", "document"]
+        return observations
+            .filter { $0.confidence > 0.4 }
+            .filter { observation in
+                let id = observation.identifier.lowercased()
+                return sceneKeywords.contains { id.contains($0) }
+            }
+            .prefix(3)
+            .map { $0.identifier }
+    }
+
+    static func detectBarcodes(image: CGImage) throws -> [String] {
+        let request = VNDetectBarcodesRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        guard let observations = request.results else { return [] }
+        return observations.compactMap { $0.payloadStringValue }
+    }
+
+    static func detectRectangles(image: CGImage) throws -> Int {
+        let request = VNDetectRectanglesRequest()
+        request.maximumObservations = 20
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        return request.results?.count ?? 0
+    }
+
+    static func detectFaces(image: CGImage) throws -> Int {
+        let request = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try handler.perform([request])
+        return request.results?.count ?? 0
+    }
+
+    static func sendCallback(args: Arguments, result: ScreenCaptureResult) async throws {
         guard let url = URL(string: args.callbackURL) else {
             throw ScreenCaptureError.invalidURL(args.callbackURL)
         }

@@ -21,6 +21,8 @@ type Run struct {
 	SessionID   string     `json:"session_id,omitempty"`
 	MessageID   string     `json:"message_id,omitempty"`
 	Query       string     `json:"query"`
+	Provider    string     `json:"provider,omitempty"`
+	Model       string     `json:"model,omitempty"`
 	Status      Status     `json:"status"`
 	Mode        string     `json:"mode"`
 	StartedAt   time.Time  `json:"started_at"`
@@ -61,6 +63,8 @@ type CreateRequest struct {
 	SessionID  string                  `json:"session_id,omitempty"`
 	MessageID  string                  `json:"message_id,omitempty"`
 	Query      string                  `json:"query"`
+	Provider   string                  `json:"provider,omitempty"`
+	Model      string                  `json:"model,omitempty"`
 	History    []contract.AgentMessage `json:"history,omitempty"`
 	BudgetHint *Budget                 `json:"budget_hint,omitempty"`
 }

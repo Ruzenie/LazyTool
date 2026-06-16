@@ -8,6 +8,7 @@ public struct MainWindowView: View {
     @State private var pendingAgentSessionDeletion: AppAgentSession?
     @State private var pendingDiscussionDeletion: Discussion?
     @State private var pendingWorkflowDeletion: Workflow?
+    @State private var pendingRuleDeletion: Rule?
     @State private var workflowBeingEdited: Workflow?
     @State private var selectedExternalAgentPID: Int?
     @State private var isAssetSourceFormPresented = false
@@ -41,7 +42,6 @@ public struct MainWindowView: View {
             WindowDragRegion()
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titlebarInsetHeight)
-            customTrafficLights
             if isNotificationPanelVisible {
                 notificationDismissOverlay
             }
@@ -110,6 +110,19 @@ public struct MainWindowView: View {
                 }
             ]
         )
+        .ltConfirmationDialog(
+            "删除规则？",
+            isPresented: ruleDeletionConfirmation,
+            message: pendingRuleDeletion.map { "将删除“\($0.name)”。" } ?? "",
+            actions: [
+                LTDialogAction("删除", role: .destructive) {
+                    if let rule = pendingRuleDeletion {
+                        appState.ruleVM.deleteRule(id: rule.id)
+                    }
+                    pendingRuleDeletion = nil
+                }
+            ]
+        )
         .ltModal(isPresented: workflowEditPresentation, width: 420) {
             if let workflow = workflowBeingEdited {
                 WorkflowEditSheet(
@@ -127,6 +140,16 @@ public struct MainWindowView: View {
                         workflowBeingEdited = nil
                     }
                 )
+            }
+        }
+        .onAppear {
+            let workflowVM = appState.workflowVM
+            let ruleVM = appState.ruleVM
+            appState.ruleVM.onRuleConfirmed = { [weak workflowVM, weak ruleVM] rule in
+                Task { @MainActor in
+                    guard let created = await workflowVM?.createWorkflowFromDescription(rule.triggerSummary) else { return }
+                    ruleVM?.updateWorkflowID(ruleID: rule.id, workflowID: created.id)
+                }
             }
         }
     }
@@ -193,6 +216,17 @@ public struct MainWindowView: View {
             set: { isPresented in
                 if !isPresented {
                     pendingWorkflowDeletion = nil
+                }
+            }
+        )
+    }
+
+    private var ruleDeletionConfirmation: Binding<Bool> {
+        Binding(
+            get: { pendingRuleDeletion != nil },
+            set: { isPresented in
+                if !isPresented {
+                    pendingRuleDeletion = nil
                 }
             }
         )
@@ -267,18 +301,6 @@ public struct MainWindowView: View {
 
     private func dismissAssetSourceForm() {
         isAssetSourceFormPresented = false
-    }
-
-    private var customTrafficLights: some View {
-        MainWindowPassThroughFrame(alignment: .topLeading) {
-            HStack(spacing: 9) {
-                WindowControlButton(color: Color(hex: 0xFF5F57), action: closeWindow)
-                WindowControlButton(color: Color(hex: 0xFFBD2E), action: minimizeWindow)
-                WindowControlButton(color: Color(hex: 0x28C840), action: zoomWindow)
-            }
-            .padding(.top, 26)
-            .padding(.leading, 30)
-        }
     }
 
     private var notificationChrome: some View {
@@ -356,24 +378,6 @@ public struct MainWindowView: View {
         .help("通知")
     }
 
-    private func closeWindow() {
-        activeWindow?.performClose(nil)
-    }
-
-    private func minimizeWindow() {
-        activeWindow?.miniaturize(nil)
-    }
-
-    private func zoomWindow() {
-        activeWindow?.zoom(nil)
-    }
-
-    private var activeWindow: NSWindow? {
-        NSApplication.shared.keyWindow
-            ?? NSApplication.shared.mainWindow
-            ?? NSApplication.shared.windows.first { $0.canBecomeMain }
-    }
-
     private var notificationPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -381,7 +385,24 @@ public struct MainWindowView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                 Spacer()
-                StatusPill("\(appState.notifications.count)", color: Theme.textTertiary)
+                if appState.unreadNotificationCount > 0 {
+                    StatusPill("\(appState.unreadNotificationCount) 未读", color: Theme.primary)
+                } else {
+                    StatusPill("\(appState.notifications.count)", color: Theme.textTertiary)
+                }
+                if !appState.notifications.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                            appState.clearNotifications()
+                        }
+                    } label: {
+                        Text("清空")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空全部通知")
+                }
             }
 
             if appState.notifications.isEmpty {
@@ -393,8 +414,21 @@ public struct MainWindowView: View {
                     .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
             } else {
                 VStack(spacing: 8) {
-                    ForEach(appState.notifications.prefix(6)) { item in
-                        NotificationRow(item: item)
+                    ForEach(appState.notifications.prefix(20)) { item in
+                        NotificationRow(
+                            item: item,
+                            onDelete: { appState.removeNotification(id: item.id) },
+                            onTap: {
+                                if let page = item.page {
+                                    appState.currentPage = page
+                                }
+                                item.action?()
+                                appState.markNotificationsRead()
+                                withAnimation(.easeInOut(duration: Theme.durationFast)) {
+                                    isNotificationPanelVisible = false
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -448,32 +482,47 @@ public struct MainWindowView: View {
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .devices:
-                if filteredDevices.isEmpty && !appState.isListCollapsed {
-                    ListColumnEmptyState(
-                        icon: "desktopcomputer",
-                        title: "暂无设备",
-                        message: "设备上线后会显示在这里。"
-                    )
-                    .padding(.horizontal, 8)
-                    .padding(.top, 12)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 8) {
-                            ForEach(filteredDevices) { device in
-                                DeviceListItem(
-                                    device: device,
-                                    isSelected: appState.deviceVM.selectedDeviceID == device.id,
-                                    isCollapsed: appState.isListCollapsed
-                                )
-                                .contentShape(Rectangle())
-                                .onTapGesture {
-                                    appState.deviceVM.selectedDeviceID = device.id
+                VStack(spacing: 0) {
+                    if let errorMessage = appState.deviceVM.errorMessage {
+                        ErrorBanner(message: errorMessage) {
+                            appState.deviceVM.dismissError()
+                        }
+                    }
+                    if appState.deviceVM.isLoading && appState.deviceVM.devices.isEmpty {
+                        Spacer()
+                        ProgressView("加载设备中…")
+                            .progressViewStyle(.circular)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                    } else if filteredDevices.isEmpty && !appState.isListCollapsed {
+                        ListColumnEmptyState(
+                            icon: "desktopcomputer",
+                            title: "暂无设备",
+                            message: "设备上线后会显示在这里。"
+                        )
+                        .padding(.horizontal, 8)
+                        .padding(.top, 12)
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredDevices) { device in
+                                    DeviceListItem(
+                                        device: device,
+                                        isSelected: appState.deviceVM.selectedDeviceID == device.id,
+                                        isCollapsed: appState.isListCollapsed
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.deviceVM.selectedDeviceID = device.id
+                                    }
                                 }
                             }
+                            .padding(.vertical, 10)
                         }
-                        .padding(.vertical, 10)
+                        .frame(maxHeight: .infinity)
                     }
                 }
             case .assets:
@@ -481,15 +530,17 @@ public struct MainWindowView: View {
             case .rules:
                 VStack(spacing: 8) {
                     workflowCreateButton
+                    ruleCreateButton
                     ScrollView {
                         LazyVStack(spacing: 8) {
                             ForEach(filteredWorkflows) { workflow in
                                 WorkflowListItem(
                                     workflow: workflow,
-                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id,
+                                    isSelected: appState.workflowVM.selectedWorkflowID == workflow.id && !appState.ruleVM.isCreatingNew,
                                     isCollapsed: appState.isListCollapsed,
                                     onEdit: {
                                         appState.workflowVM.selectWorkflow(workflow.id)
+                                        appState.ruleVM.isCreatingNew = false
                                         workflowBeingEdited = workflow
                                     },
                                     onDelete: {
@@ -499,11 +550,50 @@ public struct MainWindowView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     appState.workflowVM.selectWorkflow(workflow.id)
+                                    appState.ruleVM.isCreatingNew = false
+                                }
+                            }
+                            if !filteredRules.isEmpty {
+                                if !appState.isListCollapsed {
+                                    HStack {
+                                        Text("规则")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Theme.textTertiary)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.top, 8)
+                                }
+                                ForEach(filteredRules) { rule in
+                                    RuleListItem(
+                                        rule: rule,
+                                        isSelected: appState.ruleVM.selectedRuleID == rule.id && !appState.ruleVM.isCreatingNew,
+                                        isCollapsed: appState.isListCollapsed,
+                                        onToggle: {
+                                            appState.ruleVM.toggleRule(id: rule.id)
+                                        },
+                                        onDelete: {
+                                            pendingRuleDeletion = rule
+                                        },
+                                        onRun: rule.workflowID.map { workflowID in
+                                            {
+                                                Task { @MainActor in
+                                                    await appState.workflowVM.runWorkflow(id: workflowID)
+                                                }
+                                            }
+                                        }
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.ruleVM.selectedRuleID = rule.id
+                                        appState.ruleVM.isCreatingNew = false
+                                    }
                                 }
                             }
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .discussion:
                 VStack(spacing: 8) {
@@ -531,6 +621,7 @@ public struct MainWindowView: View {
                         }
                         .padding(.vertical, 10)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             case .agents:
                 ScrollView {
@@ -561,29 +652,46 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
+                .frame(maxHeight: .infinity)
             case .tasks:
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredTasks) { task in
-                            TaskListItem(
-                                task: task,
-                                isSelected: appState.taskVM.selectedTaskID == task.id,
-                                isCollapsed: appState.isListCollapsed
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                appState.taskVM.selectedTaskID = task.id
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    Task { await appState.taskVM.deleteTask(id: task.id) }
-                                } label: {
-                                    Label("删除任务", systemImage: "trash")
-                                }
-                            }
+                VStack(spacing: 0) {
+                    if let errorMessage = appState.taskVM.errorMessage {
+                        ErrorBanner(message: errorMessage) {
+                            appState.taskVM.dismissError()
                         }
                     }
-                    .padding(.vertical, 10)
+                    if appState.taskVM.isLoading && appState.taskVM.tasks.isEmpty {
+                        Spacer()
+                        ProgressView("加载任务中…")
+                            .progressViewStyle(.circular)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(filteredTasks) { task in
+                                    TaskListItem(
+                                        task: task,
+                                        isSelected: appState.taskVM.selectedTaskID == task.id,
+                                        isCollapsed: appState.isListCollapsed
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onTapGesture {
+                                        appState.taskVM.selectedTaskID = task.id
+                                    }
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            Task { await appState.taskVM.deleteTask(id: task.id) }
+                                        } label: {
+                                            Label("删除任务", systemImage: "trash")
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 10)
+                        }
+                        .frame(maxHeight: .infinity)
+                    }
                 }
             case .settings:
                 ScrollView {
@@ -602,6 +710,7 @@ public struct MainWindowView: View {
                     }
                     .padding(.vertical, 10)
                 }
+                .frame(maxHeight: .infinity)
             }
         }
         .onChange(of: appState.currentPage) { _, _ in
@@ -674,6 +783,37 @@ public struct MainWindowView: View {
         .help("新建工作流")
     }
 
+    private var ruleCreateButton: some View {
+        Button {
+            appState.ruleVM.startNewRule()
+        } label: {
+            if appState.isListCollapsed {
+                Image(systemName: "bolt.badge.a")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.success)
+                    .frame(width: 38, height: 38)
+                    .background(Theme.success.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.badge.a")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("新建规则")
+                        .font(.system(size: 12, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(Theme.success)
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .background(Theme.success.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, appState.isListCollapsed ? 0 : 8)
+        .help("新建规则")
+    }
+
     private var currentListTitle: String {
         if appState.currentPage == .home {
             return "会话"
@@ -734,6 +874,12 @@ public struct MainWindowView: View {
         appState.workflowVM.workflows.filter { workflow in
             let nodeValues = workflow.nodes.flatMap { [$0.title, $0.summary, $0.type.rawValue, $0.status.rawValue] }
             return matches([workflow.name, workflow.description, workflow.status.rawValue, workflow.source.rawValue] + nodeValues)
+        }
+    }
+
+    private var filteredRules: [Rule] {
+        appState.ruleVM.rules.filter { rule in
+            matches([rule.name, rule.triggerSummary, rule.actionSummary])
         }
     }
 
@@ -897,17 +1043,24 @@ public struct MainWindowView: View {
         case .assets:
             AssetCenterView(viewModel: appState.assetVM, onRequestAddSource: presentAssetSourceForm)
         case .rules:
-            WorkflowCanvasView(
-                viewModel: appState.workflowVM,
-                onDeleteWorkflow: { workflow in
-                    pendingWorkflowDeletion = workflow
-                },
-                onRunWorkflowActions: { actions in
-                    appState.applyAgentActions(actions)
+            if appState.ruleVM.isCreatingNew {
+                RuleChatView(viewModel: appState.ruleVM)
+                    .task {
+                        await appState.workflowVM.loadWorkflows()
+                    }
+            } else {
+                WorkflowCanvasView(
+                    viewModel: appState.workflowVM,
+                    onDeleteWorkflow: { workflow in
+                        pendingWorkflowDeletion = workflow
+                    },
+                    onRunWorkflowActions: { actions in
+                        appState.applyAgentActions(actions)
+                    }
+                )
+                .task {
+                    await appState.workflowVM.loadWorkflows()
                 }
-            )
-            .task {
-                await appState.workflowVM.loadWorkflows()
             }
         case .discussion:
             if appState.discussionVM.isCreatingDiscussion || (appState.discussionVM.discussions.isEmpty && appState.discussionVM.selectedDiscussion == nil) {
@@ -1059,50 +1212,63 @@ private struct MainDetailSurface<Content: View>: View {
     }
 }
 
-private struct WindowControlButton: View {
-    let color: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Circle()
-                .fill(color)
-                .frame(width: 13, height: 13)
-                .overlay {
-                    Circle()
-                        .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
-                }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 private struct NotificationRow: View {
     let item: AppNotificationItem
+    let onDelete: () -> Void
+    let onTap: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: item.level.icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(item.level.color)
-                .frame(width: 26, height: 26)
-                .background(item.level.color.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.title)
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: item.level.icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .lineLimit(1)
-                Text(item.message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(2)
+                    .foregroundStyle(item.level.color)
+                    .frame(width: 26, height: 26)
+                    .background(item.level.color.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(item.createdAt, style: .time)
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    Text(item.message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    onDelete()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(width: 20, height: 20)
+                        .background(Color.clear)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("删除通知")
+                .accessibilityLabel("删除通知")
             }
-            Spacer(minLength: 0)
+            .padding(10)
+            .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
         }
-        .padding(10)
-        .background(item.isRead ? Theme.raisedBackground : Theme.primarySoft.opacity(0.7))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(role: .destructive, action: onDelete) {
+                Label("删除", systemImage: "trash")
+            }
+        }
     }
 }
 
@@ -1324,6 +1490,36 @@ private struct ListColumnEmptyState: View {
         .overlay {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .stroke(Theme.separator, lineWidth: Theme.hairline)
+        }
+    }
+}
+
+private struct ErrorBanner: View {
+    let message: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+            Spacer()
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.08))
+        .overlay {
+            Rectangle()
+                .stroke(Color.orange.opacity(0.24), lineWidth: Theme.hairline)
         }
     }
 }

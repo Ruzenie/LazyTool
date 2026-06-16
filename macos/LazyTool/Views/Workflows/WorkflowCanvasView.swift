@@ -5,7 +5,13 @@ public struct WorkflowCanvasView: View {
     @State private var canvasState = WorkflowCanvasState()
     @State private var isInspectorVisible = false
     @State private var showAddNodeSheet = false
+    @State private var showRunHistorySheet = false
+    @Environment(\.scenePhase) private var scenePhase
     private let inspectorToolbarAvoidance: CGFloat = 374
+
+    private var isEdgeAnimationActive: Bool {
+        scenePhase == .active && viewModel.selectedRun?.status == .running
+    }
     public let onNodeDrag: (String, WorkflowPosition) -> Void
     public let onDeleteWorkflow: (Workflow) -> Void
     public let onRunWorkflowActions: ([AppAgentAction]) -> Void
@@ -36,7 +42,7 @@ public struct WorkflowCanvasView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.workspace)
-        .ltModal(isPresented: $showAddNodeSheet, width: 460) {
+        .sheet(isPresented: $showAddNodeSheet) {
             WorkflowAddNodeSheet { template in
                 viewModel.addNode(template: template)
                 showAddNodeSheet = false
@@ -45,6 +51,23 @@ public struct WorkflowCanvasView: View {
                     isInspectorVisible = viewModel.selectedNodeID != nil
                 }
             }
+            .frame(width: 460, height: 520)
+        }
+        .sheet(isPresented: $showRunHistorySheet) {
+            WorkflowRunHistorySheet(
+                runs: viewModel.selectedWorkflowRuns,
+                selectedRunID: viewModel.selectedRunID,
+                onSelectRun: { id in
+                    viewModel.selectWorkflowRun(id)
+                },
+                onClearRun: {
+                    viewModel.clearSelectedWorkflowRun()
+                },
+                onCancelRun: {
+                    Task { await viewModel.cancelSelectedWorkflowRun() }
+                }
+            )
+            .frame(width: 360, height: 480)
         }
         .task {
             await viewModel.loadLLMProviders()
@@ -73,17 +96,15 @@ public struct WorkflowCanvasView: View {
                     .gesture(canvasPanGesture)
 
                 if let workflow = viewModel.selectedWorkflow {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                        Canvas { context, _ in
-                            let phase = timeline.date.timeIntervalSinceReferenceDate
-                                .truncatingRemainder(dividingBy: 1.6) * 24
-                            drawEdges(context: context, workflow: workflow, animationPhase: phase)
-                            if let pending = canvasState.pendingConnection {
-                                drawPendingConnection(context: context, workflow: workflow, pending: pending)
-                            }
+                    if isEdgeAnimationActive {
+                        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+                            edgeCanvas(workflow: workflow, timeline: timeline)
                         }
+                        .allowsHitTesting(false)
+                    } else {
+                        edgeCanvas(workflow: workflow, timeline: nil)
+                            .allowsHitTesting(false)
                     }
-                    .allowsHitTesting(false)
 
                     workflowHeader(workflow)
                         .padding(.top, 16)
@@ -125,23 +146,19 @@ public struct WorkflowCanvasView: View {
                     VStack {
                         Spacer()
                         HStack(alignment: .bottom) {
-                            minimap(workflow: workflow, canvasSize: proxy.size)
-                                .padding(.leading, Theme.contentPadding)
-                                .padding(.bottom, Theme.contentPadding)
                             Spacer(minLength: 0)
+                            minimap(workflow: workflow, canvasSize: proxy.size)
+                                .padding(.trailing, Theme.contentPadding)
+                                .padding(.bottom, Theme.contentPadding)
                         }
                     }
                     .allowsHitTesting(false)
 
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer(minLength: 0)
-                            floatingToolbar
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.trailing, isInspectorVisible ? inspectorToolbarAvoidance : 0)
-                            .padding(.bottom, Theme.contentPadding)
+                    HStack(alignment: .top) {
+                        floatingToolbar
+                            .padding(.leading, Theme.contentPadding)
+                            .padding(.top, 200)
+                        Spacer(minLength: 0)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -157,98 +174,109 @@ public struct WorkflowCanvasView: View {
     }
 
     private var floatingToolbar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                Button {
-                    canvasState.zoomOut()
-                } label: {
-                    Image(systemName: "minus.magnifyingglass")
-                }
-                .help("缩小")
-
-                Button {
-                    canvasState.resetViewport()
-                } label: {
-                    Text("\(Int(canvasState.zoomScale * 100))%")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(minWidth: 42)
-                }
-                .help("重置画布")
-
-                Button {
+        VStack(spacing: 0) {
+            VStack(spacing: 6) {
+                toolbarIconButton(icon: "plus.magnifyingglass", help: "放大", disabled: viewModel.selectedWorkflow == nil) {
                     canvasState.zoomIn()
-                } label: {
-                    Image(systemName: "plus.magnifyingglass")
                 }
-                .help("放大")
-            }
-            .disabled(viewModel.selectedWorkflow == nil)
-
-            Button {
-                showAddNodeSheet = true
-            } label: {
-                Label("添加", systemImage: "plus")
-            }
-            .disabled(viewModel.selectedWorkflow == nil)
-
-            Button(role: .destructive) {
-                if let workflow = viewModel.selectedWorkflow {
-                    onDeleteWorkflow(workflow)
+                Text("\(Int(canvasState.zoomScale * 100))%")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(height: 16)
+                toolbarIconButton(icon: "minus.magnifyingglass", help: "缩小", disabled: viewModel.selectedWorkflow == nil) {
+                    canvasState.zoomOut()
                 }
-            } label: {
-                Label("删除", systemImage: "trash")
+                toolbarIconButton(icon: "arrow.up.left.and.arrow.down.right", help: "重置画布", disabled: viewModel.selectedWorkflow == nil) {
+                    canvasState.resetViewport()
+                }
             }
-            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
+            .padding(.vertical, 10)
 
-            Button {
-                Task { await viewModel.startSelectedWorkflowRun() }
-            } label: {
-                Label("运行", systemImage: "play.fill")
+            Divider()
+                .padding(.horizontal, 10)
+
+            VStack(spacing: 6) {
+                toolbarIconButton(icon: "plus", help: "添加节点", disabled: viewModel.selectedWorkflow == nil, isPrimary: true) {
+                    showAddNodeSheet = true
+                }
+                toolbarIconButton(icon: "play.fill", help: "运行工作流", disabled: viewModel.selectedWorkflow == nil || viewModel.isSaving || viewModel.isStartingRun) {
+                    Task { await viewModel.startSelectedWorkflowRun() }
+                }
+                toolbarIconButton(icon: "square.and.arrow.down", help: "保存工作流", disabled: viewModel.selectedWorkflow == nil || viewModel.isSaving) {
+                    Task { await viewModel.saveSelectedWorkflow() }
+                }
+                toolbarIconButton(icon: "trash", help: "删除工作流", disabled: viewModel.selectedWorkflow == nil || viewModel.isSaving, role: .destructive) {
+                    if let workflow = viewModel.selectedWorkflow {
+                        onDeleteWorkflow(workflow)
+                    }
+                }
             }
-            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving || viewModel.isStartingRun)
+            .padding(.vertical, 10)
 
-            Button {
-                Task { await viewModel.saveSelectedWorkflow() }
-            } label: {
-                Label("保存", systemImage: "square.and.arrow.down")
+            Divider()
+                .padding(.horizontal, 10)
+
+            VStack(spacing: 6) {
+                WorkflowRunToolbarView(
+                    runs: viewModel.selectedWorkflowRuns,
+                    selectedRunID: viewModel.selectedRunID,
+                    onShowHistory: { showRunHistorySheet = true }
+                )
             }
-            .disabled(viewModel.selectedWorkflow == nil || viewModel.isSaving)
-
-            WorkflowRunToolbarView(
-                runs: viewModel.selectedWorkflowRuns,
-                selectedRunID: viewModel.selectedRunID,
-                onSelectRun: { viewModel.selectWorkflowRun($0) },
-                onClearRun: { viewModel.clearSelectedWorkflowRun() },
-                onCancelRun: { Task { await viewModel.cancelSelectedWorkflowRun() } }
-            )
+            .padding(.vertical, 10)
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(width: 52)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Theme.separator.opacity(0.55), lineWidth: Theme.hairline)
+                .stroke(Theme.separator.opacity(0.5), lineWidth: Theme.hairline)
         }
     }
 
-    private func workflowHeader(_ workflow: Workflow) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(workflow.name)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(1)
-
-            if !workflow.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(workflow.description)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func toolbarIconButton(
+        icon: String,
+        help: String,
+        disabled: Bool = false,
+        isPrimary: Bool = false,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role) {
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isPrimary ? Theme.onPrimary : (role == .destructive ? Theme.danger : Theme.textSecondary))
+                .frame(width: 32, height: 32)
+                .background(isPrimary ? Theme.primary : Theme.hoverBackground.opacity(0.4))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .frame(maxWidth: 460, alignment: .leading)
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+
+    @ViewBuilder
+    private func workflowHeader(_ workflow: Workflow) -> some View {
+        let name = workflow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+
+                if !workflow.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(workflow.description)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: 460, alignment: .leading)
+        }
     }
 
     @ViewBuilder
@@ -522,6 +550,23 @@ public struct WorkflowCanvasView: View {
             .onEnded { _ in
                 canvasState.activeZoomStart = nil
             }
+    }
+
+    @ViewBuilder
+    private func edgeCanvas(workflow: Workflow, timeline: TimelineViewDefaultContext?) -> some View {
+        Canvas { context, _ in
+            let phase: Double
+            if let timeline {
+                phase = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: 1.6) * 24
+            } else {
+                phase = 0
+            }
+            drawEdges(context: context, workflow: workflow, animationPhase: phase)
+            if let pending = canvasState.pendingConnection {
+                drawPendingConnection(context: context, workflow: workflow, pending: pending)
+            }
+        }
     }
 
     private func drawEdges(context: GraphicsContext, workflow: Workflow, animationPhase: Double) {

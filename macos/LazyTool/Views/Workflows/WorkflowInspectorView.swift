@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 public struct WorkflowInspectorView: View {
     public let workflow: Workflow?
@@ -218,11 +219,22 @@ public struct WorkflowInspectorView: View {
         }
     }
 
+    private var isLLMConfigurableNode: (WorkflowNode) -> Bool {
+        { node in
+            if node.type == .llmChat { return true }
+            if node.type == .searchStep {
+                let capability = workflowJSONDisplayString(node.config["capability"])
+                return capability == "search.web"
+            }
+            return false
+        }
+    }
+
     @ViewBuilder
     private func catalogConfigField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
-        if node.type == .llmChat, field.key == "provider" {
+        if isLLMConfigurableNode(node), field.key == "provider" {
             llmProviderField(field, node: node)
-        } else if node.type == .llmChat, field.key == "model" {
+        } else if isLLMConfigurableNode(node), field.key == "model" {
             llmModelField(field, node: node)
         } else if node.type == .forEach, field.key == "parallel" || field.key == "continue_on_error" {
             boolConfigField(field.label, key: field.key, node: node)
@@ -266,6 +278,8 @@ public struct WorkflowInspectorView: View {
                     onUpdateConfig(field.key, .object(object))
                 }
                 .id(node.id + "." + field.key)
+            case .images:
+                imageAttachmentsField(field, node: node)
             }
         }
     }
@@ -345,6 +359,110 @@ public struct WorkflowInspectorView: View {
     }
 
     @ViewBuilder
+    private func imageAttachmentsField(_ field: WorkflowConfigField, node: WorkflowNode) -> some View {
+        let items = imageAttachmentItems(node.config[field.key])
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 3) {
+                Text(field.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                Spacer(minLength: 0)
+                Button {
+                    pickImages { newURLs in
+                        let combined = items + newURLs
+                        onUpdateConfig(field.key, .array(combined.map { .string($0) }))
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("添加图片")
+            }
+
+            let providerName = workflowJSONDisplayString(node.config["provider"])
+            let isMultimodal = llmProviders.first { $0.name == providerName }?.multimodal ?? false
+            Text(isMultimodal ? "当前服务支持直接识图" : "非多模态服务将自动 OCR 后传入")
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.textTertiary)
+
+            if items.isEmpty {
+                Text("未添加图片")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { index, dataURL in
+                        HStack(spacing: 8) {
+                            if let image = thumbnailImage(from: dataURL) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: 32, height: 32)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            } else {
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Theme.workspace)
+                                    .frame(width: 32, height: 32)
+                                    .overlay(
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Theme.textTertiary)
+                                    )
+                            }
+                            Text("图片 \(index + 1)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.textPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Button {
+                                var updated = items
+                                updated.remove(at: index)
+                                onUpdateConfig(field.key, .array(updated.map { .string($0) }))
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                        }
+                        .padding(6)
+                        .background(Theme.workspace.opacity(0.58))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    private func pickImages(completion: @escaping ([String]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType.image, UTType.png, UTType.jpeg]
+        panel.begin { result in
+            guard result == .OK else { return }
+            var dataURLs: [String] = []
+            for url in panel.urls {
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let ext = url.pathExtension.lowercased()
+                let mime: String
+                switch ext {
+                case "jpg", "jpeg": mime = "image/jpeg"
+                case "gif": mime = "image/gif"
+                case "webp": mime = "image/webp"
+                default: mime = "image/png"
+                }
+                let base64 = data.base64EncodedString()
+                dataURLs.append("data:\(mime);base64,\(base64)")
+            }
+            completion(dataURLs)
+        }
+    }
+
     private func configFieldLabel(_ field: WorkflowConfigField) -> some View {
         HStack(spacing: 3) {
             Text(field.label)
@@ -504,6 +622,22 @@ func workflowJSONDisplayString(_ value: JSONValue?) -> String {
     case .object, .array, .null, .none:
         return ""
     }
+}
+
+func imageAttachmentItems(_ value: JSONValue?) -> [String] {
+    guard case let .array(items) = value else { return [] }
+    return items.compactMap {
+        if case let .string(text) = $0 { return text }
+        return nil
+    }
+}
+
+func thumbnailImage(from dataURL: String) -> NSImage? {
+    guard dataURL.hasPrefix("data:") else { return nil }
+    let comma = dataURL.firstIndex(of: ",") ?? dataURL.endIndex
+    let base64 = String(dataURL[dataURL.index(after: comma)...])
+    guard let data = Data(base64Encoded: base64) else { return nil }
+    return NSImage(data: data)
 }
 
 /// Editable key/value list backing config fields like HTTP headers. Local rows

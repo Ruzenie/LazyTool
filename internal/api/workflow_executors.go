@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/agenthost"
 	"github.com/ruzenie/lazy-tool/internal/automation"
 	"github.com/ruzenie/lazy-tool/internal/core"
+	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/workflow"
 )
@@ -126,7 +128,9 @@ func (s *Server) executeWorkflowSearchNode(ctx context.Context, req workflow.Nod
 		return nil, errString("query is required")
 	}
 
-	created, err := s.CreateResearchRun(ctx, researchrun.CreateRequest{Query: query})
+	provider := workflowNodeConfigString(req, "provider")
+	model := workflowNodeConfigString(req, "model")
+	created, err := s.CreateResearchRun(ctx, researchrun.CreateRequest{Query: query, Provider: provider, Model: model})
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +361,40 @@ func (s *Server) executeWorkflowLLMNode(ctx context.Context, req workflow.NodeEx
 		"model":    model,
 	})
 
-	text, err := s.llmClient.Chat(ctx, provider, model, system, prompt, maxTokens)
+	images, err := parseWorkflowImages(req)
+	if err != nil {
+		return nil, fmt.Errorf("invalid images: %w", err)
+	}
+
+	var text string
+	if len(images) > 0 {
+		emitNodeLog(emit, fmt.Sprintf("received %d image(s)", len(images)), map[string]any{
+			"provider": provider,
+			"model":    model,
+		})
+		if s.llmClient.IsMultimodal(provider) {
+			text, err = s.llmClient.ChatWithImages(ctx, provider, model, system, prompt, maxTokens, images)
+		} else {
+			if s.screenCaptureAdapter == nil {
+				return nil, errString("images require OCR but screen capture adapter is not configured")
+			}
+			var ocrParts []string
+			for i, img := range images {
+				ocrText, ocrErr := s.screenCaptureAdapter.RecognizeImage(ctx, img.Data, []string{"zh-Hans", "en-US"})
+				if ocrErr != nil {
+					return nil, fmt.Errorf("OCR failed for image %d: %w", i+1, ocrErr)
+				}
+				ocrParts = append(ocrParts, fmt.Sprintf("[Image %d OCR text]\n%s", i+1, ocrText))
+			}
+			augmentedPrompt := prompt
+			if len(ocrParts) > 0 {
+				augmentedPrompt = augmentedPrompt + "\n\n" + strings.Join(ocrParts, "\n\n")
+			}
+			text, err = s.llmClient.Chat(ctx, provider, model, system, augmentedPrompt, maxTokens)
+		}
+	} else {
+		text, err = s.llmClient.Chat(ctx, provider, model, system, prompt, maxTokens)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -368,6 +405,101 @@ func (s *Server) executeWorkflowLLMNode(ctx context.Context, req workflow.NodeEx
 		"provider": provider,
 		"model":    model,
 	}, nil
+}
+
+func parseWorkflowImages(req workflow.NodeExecuteRequest) ([]discussion.ImageContent, error) {
+	var rawImages []any
+	if req.Input != nil {
+		if v, ok := req.Input["images"]; ok {
+			rawImages = toSliceAny(v)
+		}
+	}
+	if len(rawImages) == 0 && req.Node.Config != nil {
+		if v, ok := req.Node.Config["images"]; ok {
+			rawImages = toSliceAny(v)
+		}
+	}
+	if len(rawImages) == 0 {
+		return nil, nil
+	}
+
+	var images []discussion.ImageContent
+	for _, raw := range rawImages {
+		img, err := parseWorkflowImage(raw)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, img)
+	}
+	return images, nil
+}
+
+func toSliceAny(v any) []any {
+	switch s := v.(type) {
+	case []any:
+		return s
+	case []string:
+		out := make([]any, len(s))
+		for i, item := range s {
+			out[i] = item
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func parseWorkflowImage(raw any) (discussion.ImageContent, error) {
+	switch v := raw.(type) {
+	case string:
+		mime := "image/png"
+		data := v
+		if strings.HasPrefix(v, "data:") {
+			comma := strings.Index(v, ",")
+			if comma == -1 {
+				return discussion.ImageContent{}, fmt.Errorf("invalid data URL")
+			}
+			header := v[:comma]
+			data = v[comma+1:]
+			if idx := strings.Index(header, ";"); idx != -1 {
+				mime = strings.TrimPrefix(header[:idx], "data:")
+			} else {
+				mime = strings.TrimPrefix(header, "data:")
+			}
+		}
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			return discussion.ImageContent{}, fmt.Errorf("invalid base64 image: %w", err)
+		}
+		return discussion.ImageContent{MIMEType: mime, Data: decoded}, nil
+	case map[string]any:
+		data := ""
+		if d, ok := v["data"].(string); ok {
+			data = d
+		}
+		if data == "" {
+			if d, ok := v["image"].(string); ok {
+				data = d
+			}
+		}
+		mime := "image/png"
+		if m, ok := v["mime_type"].(string); ok && m != "" {
+			mime = m
+		}
+		if m, ok := v["mimeType"].(string); ok && m != "" {
+			mime = m
+		}
+		if data == "" {
+			return discussion.ImageContent{}, fmt.Errorf("image entry missing data")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			return discussion.ImageContent{}, fmt.Errorf("invalid base64 image: %w", err)
+		}
+		return discussion.ImageContent{MIMEType: mime, Data: decoded}, nil
+	default:
+		return discussion.ImageContent{}, fmt.Errorf("unsupported image entry type %T", raw)
+	}
 }
 
 func (s *Server) executeWorkflowCallNode(ctx context.Context, req workflow.NodeExecuteRequest, emit workflow.NodeEventSink) (workflow.NodeOutput, error) {

@@ -10,11 +10,33 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         UNUserNotificationCenter.current().delegate = self
     }
 
-    public func requestPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    public func requestPermission(completion: ((Bool) -> Void)? = nil) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            completion?(granted)
+        }
     }
 
     public func sendNotification(title: String, body: String, category: String = "general", userInfo: [String: String] = [:]) {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                self.deliver(title: title, body: body, category: category, userInfo: userInfo)
+            case .notDetermined:
+                self.requestPermission { granted in
+                    if granted {
+                        self.deliver(title: title, body: body, category: category, userInfo: userInfo)
+                    }
+                }
+            case .denied:
+                fallthrough
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private func deliver(title: String, body: String, category: String, userInfo: [String: String]) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body

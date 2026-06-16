@@ -199,7 +199,7 @@ struct BackendSettingsView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.leading, 4)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
                     ResearchBudgetStepper(title: "Query", detail: "最多规划和执行的查询组", value: budget.maxQueries, range: 1...32)
                     ResearchBudgetStepper(title: "候选", detail: "跨来源保留的搜索候选", value: budget.maxSearchResults, range: 1...200)
                     ResearchBudgetStepper(title: "读取", detail: "最多读取网页/文档数量", value: budget.maxFetches, range: 1...80)
@@ -215,7 +215,7 @@ struct BackendSettingsView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Theme.textTertiary)
                     .padding(.leading, 4)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 2), spacing: 10) {
                     ResearchBudgetStepper(title: "超时", detail: "单次联网研究最长秒数", value: budget.maxRunSeconds, range: 10...900, step: 10, suffix: "s")
                     ResearchBudgetStepper(title: "Token", detail: "综合输出和证据摘录预算", value: budget.maxTokens, range: 1200...128000, step: 2000)
                     ResearchBudgetStepper(title: "Provider", detail: "最多调用多少个搜索 provider", value: budget.providerQuota, range: 1...32)

@@ -2058,7 +2058,7 @@ func TestResearchSynthesisPromptAdaptsStructureToLearningQuestion(t *testing.T) 
 		},
 	}
 
-	_ = server.synthesizeResearchAnswer(context.Background(), "怎么学习 AI Agent", evidence, 4000)
+	_ = server.synthesizeResearchAnswer(context.Background(), "怎么学习 AI Agent", evidence, "deepseek", "deepseek-chat", 4000)
 
 	calls := llm.lastCalls()
 	if len(calls) != 1 {
@@ -2092,7 +2092,7 @@ func TestResearchSynthesisTokenBudgetAdaptsToQuestionAndEvidence(t *testing.T) {
 		Content:    "AI Agent 是能结合模型、工具和记忆完成任务的软件系统。",
 	}}
 
-	_ = shortServer.synthesizeResearchAnswer(context.Background(), "AI Agent 是什么", shortEvidence, 12000)
+	_ = shortServer.synthesizeResearchAnswer(context.Background(), "AI Agent 是什么", shortEvidence, "deepseek", "deepseek-chat", 12000)
 	shortCalls := shortLLM.lastCalls()
 	if len(shortCalls) != 1 {
 		t.Fatalf("expected one short synthesis call, got %#v", shortCalls)
@@ -2122,6 +2122,8 @@ func TestResearchSynthesisTokenBudgetAdaptsToQuestionAndEvidence(t *testing.T) {
 		context.Background(),
 		"请详细、系统、完整地给出学习 AI Agent 的路线、实践项目、资源选择、风险和下一步计划",
 		longEvidence,
+		"deepseek",
+		"deepseek-chat",
 		128000,
 	)
 	longCalls := longLLM.lastCalls()

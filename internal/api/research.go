@@ -1333,7 +1333,7 @@ func (s *Server) RetryResearchSynthesis(ctx context.Context, runID string) (rese
 	if s.researchDeepSearchEnabled() {
 		retryBudget = s.deepResearchBudget(retryBudget)
 	}
-	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport, retryBudget.MaxTokens)
+	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, run.Query, evidence, conflictReport, run.Provider, run.Model, retryBudget.MaxTokens)
 	emit("research.answer.delta", map[string]any{"text": answer, "retry": true})
 	emit("research.verification.done", map[string]any{"status": verificationReport.Status, "supported_claims": verificationReport.SupportedClaims, "weakly_supported_claims": verificationReport.WeaklySupportedClaims, "unsupported": verificationReport.UnsupportedClaims, "citation_count": verificationReport.CitationCount, "invalid_citations": verificationReport.InvalidCitations, "unused_citations": verificationReport.UnusedCitations, "evidence_count": verificationReport.EvidenceCount, "coverage_ratio": verificationReport.CoverageRatio, "citation_coverage_ratio": verificationReport.CitationCoverageRatio, "unsupported_claim_texts": verificationReport.UnsupportedClaimTexts, "weak_claim_texts": verificationReport.WeakClaimTexts, "notes": verificationReport.Notes, "retry": true})
 	completed := time.Now().UTC()
@@ -1587,7 +1587,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 	conflictReport := checkResearchConflicts(acceptedEvidence)
 	emit("research.conflict.checked", map[string]any{"status": conflictReport.Status, "agreement_count": conflictReport.AgreementCount, "conflict_count": conflictReport.ConflictCount, "weak_count": conflictReport.WeakCount, "source_count": conflictReport.SourceCount, "domain_count": conflictReport.DomainCount, "source_types": conflictReport.SourceTypes, "conflicting_claims": conflictReport.ConflictingClaims, "notes": conflictReport.Notes})
 	emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence)})
-	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
+	answer, verificationReport := s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, req.Provider, req.Model, budget.MaxTokens)
 	if weakClaims := researchWeakClaimQueries(verificationReport); len(weakClaims) > 0 && ctx.Err() == nil && providerCalls < budget.ProviderQuota && fetchAttempts < budget.MaxFetches {
 		emit("research.feedback.started", map[string]any{"reason": "supplement unsupported/weak claims", "unsupported_claims": verificationReport.UnsupportedClaims, "weak_claims": verificationReport.WeaklySupportedClaims, "followup_query_count": len(weakClaims)})
 		seenFetchURL := map[string]bool{}
@@ -1650,7 +1650,7 @@ func (s *Server) runResearch(ctx context.Context, runID string, req researchrun.
 					conflictReport = checkResearchConflicts(acceptedEvidence)
 					emit("research.feedback.evidence.added", map[string]any{"added_count": len(acceptedEvidence) - before, "evidence_count": len(acceptedEvidence)})
 					emit("research.synthesis.started", map[string]any{"evidence_count": len(acceptedEvidence), "round": "feedback"})
-					answer, verificationReport = s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, budget.MaxTokens)
+					answer, verificationReport = s.synthesizeVerifiedResearchAnswer(ctx, query, acceptedEvidence, conflictReport, req.Provider, req.Model, budget.MaxTokens)
 				}
 			}
 		}
@@ -2921,12 +2921,13 @@ func (s *Server) researchSourcePolicy() config.ResearchSourcePolicyConfig {
 	}
 	return policy
 }
-func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, maxTokens int) string {
+func (s *Server) synthesizeResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, providerName, model string, maxTokens int) string {
 	s.cfgMu.RLock()
 	llmClient := s.llmClient
-	var providerName, model string
-	if s.cfg != nil {
-		providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+	if providerName == "" || model == "" {
+		if s.cfg != nil {
+			providerName, _, model = configuredAgentProvider(s.cfg.Agent, s.cfg.Providers)
+		}
 	}
 	s.cfgMu.RUnlock()
 	if llmClient == nil || providerName == "" || model == "" {
@@ -3044,8 +3045,8 @@ func researchEvidenceExcerptLimit(budgetTokens int) int {
 		return 2000
 	}
 }
-func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, conflictReport ResearchConflictReport, maxTokens int) (string, ResearchVerificationReport) {
-	answer := s.synthesizeResearchAnswer(ctx, query, evidence, maxTokens)
+func (s *Server) synthesizeVerifiedResearchAnswer(ctx context.Context, query string, evidence []ResearchEvidence, conflictReport ResearchConflictReport, providerName, model string, maxTokens int) (string, ResearchVerificationReport) {
+	answer := s.synthesizeResearchAnswer(ctx, query, evidence, providerName, model, maxTokens)
 	if strings.TrimSpace(answer) == "" {
 		answer = fallbackResearchAnswer(query, evidence)
 	}

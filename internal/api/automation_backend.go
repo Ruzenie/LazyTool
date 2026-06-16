@@ -30,12 +30,18 @@ func (s *Server) RunAutomation(ctx context.Context, req automation.ExecuteReques
 		if toolErr != nil {
 			return resp.Receipt, toolErr, nil
 		}
+		if s.hub != nil {
+			s.hub.Broadcast(WSMessage{Type: "automation.executed", Data: resp.Receipt})
+		}
 		return resp.Receipt, nil, nil
 	}
 	if s == nil || s.automationBridge == nil {
 		return automation.Receipt{}, nil, automation.ErrBridgeNotConfigured
 	}
 	receipt, err := s.automationBridge.Execute(ctx, req)
+	if s.hub != nil {
+		s.hub.Broadcast(WSMessage{Type: "automation.executed", Data: receipt})
+	}
 	return receipt, nil, err
 }
 

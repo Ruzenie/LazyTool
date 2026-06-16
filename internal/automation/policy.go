@@ -61,6 +61,60 @@ var policies = map[string]ActionPolicy{
 		Permissions:  []Permission{PermissionScreenRecording},
 		CanWhitelist: false,
 	},
+	"ui.navigate_to": {
+		Action:       "ui.navigate_to",
+		Risk:         RiskLow,
+		Permissions:  []Permission{},
+		CanWhitelist: true,
+	},
+	"ui.workflow.create": {
+		Action:       "ui.workflow.create",
+		Risk:         RiskMedium,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.workflow.run": {
+		Action:       "ui.workflow.run",
+		Risk:         RiskMedium,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.rule.create": {
+		Action:       "ui.rule.create",
+		Risk:         RiskHigh,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.rule.toggle": {
+		Action:       "ui.rule.toggle",
+		Risk:         RiskMedium,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.settings.add_provider": {
+		Action:       "ui.settings.add_provider",
+		Risk:         RiskHigh,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.settings.navigate": {
+		Action:       "ui.settings.navigate",
+		Risk:         RiskLow,
+		Permissions:  []Permission{},
+		CanWhitelist: true,
+	},
+	"ui.asset.delete": {
+		Action:       "ui.asset.delete",
+		Risk:         RiskHigh,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
+	"ui.asset.reindex": {
+		Action:       "ui.asset.reindex",
+		Risk:         RiskMedium,
+		Permissions:  []Permission{},
+		CanWhitelist: false,
+	},
 }
 
 func PolicyFor(action string) (ActionPolicy, bool) {
@@ -81,5 +135,14 @@ func SupportedActions() []string {
 		"lark.open_search",
 		"shortcut.run",
 		"macos.ocr",
+		"ui.navigate_to",
+		"ui.workflow.create",
+		"ui.workflow.run",
+		"ui.rule.create",
+		"ui.rule.toggle",
+		"ui.settings.add_provider",
+		"ui.settings.navigate",
+		"ui.asset.delete",
+		"ui.asset.reindex",
 	}
 }

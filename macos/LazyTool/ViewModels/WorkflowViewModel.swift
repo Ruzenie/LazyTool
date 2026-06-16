@@ -32,7 +32,9 @@ public final class WorkflowViewModel {
     private let apiClient: APIClient
     private var workflowRunWatchTasks: [String: Task<Void, Never>] = [:]
     private var workflowRunWatchTokens: [String: UUID] = [:]
+    private var autoSaveTask: Task<Void, Never>?
     private static let workflowRunWatchPollIntervalNanoseconds: UInt64 = 750_000_000
+    private static let autoSaveDebounceNanoseconds: UInt64 = 1_500_000_000
 
     public init(apiClient: APIClient) {
         self.apiClient = apiClient
@@ -124,9 +126,19 @@ public final class WorkflowViewModel {
         }
     }
 
+    private func scheduleAutoSave() {
+        autoSaveTask?.cancel()
+        autoSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.autoSaveDebounceNanoseconds)
+            guard let self, !Task.isCancelled else { return }
+            await self.saveSelectedWorkflow()
+        }
+    }
+
     @MainActor
-    public func createWorkflow(from draft: Workflow) async {
-        guard !isSaving else { return }
+    @discardableResult
+    public func createWorkflow(from draft: Workflow) async -> Workflow? {
+        guard !isSaving else { return nil }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -138,18 +150,29 @@ public final class WorkflowViewModel {
             selectedNodeID = created.nodes.first?.id
             previewPlan = nil
             errorMessage = nil
+            return created
         } catch {
             errorMessage = error.localizedDescription
+            return nil
         }
     }
 
     @MainActor
     public func createManualWorkflow() async {
+        await createWorkflowFromDescription("")
+    }
+
+    @MainActor
+    @discardableResult
+    public func createWorkflowFromDescription(_ description: String) async -> Workflow? {
         let now = Date()
-        await createWorkflow(from: Workflow(
+        let summary = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = summary.isEmpty ? "" : String(summary.prefix(40))
+        let actionNode = Self.actionNode(from: summary)
+        return await createWorkflow(from: Workflow(
             id: "workflow-draft-\(UUID().uuidString)",
-            name: "手动工作流",
-            description: "",
+            name: name,
+            description: summary,
             status: .draft,
             source: .manual,
             nodes: [
@@ -160,12 +183,83 @@ public final class WorkflowViewModel {
                     summary: "手动触发或预览这个工作流",
                     position: WorkflowPosition(x: 120, y: 180),
                     status: .ready
+                ),
+                actionNode
+            ],
+            edges: [
+                WorkflowEdge(
+                    id: "edge-trigger-action",
+                    sourceNodeID: "node-trigger",
+                    targetNodeID: actionNode.id
                 )
             ],
-            edges: [],
             createdAt: now,
             updatedAt: now
         ))
+    }
+
+    private static func actionNode(from description: String) -> WorkflowNode {
+        let lowercased = description.lowercased()
+        if lowercased.contains("http") || lowercased.contains("请求") || lowercased.contains("api") {
+            return WorkflowNode(
+                id: "node-http",
+                type: .httpRequest,
+                title: "HTTP 请求",
+                summary: "发送一个 HTTP 请求",
+                position: WorkflowPosition(x: 360, y: 180),
+                status: .ready,
+                config: [
+                    "method": .string("GET"),
+                    "url": .string("https://httpbin.org/get"),
+                ]
+            )
+        }
+        if lowercased.contains("搜索") || lowercased.contains("search") {
+            return WorkflowNode(
+                id: "node-search",
+                type: .searchStep,
+                title: "网络搜索",
+                summary: "执行一次网络搜索",
+                position: WorkflowPosition(x: 360, y: 180),
+                status: .ready,
+                config: [
+                    "capability": .string("search.web"),
+                    "query": .string(description),
+                ]
+            )
+        }
+        if lowercased.contains("ai") || lowercased.contains("llm") || lowercased.contains("gpt") || lowercased.contains("模型") {
+            return WorkflowNode(
+                id: "node-llm",
+                type: .llmChat,
+                title: "AI 对话",
+                summary: "调用大模型生成回复",
+                position: WorkflowPosition(x: 360, y: 180),
+                status: .ready,
+                config: [
+                    "prompt": .string(description),
+                    "system_prompt": .string("你是一个有帮助的助手。"),
+                ]
+            )
+        }
+        return WorkflowNode(
+            id: "node-notify",
+            type: .outputNotify,
+            title: "发送通知",
+            summary: "输出一条应用内通知",
+            position: WorkflowPosition(x: 360, y: 180),
+            status: .ready,
+            config: [
+                "message": .string(description.isEmpty ? "工作流运行完成" : description),
+                "level": .string("info"),
+            ]
+        )
+    }
+
+    @MainActor
+    public func runWorkflow(id: String) async {
+        selectWorkflow(id)
+        await startSelectedWorkflowRun()
     }
 
     @MainActor
@@ -305,6 +399,7 @@ public final class WorkflowViewModel {
         selectedNodeID = replacementSelection.flatMap { remainingNodeIDs.contains($0) ? $0 : nil }
         workflows[workflowIndex].updatedAt = Date()
         previewPlan = nil
+        scheduleAutoSave()
     }
 
     public func previewState(for nodeID: String) -> WorkflowNodePreviewState? {
@@ -353,12 +448,14 @@ public final class WorkflowViewModel {
         guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }) else { return }
         workflows[workflowIndex].name = name
         workflows[workflowIndex].updatedAt = Date()
+        scheduleAutoSave()
     }
 
     public func updateSelectedWorkflowDescription(_ description: String) {
         guard let workflowIndex = workflows.firstIndex(where: { $0.id == selectedWorkflowID }) else { return }
         workflows[workflowIndex].description = description
         workflows[workflowIndex].updatedAt = Date()
+        scheduleAutoSave()
     }
 
     public func updateNodeConfig(nodeID: String, key: String, value: JSONValue) {
@@ -385,15 +482,34 @@ public final class WorkflowViewModel {
         let previousNode = selectedNode ?? workflows[workflowIndex].nodes.last
         workflows[workflowIndex].nodes.append(node)
         if let previousNode {
-            workflows[workflowIndex].edges.append(WorkflowEdge(
-                id: "edge-\(previousNode.id)-\(node.id)",
-                sourceNodeID: previousNode.id,
-                targetNodeID: node.id
-            ))
+            let downstreamEdgeIndices = workflows[workflowIndex].edges.enumerated().compactMap { index, edge in
+                edge.sourceNodeID == previousNode.id ? index : nil
+            }
+            if downstreamEdgeIndices.count == 1, let oldEdgeIndex = downstreamEdgeIndices.first {
+                let oldEdge = workflows[workflowIndex].edges[oldEdgeIndex]
+                workflows[workflowIndex].edges.remove(at: oldEdgeIndex)
+                workflows[workflowIndex].edges.append(WorkflowEdge(
+                    id: "edge-\(previousNode.id)-\(node.id)",
+                    sourceNodeID: previousNode.id,
+                    targetNodeID: node.id
+                ))
+                workflows[workflowIndex].edges.append(WorkflowEdge(
+                    id: "edge-\(node.id)-\(oldEdge.targetNodeID)",
+                    sourceNodeID: node.id,
+                    targetNodeID: oldEdge.targetNodeID
+                ))
+            } else {
+                workflows[workflowIndex].edges.append(WorkflowEdge(
+                    id: "edge-\(previousNode.id)-\(node.id)",
+                    sourceNodeID: previousNode.id,
+                    targetNodeID: node.id
+                ))
+            }
         }
         workflows[workflowIndex].updatedAt = Date()
         selectedNodeID = node.id
         previewPlan = nil
+        scheduleAutoSave()
     }
 
     @discardableResult
@@ -413,6 +529,7 @@ public final class WorkflowViewModel {
         ))
         workflows[workflowIndex].updatedAt = Date()
         previewPlan = nil
+        scheduleAutoSave()
         return true
     }
 
@@ -424,6 +541,7 @@ public final class WorkflowViewModel {
         guard workflows[workflowIndex].edges.count != before else { return false }
         workflows[workflowIndex].updatedAt = Date()
         previewPlan = nil
+        scheduleAutoSave()
         return true
     }
 
@@ -434,6 +552,7 @@ public final class WorkflowViewModel {
         workflows[workflowIndex].edges[edgeIndex].label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         workflows[workflowIndex].updatedAt = Date()
         previewPlan = nil
+        scheduleAutoSave()
         return true
     }
 
@@ -661,6 +780,7 @@ public final class WorkflowViewModel {
               let nodeIndex = workflows[workflowIndex].nodes.firstIndex(where: { $0.id == nodeID }) else { return }
         mutate(&workflows[workflowIndex].nodes[nodeIndex])
         workflows[workflowIndex].updatedAt = Date()
+        scheduleAutoSave()
     }
 
     private func nextNodePosition(after node: WorkflowNode?) -> WorkflowPosition {

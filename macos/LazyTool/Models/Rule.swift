@@ -8,11 +8,14 @@ public struct Rule: Codable, Identifiable, Equatable {
     public var actionSummary: String
     public var lastTriggered: Date?
     public var createdAt: Date
+    /// ID of the workflow generated from this rule, if any.
+    public var workflowID: String?
 
-    public init(id: String, name: String, isEnabled: Bool, triggerSummary: String, actionSummary: String, lastTriggered: Date?, createdAt: Date) {
+    public init(id: String, name: String, isEnabled: Bool, triggerSummary: String, actionSummary: String, lastTriggered: Date?, createdAt: Date, workflowID: String? = nil) {
         self.id = id; self.name = name; self.isEnabled = isEnabled
         self.triggerSummary = triggerSummary; self.actionSummary = actionSummary
         self.lastTriggered = lastTriggered; self.createdAt = createdAt
+        self.workflowID = workflowID
     }
 }
 

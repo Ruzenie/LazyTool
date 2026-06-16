@@ -240,27 +240,42 @@ struct ResearchBudgetStepper: View {
     var suffix = ""
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Text("\(value)\(suffix)")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+            }
+
+            HStack(alignment: .center, spacing: 8) {
                 Text(detail)
                     .font(.system(size: 10))
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                Spacer(minLength: 0)
+
+                LTStepper(value: $value, in: range, step: step, width: 52, height: 26)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Text("\(value)\(suffix)")
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Theme.primary)
-                .frame(minWidth: 50, alignment: .trailing)
-
-            LTStepper(value: $value, in: range, step: step, width: 44, height: 24)
         }
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.hoverBackground.opacity(0.5))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.separator.opacity(0.6), lineWidth: Theme.hairline)
+        }
     }
 }
 

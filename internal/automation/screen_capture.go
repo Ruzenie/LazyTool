@@ -17,11 +17,41 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 )
 
+// OCRBlock captures a single recognised text region with its position and
+// confidence. Positions are normalised to the image size.
+type OCRBlock struct {
+	Text       string  `json:"text"`
+	Confidence float64 `json:"confidence"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+	Width      float64 `json:"width"`
+	Height     float64 `json:"height"`
+}
+
 // ScreenCaptureResult carries the output of the native OCR helper.
 type ScreenCaptureResult struct {
-	Text      string `json:"text"`
-	ImagePath string `json:"image_path"`
-	MIMEType  string `json:"mime_type"`
+	Text       string     `json:"text"`
+	Tags       []string   `json:"tags,omitempty"`
+	Scenes     []string   `json:"scenes,omitempty"`
+	Barcodes   []string   `json:"barcodes,omitempty"`
+	Rectangles int        `json:"rectangles,omitempty"`
+	Faces      int        `json:"faces,omitempty"`
+	OCRBlocks  []OCRBlock `json:"ocr_blocks,omitempty"`
+	ImagePath  string     `json:"image_path"`
+	MIMEType   string     `json:"mime_type"`
+}
+
+// ImageUnderstanding is a structured, text-only representation of an image
+// produced by local Vision framework analysis. It is used to let non-multimodal
+// language models reason about image contents.
+type ImageUnderstanding struct {
+	Text       string
+	Tags       []string
+	Scenes     []string
+	Barcodes   []string
+	Rectangles int
+	Faces      int
+	OCRBlocks  []OCRBlock
 }
 
 // ScreenCaptureCallbackManager matches asynchronous HTTP callbacks from the
@@ -239,6 +269,147 @@ func (a *ScreenCaptureAdapter) Execute(ctx context.Context, preview Preview) (Re
 
 	receipt.DurationMS = time.Since(start).Milliseconds()
 	return receipt, nil
+}
+
+// RecognizeImage writes the provided image bytes to a temporary file and runs
+// the native OCR helper against it. It returns the recognized text.
+func (a *ScreenCaptureAdapter) RecognizeImage(ctx context.Context, imageData []byte, languages []string) (string, error) {
+	if a == nil {
+		return "", errors.New("screen capture adapter is not configured")
+	}
+
+	helperPath := strings.TrimSpace(a.helperPath)
+	if helperPath == "" {
+		helperPath = findScreenCaptureHelper()
+	}
+	if helperPath == "" {
+		return "", errors.New("screen capture helper not found")
+	}
+	if _, err := os.Stat(helperPath); err != nil {
+		return "", fmt.Errorf("screen capture helper not found at %s: %w", helperPath, err)
+	}
+
+	outputDir, err := os.MkdirTemp("", "lazy-tool-ocr-img-")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp directory: %w", err)
+	}
+	defer os.RemoveAll(outputDir)
+
+	imagePath := filepath.Join(outputDir, "input.png")
+	if err := os.WriteFile(imagePath, imageData, 0644); err != nil {
+		return "", fmt.Errorf("failed to write image file: %w", err)
+	}
+
+	token := fmt.Sprintf("ocr-img-%d", time.Now().UnixNano())
+	resultCh := a.callbacks.Register(token)
+
+	callbackURL := fmt.Sprintf("%s/api/automation/ocr-callback", a.baseURL)
+	args := []string{
+		"--callback-url", callbackURL,
+		"--token", token,
+		"--preview-id", token,
+		"--output-dir", outputDir,
+		"--image-path", imagePath,
+	}
+	if len(languages) > 0 {
+		args = append(args, "--lang", strings.Join(languages, ","))
+	}
+
+	cmd := exec.CommandContext(ctx, helperPath, args...)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		a.callbacks.Complete(token, ScreenCaptureResult{})
+		return "", fmt.Errorf("failed to start screen capture helper: %w", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+
+	select {
+	case result := <-resultCh:
+		return strings.TrimSpace(result.Text), nil
+	case <-waitCtx.Done():
+		_ = cmd.Process.Kill()
+		a.callbacks.Complete(token, ScreenCaptureResult{})
+		return "", fmt.Errorf("OCR timed out or was cancelled: %w", waitCtx.Err())
+	}
+}
+
+// UnderstandImage runs local Vision analysis (OCR, image classification,
+// barcodes, rectangles, faces) on the provided image bytes and returns a
+// structured, text-only understanding. This lets non-multimodal providers
+// reason about images without calling a remote vision model.
+func (a *ScreenCaptureAdapter) UnderstandImage(ctx context.Context, imageData []byte, languages []string) (ImageUnderstanding, error) {
+	if a == nil {
+		return ImageUnderstanding{}, errors.New("screen capture adapter is not configured")
+	}
+
+	helperPath := strings.TrimSpace(a.helperPath)
+	if helperPath == "" {
+		helperPath = findScreenCaptureHelper()
+	}
+	if helperPath == "" {
+		return ImageUnderstanding{}, errors.New("screen capture helper not found")
+	}
+	if _, err := os.Stat(helperPath); err != nil {
+		return ImageUnderstanding{}, fmt.Errorf("screen capture helper not found at %s: %w", helperPath, err)
+	}
+
+	outputDir, err := os.MkdirTemp("", "lazy-tool-understand-img-")
+	if err != nil {
+		return ImageUnderstanding{}, fmt.Errorf("failed to create temp directory: %w", err)
+	}
+	defer os.RemoveAll(outputDir)
+
+	imagePath := filepath.Join(outputDir, "input.png")
+	if err := os.WriteFile(imagePath, imageData, 0644); err != nil {
+		return ImageUnderstanding{}, fmt.Errorf("failed to write image file: %w", err)
+	}
+
+	token := fmt.Sprintf("understand-img-%d", time.Now().UnixNano())
+	resultCh := a.callbacks.Register(token)
+
+	callbackURL := fmt.Sprintf("%s/api/automation/ocr-callback", a.baseURL)
+	args := []string{
+		"--callback-url", callbackURL,
+		"--token", token,
+		"--preview-id", token,
+		"--output-dir", outputDir,
+		"--image-path", imagePath,
+		"--mode", "understand",
+	}
+	if len(languages) > 0 {
+		args = append(args, "--lang", strings.Join(languages, ","))
+	}
+
+	cmd := exec.CommandContext(ctx, helperPath, args...)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		a.callbacks.Complete(token, ScreenCaptureResult{})
+		return ImageUnderstanding{}, fmt.Errorf("failed to start screen capture helper: %w", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
+
+	select {
+	case result := <-resultCh:
+		return ImageUnderstanding{
+			Text:       strings.TrimSpace(result.Text),
+			Tags:       result.Tags,
+			Scenes:     result.Scenes,
+			Barcodes:   result.Barcodes,
+			Rectangles: result.Rectangles,
+			Faces:      result.Faces,
+			OCRBlocks:  result.OCRBlocks,
+		}, nil
+	case <-waitCtx.Done():
+		_ = cmd.Process.Kill()
+		a.callbacks.Complete(token, ScreenCaptureResult{})
+		return ImageUnderstanding{}, fmt.Errorf("image understanding timed out or was cancelled: %w", waitCtx.Err())
+	}
 }
 
 // HandleCallback parses the helper's HTTP callback and delivers the result to

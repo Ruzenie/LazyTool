@@ -6,6 +6,7 @@ public struct WorkflowNodeView: View {
     public let previewState: WorkflowNodePreviewState?
     public let runStatus: WorkflowRunNodeStatus?
     public let outputSummary: String
+    @State private var pulseOpacity: CGFloat = 0.2
 
     public init(
         node: WorkflowNode,
@@ -82,6 +83,23 @@ public struct WorkflowNodeView: View {
                 .stroke(borderColor, lineWidth: isSelected || previewState != nil ? 1.2 : Theme.hairline)
         }
         .shadow(color: shadowColor, radius: isSelected || previewState != nil ? 10 : 5, x: 0, y: 4)
+        .overlay {
+            if runStatus == .running {
+                RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
+                    .stroke(Theme.primary.opacity(pulseOpacity), lineWidth: 2)
+            }
+        }
+        .onChange(of: runStatus) { _, new in
+            if new == .running {
+                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
+                    pulseOpacity = 0.9
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    pulseOpacity = 0.2
+                }
+            }
+        }
     }
 
     private var icon: String {

@@ -8,9 +8,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ThemeManager.shared.applyAppearance()
         configureApplicationIcon()
         showMainWindowSoon()
-        Task {
-            await ScreenCapturePermissionService.requestIfNeeded()
-        }
+        // TEMP: disabled during traffic-light testing
+        // Task {
+        //     await ScreenCapturePermissionService.requestIfNeeded()
+        // }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -69,11 +70,11 @@ struct LazyToolApp: App {
             rootView
                 .frame(minWidth: 900, minHeight: 600)
                 .ignoresSafeArea(.container, edges: .top)
-                .toolbar(.hidden, for: .windowToolbar)
                 .task { await appState.bootstrapIfNeeded() }
                 .background(MainWindowConfigurator())
         }
         .defaultSize(width: 1100, height: 700)
+        .windowStyle(.hiddenTitleBar)
 
         MenuBarExtra(systemTitle, systemImage: "cpu") {
             MenuBarPanel(appState: appState)
@@ -93,29 +94,71 @@ struct LazyToolApp: App {
 
 private struct MainWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = ConfiguratorView()
         DispatchQueue.main.async {
-            configure(window: view.window)
+            view.configure()
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
         DispatchQueue.main.async {
-            configure(window: nsView.window)
+            (nsView as? ConfiguratorView)?.configure()
         }
     }
+}
 
-    private func configure(window: NSWindow?) {
-        guard let window else { return }
+private final class ConfiguratorView: NSView {
+    private var observerTokens: [NSObjectProtocol] = []
+
+    deinit {
+        observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    func configure() {
+        guard let window = window else { return }
         ThemeManager.shared.configure(window: window)
         window.styleMask.insert(.fullSizeContentView)
-        window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = false
-        window.standardWindowButton(.closeButton)?.isHidden = true
-        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        window.standardWindowButton(.zoomButton)?.isHidden = true
+
+        positionTrafficLights(in: window)
+        startObserving(window: window)
+    }
+
+    private func startObserving(window: NSWindow) {
+        // Re-register observers each time the window changes (e.g. after full-screen transitions).
+        observerTokens.forEach { NotificationCenter.default.removeObserver($0) }
+        observerTokens.removeAll()
+
+        let names: [Notification.Name] = [
+            NSWindow.didResizeNotification,
+            NSWindow.didEnterFullScreenNotification,
+            NSWindow.didExitFullScreenNotification,
+            NSWindow.didBecomeKeyNotification
+        ]
+        for name in names {
+            let token = NotificationCenter.default.addObserver(
+                forName: name,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                self?.configure()
+            }
+            observerTokens.append(token)
+        }
+    }
+}
+
+private func positionTrafficLights(in window: NSWindow) {
+    guard let container = window.contentView?.superview else { return }
+
+    let host: TrafficLightContainer
+    if let existing = container.subviews.first(where: { $0 is TrafficLightContainer }) as? TrafficLightContainer {
+        host = existing
+    } else {
+        host = TrafficLightContainer(window: window)
+        container.addSubview(host, positioned: .above, relativeTo: window.contentView)
     }
 }

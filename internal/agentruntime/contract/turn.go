@@ -33,8 +33,9 @@ const (
 )
 
 type AgentMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string   `json:"role"`
+	Content string   `json:"content"`
+	Images  []string `json:"images,omitempty"`
 }
 
 type AgentTurnRequest struct {
@@ -42,6 +43,7 @@ type AgentTurnRequest struct {
 	TurnID          string            `json:"turn_id,omitempty"`
 	SessionID       string            `json:"session_id,omitempty"`
 	Message         string            `json:"message"`
+	Images          []string          `json:"images,omitempty"`
 	History         []AgentMessage    `json:"history,omitempty"`
 	Context         *AgentTurnContext `json:"context,omitempty"`
 	ForceKind       IntentKind        `json:"force_kind,omitempty"`

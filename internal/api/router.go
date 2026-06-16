@@ -205,6 +205,7 @@ func NewServerWithDeps(d Deps) *Server {
 		screenCaptureCallbacks,
 		s.outputCapture,
 	)
+	uiActionAdapter := automation.NewUIActionAdapter(s)
 	s.automationBridge = automation.NewBridge(
 		automationStore,
 		permissionChecker,
@@ -216,6 +217,15 @@ func NewServerWithDeps(d Deps) *Server {
 			"shortcut.run":                 commandAdapter,
 			"dev.run_cli_task":             devTaskAdapter,
 			"macos.ocr":                    s.screenCaptureAdapter,
+			"ui.navigate_to":               uiActionAdapter,
+			"ui.workflow.create":           uiActionAdapter,
+			"ui.workflow.run":              uiActionAdapter,
+			"ui.rule.create":               uiActionAdapter,
+			"ui.rule.toggle":               uiActionAdapter,
+			"ui.settings.add_provider":     uiActionAdapter,
+			"ui.settings.navigate":         uiActionAdapter,
+			"ui.asset.delete":              uiActionAdapter,
+			"ui.asset.reindex":             uiActionAdapter,
 		},
 	)
 	toolRegistry := tools.NewRegistry()

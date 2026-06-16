@@ -180,6 +180,9 @@ func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
 				if err := store.SaveWorkflowRunRecord(workflowRunRecordFromRun(run)); err != nil {
 					log.Printf("[workflow] save run %q failed: %v", run.ID, err)
 				}
+				if s.hub != nil && isWorkflowRunTerminal(run.Status) {
+					s.hub.Broadcast(WSMessage{Type: "workflow.run.completed", Data: run})
+				}
 			}
 		}
 		s.workflowRun.runs = workflow.NewRunStore(workflow.RunStoreOptions{
@@ -188,6 +191,15 @@ func (s *Server) workflowRunStoreWithError() (*workflow.RunStore, error) {
 		})
 	}
 	return s.workflowRun.runs, nil
+}
+
+func isWorkflowRunTerminal(status workflow.RunStatus) bool {
+	switch status {
+	case workflow.RunStatusSucceeded, workflow.RunStatusFailed, workflow.RunStatusCancelled:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) CreateWorkflowRun(ctx context.Context, workflowID string) (workflow.Run, bool, error) {

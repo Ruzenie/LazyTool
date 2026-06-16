@@ -30,6 +30,10 @@ func (m *mockLLM) Chat(ctx context.Context, provider, model, system, prompt stri
 
 func (m *mockLLM) ListProviders() []ProviderInfo                            { return nil }
 func (m *mockLLM) ListModels(_ context.Context, _ string) ([]string, error) { return nil, nil }
+func (m *mockLLM) ChatWithImages(_ context.Context, _, _, _, _ string, _ int, _ []ImageContent) (string, error) {
+	return m.Chat(context.Background(), "", "", "", "", 0)
+}
+func (m *mockLLM) IsMultimodal(provider string) bool { return false }
 
 func TestRoom_RunsToConsensus(t *testing.T) {
 	llm := &mockLLM{

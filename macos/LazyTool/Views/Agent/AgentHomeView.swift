@@ -1,5 +1,6 @@
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum AgentInputBarLayout {
     static let minimumTextLines = 1
@@ -25,6 +26,7 @@ public struct AgentHomeView: View {
     @State private var railHideTask: Task<Void, Never>?
     @State private var previewedMedia: SearchMediaResult?
     @State private var pendingMessageDeletion: AppAgentMessage?
+    @State private var attachedImages: [String] = []
 
     public init(appState: AppState) {
         self.appState = appState
@@ -450,14 +452,31 @@ public struct AgentHomeView: View {
 
     private var inputBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            if !attachedImages.isEmpty {
+                attachedImagesBar
+            }
+
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    pickImages()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .background(Theme.hoverBackground.opacity(0.6))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("添加图片")
+
                 TextField("让 LazyTool 做什么", text: draftBinding, axis: .vertical)
                     .textFieldStyle(.plain)
                     .focused($isInputFocused)
                     .font(.system(size: 14))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(AgentInputBarLayout.minimumTextLines...AgentInputBarLayout.maximumTextLines)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .onSubmit { send() }
@@ -474,7 +493,7 @@ public struct AgentHomeView: View {
                 .disabled(!isInputBusy && !canSend)
                 .help(isInputBusy ? "中止回复" : "发送")
             }
-            .padding(.all, 12)
+            .padding(.all, 10)
             .frame(maxWidth: .infinity)
             .background(Theme.panelBackground)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -491,6 +510,79 @@ public struct AgentHomeView: View {
         .padding(.bottom, 8)
         .offset(y: AgentInputBarLayout.verticalOffset)
         .frame(maxWidth: .infinity)
+    }
+
+    private var attachedImagesBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(Array(attachedImages.enumerated()), id: \.offset) { index, dataURL in
+                    ZStack(alignment: .topTrailing) {
+                        Group {
+                            if let image = thumbnailImage(from: dataURL) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            } else {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.hoverBackground)
+                                    .overlay(
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 14))
+                                            .foregroundStyle(Theme.textTertiary)
+                                    )
+                            }
+                        }
+                        .frame(width: 48, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        Button {
+                            attachedImages.remove(at: index)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 7, weight: .bold))
+                                .foregroundStyle(Theme.textPrimary)
+                                .frame(width: 14, height: 14)
+                                .background(Circle().fill(Theme.panelBackground))
+                                .overlay(
+                                    Circle()
+                                        .stroke(Theme.separator, lineWidth: Theme.hairline)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: 4, y: -4)
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func pickImages() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType.image, UTType.png, UTType.jpeg]
+        panel.begin { result in
+            guard result == .OK else { return }
+            var dataURLs: [String] = []
+            for url in panel.urls {
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let ext = url.pathExtension.lowercased()
+                let mime: String
+                switch ext {
+                case "jpg", "jpeg": mime = "image/jpeg"
+                case "gif": mime = "image/gif"
+                case "webp": mime = "image/webp"
+                default: mime = "image/png"
+                }
+                let base64 = data.base64EncodedString()
+                dataURLs.append("data:\(mime);base64,\(base64)")
+            }
+            attachedImages.append(contentsOf: dataURLs)
+        }
     }
 
     private var inputControlBar: some View {
@@ -555,8 +647,8 @@ public struct AgentHomeView: View {
     }
 
     private var canSend: Bool {
-        !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !isInputBusy
+        let hasText = !appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (hasText || !attachedImages.isEmpty) && !isInputBusy
     }
 
     private var isInputBusy: Bool {
@@ -759,13 +851,18 @@ public struct AgentHomeView: View {
 
     private func send() {
         let text = appState.agentVM.selectedDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !appState.agentVM.isSending else { return }
+        guard (!text.isEmpty || !attachedImages.isEmpty), !appState.agentVM.isSending else { return }
+
+        let imagesToSend = attachedImages
+        attachedImages = []
+        appState.agentVM.updateSelectedDraft("")
+
         appState.agentVM.runCancellableResponseTask {
             let response: AppAgentResponse?
             if appState.agentVM.isNetworkSearchEnabled {
-                response = await appState.agentVM.sendResearch(text)
+                response = await appState.agentVM.sendResearch(text, images: imagesToSend)
             } else {
-                response = await appState.agentVM.send(text)
+                response = await appState.agentVM.send(text, images: imagesToSend)
             }
             if let response {
                 appState.applyAgentActions(
@@ -1892,8 +1989,6 @@ private struct AgentThinkingBubble: View {
 
     let progress: AppAgentSearchProgress?
 
-    @State private var isBreathing = false
-
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
@@ -1901,27 +1996,19 @@ private struct AgentThinkingBubble: View {
                     ForEach(progress.steps) { step in
                         HStack(spacing: 8) {
                             stepIcon(for: step.phase)
-                            if step.phase == .thinking {
-                                WaveHighlightText(
-                                    text: step.title,
-                                    font: .system(size: 12, weight: .semibold),
-                                    baseColor: Theme.textPrimary
-                                )
-                            } else {
-                                Text(step.title)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Theme.textSecondary)
-                            }
+                            Text(step.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Theme.textSecondary)
                         }
                     }
                 } else {
-                    HStack(spacing: 9) {
-                        ThinkingDots()
-                        WaveHighlightText(
-                            text: "思考中",
-                            font: .system(size: 13, weight: .medium),
-                            baseColor: Theme.textSecondary
-                        )
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 14, height: 14)
+                        Text("正在思考...")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
@@ -1931,18 +2018,7 @@ private struct AgentThinkingBubble: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Theme.primary.opacity(isBreathing ? 0.22 : 0.08), lineWidth: Theme.hairline)
-            }
-            .shadow(
-                color: Theme.primary.opacity(isBreathing ? 0.08 : 0.02),
-                radius: isBreathing ? 16 : 8,
-                x: 0,
-                y: 8
-            )
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                    isBreathing = true
-                }
+                    .stroke(Theme.separator, lineWidth: Theme.hairline)
             }
 
             Spacer(minLength: 80)
@@ -1961,59 +2037,66 @@ private struct AgentThinkingBubble: View {
             case .filtering:
                 Image(systemName: "line.3.horizontal.decrease.circle")
             case .thinking:
-                ThinkingDots()
+                ProgressView()
+                    .controlSize(.small)
             }
         }
         .font(.system(size: 10, weight: .semibold))
-        .foregroundStyle(phase == .thinking ? Theme.primary : Theme.textTertiary)
+        .foregroundStyle(Theme.textTertiary)
         .frame(width: 28, height: 16)
     }
 }
 
 private struct ThinkingDots: View {
+    @State private var activeIndex = 0
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.1)) { timeline in
-            let beat = Int(timeline.date.timeIntervalSinceReferenceDate * 3) % 3
-            HStack(spacing: 5) {
-                ForEach(0..<3, id: \.self) { index in
-                    let isActive = index == beat
-                    Circle()
-                        .fill(Theme.primary)
-                        .frame(width: 5, height: 5)
-                        .scaleEffect(isActive ? 1.2 : 0.92)
-                        .offset(y: isActive ? -2 : 0)
-                        .opacity(isActive ? 1.0 : 0.42)
-                        .animation(.easeOut(duration: 0.28), value: beat)
-                }
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(Theme.primary)
+                    .frame(width: 5, height: 5)
+                    .scaleEffect(index == activeIndex ? 1.2 : 0.92)
+                    .offset(y: index == activeIndex ? -2 : 0)
+                    .opacity(index == activeIndex ? 1.0 : 0.42)
+                    .animation(.easeOut(duration: 0.28), value: activeIndex)
             }
-            .frame(width: 28, height: 12)
+        }
+        .frame(width: 28, height: 12)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(330))
+                activeIndex = (activeIndex + 1) % 3
+            }
         }
     }
 }
 
 /// A text view with a scanning shimmer — a bright beam sweeps left-to-right
-/// across the text like a spotlight. Uses TimelineView + LinearGradient as
-/// foregroundStyle (no GeometryReader, no mask) so it is high-performance
-/// even when the surrounding text updates every 14 ms during streaming.
+/// across the text like a spotlight. Uses a single repeating `withAnimation`
+/// instead of `TimelineView` so the view body is not re-evaluated on every
+/// frame.
 private struct WaveHighlightText: View {
     let text: String
     let font: Font
     let baseColor: Color
+    @State private var phase: Double = -0.2
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.05)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let phase = (t.truncatingRemainder(dividingBy: 2.0)) / 2.0
-            Text(text)
-                .font(font)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
-                        startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
-                        endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
-                    )
+        Text(text)
+            .font(font)
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [baseColor.opacity(0.5), Theme.primary, baseColor.opacity(0.5)],
+                    startPoint: UnitPoint(x: phase - 0.1, y: 0.5),
+                    endPoint: UnitPoint(x: phase + 0.1, y: 0.5)
                 )
-        }
+            )
+            .onAppear {
+                withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                    phase = 1.2
+                }
+            }
     }
 }
 
@@ -2151,10 +2234,36 @@ private struct AgentMessageBubble: View {
                     }
                 }
             } else {
-                Text(message.content)
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    if !message.images.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(Array(message.images.enumerated()), id: \.offset) { index, dataURL in
+                                if let image = thumbnailImage(from: dataURL) {
+                                    Image(nsImage: image)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                        .frame(width: 48, height: 48)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.white.opacity(0.2))
+                                        .frame(width: 48, height: 48)
+                                        .overlay(
+                                            Image(systemName: "photo")
+                                                .font(.system(size: 14))
+                                                .foregroundStyle(.white.opacity(0.8))
+                                        )
+                                }
+                            }
+                        }
+                    }
+                    if !message.content.isEmpty {
+                        Text(message.content)
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             if !message.actions.isEmpty {
                 messageActionContent
