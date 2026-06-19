@@ -30,4 +30,27 @@ struct BackendTransportTests {
         #expect(urlRequest.value(forHTTPHeaderField: "Accept") == "application/x-ndjson")
         #expect(urlRequest.httpBody == Data("{}".utf8))
     }
+
+    @Test func unixSocketRequestUsesHTTP10ToAvoidChunkedFraming() throws {
+        let request = BackendRequest(method: "GET", path: "/api/devices", authToken: "secret")
+        let data = try UnixSocketHTTPFraming.requestData(for: request)
+        let text = String(data: data, encoding: .utf8) ?? ""
+        #expect(text.hasPrefix("GET /api/devices HTTP/1.0\r\n"))
+        #expect(text.contains("Authorization: Bearer secret\r\n"))
+        #expect(text.contains("Connection: close\r\n"))
+    }
+
+    @Test func unixSocketContentLengthLookupIsCaseInsensitive() {
+        #expect(UnixSocketHTTPFraming.contentLength(from: ["content-length": "41"]) == 41)
+        #expect(UnixSocketHTTPFraming.contentLength(from: ["Content-Length": "42"]) == 42)
+    }
+
+    @Test func unixSocketLineBufferPreservesInitialResponseBytes() {
+        var buffer = UnixSocketLineBuffer(initial: Data("first\r\npartial".utf8))
+        #expect(buffer.takeAvailableLines() == [Data("first".utf8)])
+
+        buffer.append(Data(" second\n".utf8))
+        #expect(buffer.takeAvailableLines() == [Data("partial second".utf8)])
+        #expect(buffer.finish() == nil)
+    }
 }

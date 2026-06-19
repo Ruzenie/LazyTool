@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import LazyToolCore
 
@@ -34,6 +35,14 @@ struct GoServerManagerTests {
         } catch {
             #expect(manager.state == .error)
         }
+    }
+
+    @Test("TCP health check sends endpoint auth token")
+    func tcpHealthCheckSendsEndpointAuthToken() {
+        let endpoint = BackendEndpoint.developerTCP(baseURL: "http://localhost:18082", authToken: "dev-token")
+        let request = GoServerManager.healthCheckRequest(endpoint: endpoint, healthPath: "/api/devices")
+        #expect(request.url?.absoluteString == "http://localhost:18082/api/devices")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer dev-token")
     }
 
     @Test("Stale LazyTool backend detection only matches LazyTool server")

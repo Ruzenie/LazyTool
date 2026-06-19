@@ -23,13 +23,28 @@ func TestChooseDeviceNameFallsBackToHostname(t *testing.T) {
 	}
 }
 
-func TestNormalizeServeOptionsDefaultsToLoopbackTCP(t *testing.T) {
-	opts, err := normalizeServeOptions(serveOptions{}, func(string) string { return "" }, 8080)
+func TestNormalizeServeOptionsDefaultsToLoopbackTCPWithToken(t *testing.T) {
+	opts, err := normalizeServeOptions(serveOptions{}, func(key string) string {
+		if key == "LAZYTOOL_AUTH_TOKEN" {
+			return "dev-token"
+		}
+		return ""
+	}, 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if opts.ListenMode != "tcp" || opts.Host != "127.0.0.1" || opts.Port != 8080 {
 		t.Fatalf("opts = %#v", opts)
+	}
+	if opts.AuthToken != "dev-token" {
+		t.Fatalf("AuthToken = %q", opts.AuthToken)
+	}
+}
+
+func TestNormalizeServeOptionsRequiresTokenForTCPUnlessDevNoAuth(t *testing.T) {
+	_, err := normalizeServeOptions(serveOptions{ListenMode: "tcp"}, func(string) string { return "" }, 8080)
+	if err == nil {
+		t.Fatal("expected tcp without token to be rejected")
 	}
 }
 

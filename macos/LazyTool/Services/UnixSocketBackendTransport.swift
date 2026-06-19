@@ -13,7 +13,7 @@ public final class UnixSocketBackendTransport: BackendTransport, @unchecked Send
         try await connection.start()
         defer { connection.cancel() }
 
-        try await connection.send(data: request.httpData)
+        try await connection.send(data: try UnixSocketHTTPFraming.requestData(for: request))
         let (statusCode, headers, body) = try await readResponse(connection: connection)
         return BackendResponse(statusCode: statusCode, headers: headers, body: body)
     }
@@ -21,27 +21,24 @@ public final class UnixSocketBackendTransport: BackendTransport, @unchecked Send
     public func stream(_ request: BackendRequest) async throws -> AsyncThrowingStream<Data, Error> {
         let connection = try makeConnection()
         try await connection.start()
-        try await connection.send(data: request.httpData)
-        let (_, _, _) = try await readResponseHead(connection: connection)
+        try await connection.send(data: try UnixSocketHTTPFraming.requestData(for: request))
+        let (_, _, remaining) = try await readResponseHead(connection: connection)
 
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var buffer = Data()
+                    var buffer = UnixSocketLineBuffer(initial: remaining)
+                    for line in buffer.takeAvailableLines() {
+                        continuation.yield(line)
+                    }
                     while let chunk = try await connection.receive() {
                         buffer.append(chunk)
-                        while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                            let line = buffer.prefix(upTo: newlineIndex)
-                            let indexAfter = buffer.index(after: newlineIndex)
-                            buffer.removeSubrange(..<indexAfter)
-                            let trimmed = line.trimmingTrailingCR()
-                            if !trimmed.isEmpty {
-                                continuation.yield(trimmed)
-                            }
+                        for line in buffer.takeAvailableLines() {
+                            continuation.yield(line)
                         }
                     }
-                    if !buffer.isEmpty {
-                        continuation.yield(buffer)
+                    if let tail = buffer.finish() {
+                        continuation.yield(tail)
                     }
                     connection.cancel()
                     continuation.finish()
@@ -65,24 +62,62 @@ public final class UnixSocketBackendTransport: BackendTransport, @unchecked Send
     }
 }
 
-private extension BackendRequest {
-    var httpData: Data {
-        get throws {
-            var head = "\(method) \(path) HTTP/1.1\r\n"
-            head += "Host: lazytool.internal\r\n"
-            head += "Connection: close\r\n"
-            for (key, value) in headers {
-                head += "\(key): \(value)\r\n"
-            }
-            if !authToken.isEmpty {
-                head += "Authorization: Bearer \(authToken)\r\n"
-            }
-            head += "Content-Length: \(body?.count ?? 0)\r\n"
-            head += "\r\n"
-            var data = Data(head.utf8)
-            if let body { data.append(body) }
-            return data
+enum UnixSocketHTTPFraming {
+    static func requestData(for request: BackendRequest) throws -> Data {
+        var head = "\(request.method) \(request.path) HTTP/1.0\r\n"
+        head += "Host: lazytool.internal\r\n"
+        head += "Connection: close\r\n"
+        for (key, value) in request.headers {
+            head += "\(key): \(value)\r\n"
         }
+        if !request.authToken.isEmpty {
+            head += "Authorization: Bearer \(request.authToken)\r\n"
+        }
+        head += "Content-Length: \(request.body?.count ?? 0)\r\n"
+        head += "\r\n"
+        var data = Data(head.utf8)
+        if let body = request.body {
+            data.append(body)
+        }
+        return data
+    }
+
+    static func contentLength(from headers: [String: String]) -> Int? {
+        for (key, value) in headers where key.lowercased() == "content-length" {
+            return Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
+    }
+}
+
+struct UnixSocketLineBuffer {
+    private var buffer: Data
+
+    init(initial: Data = Data()) {
+        self.buffer = initial
+    }
+
+    mutating func append(_ data: Data) {
+        buffer.append(data)
+    }
+
+    mutating func takeAvailableLines() -> [Data] {
+        var lines: [Data] = []
+        while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+            let line = buffer.prefix(upTo: newlineIndex).trimmingTrailingCR()
+            let indexAfter = buffer.index(after: newlineIndex)
+            buffer.removeSubrange(..<indexAfter)
+            if !line.isEmpty {
+                lines.append(line)
+            }
+        }
+        return lines
+    }
+
+    mutating func finish() -> Data? {
+        let line = buffer.trimmingTrailingCR()
+        buffer.removeAll(keepingCapacity: false)
+        return line.isEmpty ? nil : line
     }
 }
 
@@ -139,7 +174,7 @@ private extension NWConnection {
 
 private func readResponse(connection: NWConnection) async throws -> (statusCode: Int, headers: [String: String], body: Data) {
     let (statusCode, headers, remaining) = try await readResponseHead(connection: connection)
-    let contentLength = headers["Content-Length"].flatMap(Int.init)
+    let contentLength = UnixSocketHTTPFraming.contentLength(from: headers)
     var body = remaining
     if let contentLength {
         while body.count < contentLength {

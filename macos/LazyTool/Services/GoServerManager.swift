@@ -126,8 +126,8 @@ public final class GoServerManager {
     private func healthCheckSucceeded() async throws -> Bool {
         switch endpoint.mode {
         case .tcp:
-            let url = URL(string: endpoint.baseURL + healthPath)!
-            let (_, response) = try await URLSession.shared.data(from: url)
+            let request = Self.healthCheckRequest(endpoint: endpoint, healthPath: healthPath)
+            let (_, response) = try await URLSession.shared.data(for: request)
             return (response as? HTTPURLResponse)?.statusCode == 200
         case .ipc:
             guard let socketPath = endpoint.socketPath else { return false }
@@ -139,6 +139,15 @@ public final class GoServerManager {
             _ = try await client.fetchDevices()
             return true
         }
+    }
+
+    static func healthCheckRequest(endpoint: BackendEndpoint, healthPath: String) -> URLRequest {
+        let url = URL(string: endpoint.baseURL + healthPath)!
+        var request = URLRequest(url: url)
+        if !endpoint.authToken.isEmpty {
+            request.setValue("Bearer \(endpoint.authToken)", forHTTPHeaderField: "Authorization")
+        }
+        return request
     }
 
     @MainActor

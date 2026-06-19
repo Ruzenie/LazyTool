@@ -97,7 +97,7 @@ LazyTool exposes local agent tools through the Go backend at `/api/tools`.
 External MCP-capable agents can use the stdio adapter:
 
 ```bash
-go run ./cmd/lazytool-mcp -backend http://127.0.0.1:8080
+LAZYTOOL_AUTH_TOKEN=dev-token go run ./cmd/lazytool-mcp -backend http://127.0.0.1:8080
 ```
 
 The MCP adapter delegates to the running LazyTool backend, so permission checks,

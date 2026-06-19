@@ -52,6 +52,8 @@ func normalizeServeOptions(opts serveOptions, getenv func(string) string, config
 		}
 		if opts.DevNoAuth {
 			opts.AuthToken = ""
+		} else if opts.AuthToken == "" {
+			return serveOptions{}, fmt.Errorf("LAZYTOOL_AUTH_TOKEN is required for tcp listener unless --dev-no-auth is set")
 		}
 		return opts, nil
 	}
