@@ -2268,7 +2268,8 @@ private struct AutomationAuditResponse: Decodable {
 @Observable
 public final class APIClient {
     public let baseURL: String
-    private let session: URLSession
+    private let transport: BackendTransport
+    private let authToken: String
     private let decoder: JSONDecoder
     private static let pathSegmentAllowed: CharacterSet = {
         var allowed = CharacterSet.urlPathAllowed
@@ -2276,9 +2277,18 @@ public final class APIClient {
         return allowed
     }()
 
-    public init(baseURL: String = "http://localhost:8080", session: URLSession = .shared) {
+    public convenience init(baseURL: String = "http://localhost:8080", session: URLSession = .shared) {
+        self.init(
+            baseURL: baseURL,
+            transport: HTTPBackendTransport(baseURL: URL(string: baseURL)!, session: session),
+            authToken: ""
+        )
+    }
+
+    public init(baseURL: String, transport: BackendTransport, authToken: String = "") {
         self.baseURL = baseURL
-        self.session = session
+        self.transport = transport
+        self.authToken = authToken
         self.decoder = .lazyTool
     }
 
@@ -2353,30 +2363,14 @@ public final class APIClient {
         onEvent: @escaping @MainActor (WorkflowRunEvent) async -> Void
     ) async throws {
         let encodedID = Self.encodePathSegment(runID)
-        let url = URL(string: baseURL + "/api/workflow-runs/\(encodedID)/events?after=\(after)")!
-        var request = URLRequest(url: url, timeoutInterval: 600)
-        request.httpMethod = "GET"
-        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            var message = ""
-            for try await line in bytes.lines {
-                if !message.isEmpty {
-                    message += "\n"
-                }
-                message += line
-                if message.count >= 4096 {
-                    break
-                }
-            }
-            throw APIClientError.httpStatus(httpResponse.statusCode, message.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stream = try await transport.stream(BackendRequest(
+            method: "GET",
+            path: "/api/workflow-runs/\(encodedID)/events?after=\(after)",
+            headers: ["Accept": "application/x-ndjson"],
+            authToken: authToken
+        ))
+        for try await line in stream {
+            let trimmed = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { continue }
             do {
                 let event = try decoder.decode(WorkflowRunEvent.self, from: Data(trimmed.utf8))
@@ -2671,27 +2665,20 @@ public final class APIClient {
         body: [String: Any],
         onEvent: @escaping @MainActor (DiscussionStreamEvent) async -> Void
     ) async throws {
-        let url = URL(string: baseURL + path)!
-        var request = URLRequest(url: url, timeoutInterval: 600)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let stream = try await transport.stream(BackendRequest(
+            method: "POST",
+            path: path,
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "application/x-ndjson"
+            ],
+            body: data,
+            authToken: authToken
+        ))
 
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            var message = ""
-            for try await line in bytes.lines {
-                message += line
-            }
-            throw APIClientError.httpStatus(httpResponse.statusCode, message.trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-
-        for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        for try await line in stream {
+            let trimmed = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { continue }
             let event = try decoder.decode(DiscussionStreamEvent.self, from: Data(trimmed.utf8))
             await onEvent(event)
@@ -2728,28 +2715,25 @@ public final class APIClient {
         memory: AppAgentMemory = AppAgentMemory(),
         onEvent: @escaping @MainActor (AgentSearchStreamEvent) async -> Void
     ) async throws {
-        let url = URL(string: baseURL + "/api/agent/search-stream")!
-        var request = URLRequest(url: url, timeoutInterval: 600)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
         let body: [String: Any] = [
             "session_id": sessionID,
             "message": message,
             "history": history.map(\.body),
             "memory": try jsonObject(from: memory)
         ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw APIClientError.httpStatus(httpResponse.statusCode, "")
-        }
-        for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let stream = try await transport.stream(BackendRequest(
+            method: "POST",
+            path: "/api/agent/search-stream",
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "application/x-ndjson"
+            ],
+            body: data,
+            authToken: authToken
+        ))
+        for try await line in stream {
+            let trimmed = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { continue }
             if let event = try? decoder.decode(AgentSearchStreamEvent.self, from: Data(trimmed.utf8)) {
                 await onEvent(event)
@@ -2771,11 +2755,6 @@ public final class APIClient {
         contextParams: [String: String] = [:],
         onEvent: @escaping @MainActor (AgentTurnEvent) async -> Void
     ) async throws {
-        let url = URL(string: baseURL + "/api/agent/turns/stream")!
-        var request = URLRequest(url: url, timeoutInterval: 600)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
         var body: [String: Any] = [
             "protocol_version": "v2",
             "message": message,
@@ -2810,26 +2789,21 @@ public final class APIClient {
         if !context.isEmpty {
             body["context"] = context
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            var message = ""
-            for try await line in bytes.lines {
-                message += line
-            }
-            throw APIClientError.httpStatus(
-                httpResponse.statusCode,
-                message.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        }
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let stream = try await transport.stream(BackendRequest(
+            method: "POST",
+            path: "/api/agent/turns/stream",
+            headers: [
+                "Content-Type": "application/json",
+                "Accept": "application/x-ndjson"
+            ],
+            body: data,
+            authToken: authToken
+        ))
         var lineNumber = 0
-        for try await line in bytes.lines {
+        for try await line in stream {
             lineNumber += 1
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { continue }
             do {
                 let event = try decoder.decode(AgentTurnEvent.self, from: Data(trimmed.utf8))
@@ -2849,20 +2823,14 @@ public final class APIClient {
         onEvent: @escaping @MainActor (ResearchRunEvent) async -> Void
     ) async throws {
         let encodedID = runID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? runID
-        let url = URL(string: baseURL + "/api/research/runs/\(encodedID)/events")!
-        var request = URLRequest(url: url, timeoutInterval: 600)
-        request.httpMethod = "GET"
-        request.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
-
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw APIClientError.httpStatus(httpResponse.statusCode, "")
-        }
-        for try await line in bytes.lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stream = try await transport.stream(BackendRequest(
+            method: "GET",
+            path: "/api/research/runs/\(encodedID)/events",
+            headers: ["Accept": "application/x-ndjson"],
+            authToken: authToken
+        ))
+        for try await line in stream {
+            let trimmed = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else { continue }
             if let event = try? decoder.decode(ResearchRunEvent.self, from: Data(trimmed.utf8)) {
                 await onEvent(event)
@@ -3112,10 +3080,9 @@ public final class APIClient {
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
-        let url = URL(string: baseURL + path)!
-        let (data, response) = try await session.data(from: url)
-        try validate(response: response, data: data)
-        return try decode(T.self, from: data, context: path)
+        let response = try await transport.send(BackendRequest(method: "GET", path: path, authToken: authToken))
+        try validate(response: response, data: response.body)
+        return try decode(T.self, from: response.body, context: path)
     }
 
     private func pathWithQuery(_ path: String, queryItems: [URLQueryItem]) -> String {
@@ -3165,44 +3132,42 @@ public final class APIClient {
     }
 
     private func delete<T: Decodable>(_ path: String) async throws -> T {
-        let url = URL(string: baseURL + path)!
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        let (data, response) = try await session.data(for: request)
-        try validate(response: response, data: data)
-        return try decode(T.self, from: data, context: path)
+        let response = try await transport.send(BackendRequest(method: "DELETE", path: path, authToken: authToken))
+        try validate(response: response, data: response.body)
+        return try decode(T.self, from: response.body, context: path)
     }
 
     private func send<T: Decodable>(_ path: String, method: String, body: [String: Any]) async throws -> T {
-        let url = URL(string: baseURL + path)!
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session.data(for: request)
-        try validate(response: response, data: data)
-        return try decode(T.self, from: data, context: path)
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let response = try await transport.send(BackendRequest(
+            method: method,
+            path: path,
+            headers: ["Content-Type": "application/json"],
+            body: data,
+            authToken: authToken
+        ))
+        try validate(response: response, data: response.body)
+        return try decode(T.self, from: response.body, context: path)
     }
 
     private func sendAutomationExecute(body: [String: Any]) async throws -> AutomationReceiptResponse {
-        let url = URL(string: baseURL + "/api/automation/execute")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            if let error = Self.decodeAutomationReceiptError(from: data, statusCode: httpResponse.statusCode) {
+        let data = try JSONSerialization.data(withJSONObject: body)
+        let response = try await transport.send(BackendRequest(
+            method: "POST",
+            path: "/api/automation/execute",
+            headers: ["Content-Type": "application/json"],
+            body: data,
+            authToken: authToken
+        ))
+        guard (200..<300).contains(response.statusCode) else {
+            if let error = Self.decodeAutomationReceiptError(from: response.body, statusCode: response.statusCode) {
                 throw error
             }
-            let message = String(data: data, encoding: .utf8)?
+            let message = String(data: response.body, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw APIClientError.httpStatus(httpResponse.statusCode, message)
+            throw APIClientError.httpStatus(response.statusCode, message)
         }
-        return try decode(AutomationReceiptResponse.self, from: data, context: "/api/automation/execute")
+        return try decode(AutomationReceiptResponse.self, from: response.body, context: "/api/automation/execute")
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from data: Data, context: String) throws -> T {
@@ -3234,14 +3199,11 @@ public final class APIClient {
         path.isEmpty ? "<root>" : path.map(\.stringValue).joined(separator: ".")
     }
 
-    private func validate(response: URLResponse, data: Data) throws {
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIClientError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
+    private func validate(response: BackendResponse, data: Data) throws {
+        guard (200..<300).contains(response.statusCode) else {
             let message = String(data: data, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw APIClientError.httpStatus(httpResponse.statusCode, message)
+            throw APIClientError.httpStatus(response.statusCode, message)
         }
     }
 }
