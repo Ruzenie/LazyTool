@@ -34,16 +34,30 @@ struct BackendSettingsView: View {
                     }
                 }
 
-                settingsRow("HTTP API", detail: "客户端连接地址") {
-                    Text(apiClient.baseURL)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 240, alignment: .trailing)
+                if let endpoint = serverManager?.endpoint {
+                    if endpoint.mode == .tcp {
+                        settingsRow("连接地址", detail: "客户端连接地址") {
+                            Text(apiClient.baseURL)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 240, alignment: .trailing)
+                        }
+                    } else {
+                        settingsRow("内部端点", detail: "IPC 通信地址") {
+                            Text(endpoint.displayAddress)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 240, alignment: .trailing)
+                        }
+                    }
                 }
 
-                settingsRow("服务端口", detail: "Go 后端监听端口") {
+                if serverManager?.endpoint.mode == .tcp {
+                    settingsRow("服务端口", detail: "Go 后端监听端口") {
                     HStack(spacing: 6) {
                         if !isPortValid {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -72,6 +86,7 @@ struct BackendSettingsView: View {
                                     isPortValid = !filtered.isEmpty
                                 }
                             }
+                    }
                     }
                 }
 
@@ -123,20 +138,32 @@ struct BackendSettingsView: View {
                 icon: status.2,
                 color: status.1
             )
-            SettingsMetricTile(
-                title: "HTTP API",
-                value: apiClient.baseURL,
-                detail: "客户端连接地址",
-                icon: "link",
-                color: Theme.primary
-            )
-            SettingsMetricTile(
-                title: "服务端口",
-                value: goServerPort.isEmpty ? "未设置" : goServerPort,
-                detail: isPortValid ? "本地监听端口" : "端口范围需要 1-65535",
-                icon: "number",
-                color: isPortValid ? Theme.textSecondary : Theme.danger
-            )
+            if let endpoint = serverManager?.endpoint {
+                if endpoint.mode == .tcp {
+                    SettingsMetricTile(
+                        title: "HTTP API",
+                        value: apiClient.baseURL,
+                        detail: "客户端连接地址",
+                        icon: "link",
+                        color: Theme.primary
+                    )
+                    SettingsMetricTile(
+                        title: "服务端口",
+                        value: goServerPort.isEmpty ? "未设置" : goServerPort,
+                        detail: isPortValid ? "本地监听端口" : "端口范围需要 1-65535",
+                        icon: "number",
+                        color: isPortValid ? Theme.textSecondary : Theme.danger
+                    )
+                } else {
+                    SettingsMetricTile(
+                        title: "内部端点",
+                        value: endpoint.displayAddress,
+                        detail: "IPC 通信地址",
+                        icon: "link",
+                        color: Theme.primary
+                    )
+                }
+            }
             SettingsMetricTile(
                 title: "日志级别",
                 value: logLevel.uppercased(),

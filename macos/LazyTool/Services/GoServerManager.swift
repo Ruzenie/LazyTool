@@ -11,7 +11,7 @@ public final class GoServerManager {
     private let binaryPath: String
     private let arguments: [String]
     private let preferredWorkingDirectoryPath: String?
-    private let endpoint: BackendEndpoint
+    public let endpoint: BackendEndpoint
     private let healthPath: String
     private let healthTimeout: TimeInterval
     private var restartCount = 0
