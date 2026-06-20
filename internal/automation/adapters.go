@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,6 +28,88 @@ type Adapter interface {
 
 type TaskQueue interface {
 	Queue(ctx context.Context, executor, prompt, workdir string) (string, error)
+}
+
+type ProcessKiller interface {
+	SignalProcess(pid int, force bool) (string, error)
+}
+
+type ProcessKillAdapter struct {
+	killer ProcessKiller
+}
+
+func NewProcessKillAdapter(killer ProcessKiller) *ProcessKillAdapter {
+	return &ProcessKillAdapter{killer: killer}
+}
+
+func (a *ProcessKillAdapter) Execute(ctx context.Context, preview Preview) (Receipt, error) {
+	start := time.Now()
+	pid, err := processKillPID(preview.Target, preview.Parameters)
+	force := processKillForce(preview.Parameters)
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	var signal string
+	if err == nil {
+		if a == nil || a.killer == nil {
+			err = fmt.Errorf("process killer is not configured")
+		} else {
+			signal, err = a.killer.SignalProcess(pid, force)
+		}
+	}
+	status := "success"
+	errText := ""
+	summary := processKillReceiptSummary(pid, force, signal, preview.Parameters)
+	if err != nil {
+		status = "failed"
+		errText = err.Error()
+		summary = err.Error()
+	}
+	return Receipt{
+		ID:         fmt.Sprintf("automation-%d", time.Now().UnixNano()),
+		PreviewID:  preview.ID,
+		Status:     status,
+		Action:     preview.Action,
+		Target:     preview.Target,
+		DeviceID:   preview.DeviceID,
+		Summary:    summary,
+		DurationMS: time.Since(start).Milliseconds(),
+		Risk:       preview.Risk,
+		Error:      errText,
+		CreatedAt:  time.Now(),
+	}, err
+}
+
+func processKillPID(target string, params map[string]string) (int, error) {
+	raw := strings.TrimSpace(params["pid"])
+	if raw == "" {
+		raw = strings.TrimSpace(target)
+	}
+	pid, err := strconv.Atoi(raw)
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("%w: pid must be a positive integer", ErrInvalidInput)
+	}
+	return pid, nil
+}
+
+func processKillForce(params map[string]string) bool {
+	force, _ := strconv.ParseBool(strings.TrimSpace(params["force"]))
+	return force
+}
+
+func processKillReceiptSummary(pid int, force bool, signal string, params map[string]string) string {
+	if signal == "" {
+		if force {
+			signal = "KILL"
+		} else {
+			signal = "TERM"
+		}
+	}
+	target := fmt.Sprintf("PID %d", pid)
+	if name := strings.TrimSpace(params["name"]); name != "" {
+		target = fmt.Sprintf("%s (%s)", target, name)
+	}
+	return fmt.Sprintf("已向 %s 发送 %s", target, signal)
 }
 
 type DevTaskAdapter struct {

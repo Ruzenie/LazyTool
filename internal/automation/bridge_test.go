@@ -153,6 +153,63 @@ func TestBridgeShortcutRunRequiresConfirmationEvenWhenRememberRequested(t *testi
 	}
 }
 
+func TestBridgeProcessKillRequiresConfirmationAndAudits(t *testing.T) {
+	store := NewStore(t.TempDir())
+	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{
+		PermissionShell: true,
+	}}, map[string]Adapter{
+		"process.kill": fakeAdapter{receipt: Receipt{Status: "success", Summary: "sent TERM to PID 123"}},
+	})
+	intent := Intent{
+		Capability: "process.kill",
+		DeviceID:   "local-mac",
+		Target:     "123",
+		Parameters: map[string]string{"pid": "123", "force": "false", "name": "PreviewApp"},
+	}
+
+	preview, err := bridge.Preview(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Risk != RiskHigh || !preview.RequiresConfirmation || preview.AllowWhitelist {
+		t.Fatalf("process kill should be high risk confirmation-only: %#v", preview)
+	}
+	if preview.Summary == "" || !strings.Contains(preview.Summary, "123") {
+		t.Fatalf("summary should include pid: %#v", preview)
+	}
+	if _, err := bridge.Execute(context.Background(), ExecuteRequest{PreviewID: preview.ID}); !errors.Is(err, ErrConfirmationRequired) {
+		t.Fatalf("expected confirmation required, got %v", err)
+	}
+
+	receipt, err := bridge.Execute(context.Background(), ExecuteRequest{
+		PreviewID:          preview.ID,
+		Confirmed:          true,
+		RememberForLowRisk: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.Status != "success" || receipt.Action != "process.kill" {
+		t.Fatalf("receipt = %#v", receipt)
+	}
+	audit, err := store.ListAudit(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) != 1 || audit[0].Action != "process.kill" || audit[0].Status != "success" {
+		t.Fatalf("audit = %#v", audit)
+	}
+	if store.IsWhitelisted(WhitelistKey{
+		Action:           "process.kill",
+		Target:           "123",
+		DeviceID:         "local-mac",
+		ToolName:         "process.kill",
+		InputFingerprint: "123:false",
+	}) {
+		t.Fatal("process kill must not be whitelisted")
+	}
+}
+
 func TestBridgeWhitelistUsesInputFingerprint(t *testing.T) {
 	store := NewStore(t.TempDir())
 	bridge := NewBridge(store, fakePermissionChecker{status: map[Permission]bool{

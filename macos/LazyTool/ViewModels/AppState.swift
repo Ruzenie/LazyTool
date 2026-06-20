@@ -156,7 +156,7 @@ public final class AppState {
 
     public let serverManager: GoServerManager
     public let apiClient: APIClient
-    public let wsClient: WebSocketClient
+    public let eventClient: BackendEventClient
     public let deviceVM: DeviceViewModel
     public let workflowVM: WorkflowViewModel
     public let discussionVM: DiscussionViewModel
@@ -202,13 +202,28 @@ public final class AppState {
         let debug = "exec: \(execURL.path)\nresource: \(resourceDir)\nbinary: \(binaryPath)\nexists: \(FileManager.default.fileExists(atPath: binaryPath))\nconfig: \(configPath)\nconfigExists: \(FileManager.default.fileExists(atPath: configPath))\nargs: \(args)\n"
         try? debug.write(toFile: "/tmp/lazytool-debug.txt", atomically: true, encoding: .utf8)
 
+        let endpoint: BackendEndpoint
+        do {
+            endpoint = try BackendEndpoint.packagedIPC()
+        } catch {
+            fatalError("Unable to create LazyTool IPC endpoint: \(error.localizedDescription)")
+        }
+
+        let transport: BackendTransport
+        if let socketPath = endpoint.socketPath {
+            transport = UnixSocketBackendTransport(socketPath: socketPath)
+        } else {
+            transport = HTTPBackendTransport(baseURL: URL(string: endpoint.baseURL)!)
+        }
+
         serverManager = GoServerManager(
             binaryPath: binaryPath,
             arguments: args,
-            preferredWorkingDirectoryPath: dataDir.path
+            preferredWorkingDirectoryPath: dataDir.path,
+            endpoint: endpoint
         )
-        apiClient = APIClient()
-        wsClient = WebSocketClient()
+        apiClient = APIClient(baseURL: endpoint.baseURL, transport: transport, authToken: endpoint.authToken)
+        eventClient = BackendEventClient(transport: transport, authToken: endpoint.authToken)
         deviceVM = DeviceViewModel(apiClient: apiClient)
         workflowVM = WorkflowViewModel(apiClient: apiClient)
         discussionVM = DiscussionViewModel(apiClient: apiClient)
@@ -238,8 +253,8 @@ public final class AppState {
             try await serverManager.start()
             serverState = .running
             addNotification(title: "后端已启动", message: "LazyTool 服务正在运行。", level: .success)
-            wsClient.connect()
-            wsClient.onDeviceUpdate = { [weak self] device in
+            eventClient.connect()
+            eventClient.onDeviceUpdate = { [weak self] device in
                 guard let self else { return }
                 let change = self.deviceVM.updateDevice(device)
                 switch change {
@@ -261,7 +276,7 @@ public final class AppState {
                     break
                 }
             }
-            wsClient.onTaskCompleted = { [weak self] task in
+            eventClient.onTaskCompleted = { [weak self] task in
                 guard let self else { return }
                 self.taskVM.addTask(task)
                 switch task.status {
@@ -283,7 +298,7 @@ public final class AppState {
                     break
                 }
             }
-            wsClient.onWorkflowRunCompleted = { [weak self] run in
+            eventClient.onWorkflowRunCompleted = { [weak self] run in
                 guard let self else { return }
                 let level: AppNotificationLevel = run.status == .succeeded ? .success : .error
                 let title = run.status == .succeeded ? "工作流运行成功" : "工作流运行失败"
@@ -294,7 +309,7 @@ public final class AppState {
                     page: .rules
                 )
             }
-            wsClient.onAutomationExecuted = { [weak self] event in
+            eventClient.onAutomationExecuted = { [weak self] event in
                 guard let self else { return }
                 let level: AppNotificationLevel = event.status == "success" ? .success : .error
                 let title = event.status == "success" ? "自动化动作已执行" : "自动化动作执行失败"
@@ -305,13 +320,13 @@ public final class AppState {
                     page: .home
                 )
             }
-            wsClient.onUIAction = { [weak self] event in
+            eventClient.onUIAction = { [weak self] event in
                 Task { @MainActor in
                     guard let self else { return }
                     UIActionService().handle(event, appState: self)
                 }
             }
-            wsClient.onAgentSessionEvent = { [weak self] event in
+            eventClient.onAgentSessionEvent = { [weak self] event in
                 Task { @MainActor in
                     self?.hostedAgentVM.applyEvent(event)
                     if event.type == "agent.completed" {
@@ -539,28 +554,18 @@ public final class AppState {
                     executed.append("打开讨论")
                 }
             case "kill_process":
-                if let pidText = action.payload["pid"], let pid = Int(pidText) {
-                    let force = action.payload["force"] == "true"
+                if let automationAction = action.processKillAutomationRequest,
+                   let pidText = automationAction.payload["pid"] {
                     Task {
-                        do {
-                            try await apiClient.killProcess(pid: pid, force: force)
-                            await deviceVM.loadDevices()
-                            addNotification(
-                                title: "已发送进程终止",
-                                message: "PID \(pid)",
-                                level: .warning,
-                                page: .devices
-                            )
-                        } catch {
-                            addNotification(
-                                title: "进程终止失败",
-                                message: error.localizedDescription,
-                                level: .error,
-                                page: .devices
-                            )
-                        }
+                        let preview = try? await apiClient.createAutomationPreview(from: automationAction)
+                        addNotification(
+                            title: preview == nil ? "进程终止预览失败" : "已创建进程终止预览",
+                            message: "PID \(pidText)",
+                            level: preview == nil ? .error : .warning,
+                            page: .devices
+                        )
                     }
-                    executed.append("终止 PID \(pid)")
+                    executed.append("准备终止 PID \(pidText)")
                 }
             case "run_executor":
                 let executor = action.payload["executor"] ?? "codex"
@@ -838,7 +843,7 @@ public final class AppState {
     }
 
     public func shutdown() {
-        wsClient.disconnect()
+        eventClient.disconnect()
         serverManager.stop()
     }
 

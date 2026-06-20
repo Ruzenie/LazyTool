@@ -80,7 +80,7 @@ public struct SettingsView: View {
         case .notifications:
             NotificationsSettingsView()
         case .about:
-            AboutSettingsView(apiClient: apiClient)
+            AboutSettingsView(apiClient: apiClient, serverManager: serverManager)
         }
     }
 }

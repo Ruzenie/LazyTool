@@ -14,10 +14,11 @@ import (
 )
 
 type fakeAutomationBackend struct {
-	intent  automation.Intent
-	preview automation.Preview
-	toolErr *tools.ToolError
-	err     error
+	intent       automation.Intent
+	preview      automation.Preview
+	toolErr      *tools.ToolError
+	err          error
+	auditEntries []automation.AuditEntry
 }
 
 func (b *fakeAutomationBackend) PreviewAutomation(_ context.Context, intent automation.Intent) (automation.Preview, *tools.ToolError, error) {
@@ -34,7 +35,7 @@ func (b *fakeAutomationBackend) AutomationPermissions() []automation.PermissionS
 }
 
 func (b *fakeAutomationBackend) AutomationAudit(int) ([]automation.AuditEntry, error) {
-	return nil, nil
+	return b.auditEntries, nil
 }
 
 func (b *fakeAutomationBackend) HandleOCRCallback(_ context.Context, _ io.Reader) error {
@@ -84,5 +85,32 @@ func TestCreateAutomationPreviewHandlerWritesToolError(t *testing.T) {
 	}
 	if resp.Error.Code != tools.ErrInvalidInput.Code {
 		t.Fatalf("error = %#v", resp.Error)
+	}
+}
+
+func TestListAutomationAuditHandlerIncludesFailedEntries(t *testing.T) {
+	backend := &fakeAutomationBackend{auditEntries: []automation.AuditEntry{
+		{ID: "audit-success", Status: "success"},
+		{ID: "audit-failed", Status: "failed", Error: "permission denied"},
+	}}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/automation/audit", nil)
+
+	ListAutomationAuditHandler(backend)(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Audit []automation.AuditEntry `json:"audit"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Audit) != 2 {
+		t.Fatalf("audit entries = %#v", resp.Audit)
+	}
+	if resp.Audit[1].ID != "audit-failed" || resp.Audit[1].Status != "failed" {
+		t.Fatalf("failed audit entry missing: %#v", resp.Audit)
 	}
 }

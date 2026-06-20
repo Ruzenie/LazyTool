@@ -28,6 +28,7 @@ type Handlers interface {
 	AgentCatalogBackend
 	DiscussionSessionsBackend
 	DiscussionBackend
+	EventStreamBackend
 }
 
 func NewRouter(h Handlers) *chi.Mux {
@@ -126,6 +127,7 @@ func NewRouter(h Handlers) *chi.Mux {
 	r.Delete("/api/providers/{name}", DeleteProviderHandler(h))
 	r.Get("/api/providers/{name}/models", ListModelsHandler(h))
 	r.Get("/ws", WebSocketHandler(h))
+	r.Get("/api/events", EventStreamHandler(h))
 	r.Get("/api/system-agents", ListSystemAgentsHandler())
 	r.Get("/api/agents", ListAgentsHandler(h))
 	r.Patch("/api/agents/{id}/enabled", SetAgentEnabledHandler(h))

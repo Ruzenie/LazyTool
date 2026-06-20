@@ -14,10 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const generatedSourceID = "lazytool-generated"
 const maxGeneratedRemoteAssetBytes = 64 << 20
+
+var generatedAssetHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 type Service struct {
 	store      *Store
@@ -415,7 +418,7 @@ func downloadGeneratedRemoteAsset(ctx context.Context, rawURL string) ([]byte, s
 	}
 	req.Header.Set("Accept", "image/*,video/*,application/octet-stream;q=0.8,*/*;q=0.5")
 	req.Header.Set("User-Agent", "LazyTool/1.0")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := generatedAssetHTTPClient.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("download generated asset: %w", err)
 	}

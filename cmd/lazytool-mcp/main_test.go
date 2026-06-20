@@ -47,6 +47,23 @@ func TestHandleToolsListMapsBackendTools(t *testing.T) {
 	}
 }
 
+func TestMCPServerSendsBackendAuthToken(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer mcp-token" {
+			t.Fatalf("Authorization = %q, want bearer token", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"tools":[]}`)
+	}))
+	defer backend.Close()
+
+	server := mcpServer{backendURL: backend.URL, client: backend.Client(), authToken: "mcp-token"}
+	resp := server.handle(request{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/list"})
+	if resp.Error != nil {
+		t.Fatalf("unexpected error: %#v", resp.Error)
+	}
+}
+
 func TestHandleToolsCallReturnsConfirmationRequiredPreview(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/tools/preview" {

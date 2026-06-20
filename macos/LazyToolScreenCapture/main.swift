@@ -13,6 +13,7 @@ struct Arguments {
     var mode: String = "screen"
     var imagePath: String = ""
     var languages: [String] = ["zh-Hans", "en-US"]
+    var emitStdout: Bool = false
 }
 
 struct CallbackPayload: Codable {
@@ -68,7 +69,11 @@ struct LazyToolScreenCapture {
         do {
             let args = try parseArguments()
             let result = try await captureAndRecognize(args: args)
-            try await sendCallback(args: args, result: result)
+            if args.emitStdout {
+                try writeCallbackPayload(args: args, result: result)
+            } else {
+                try await sendCallback(args: args, result: result)
+            }
         } catch {
             let message = (error as? ScreenCaptureError)?.description ?? error.localizedDescription
             FileHandle.standardError.write(Data("[lazy-tool-ocr] \(message)\n".utf8))
@@ -83,6 +88,8 @@ struct LazyToolScreenCapture {
         while index < arguments.count {
             let arg = arguments[index]
             switch arg {
+            case "--stdout":
+                args.emitStdout = true
             case "--callback-url":
                 index += 1
                 guard index < arguments.count else { throw ScreenCaptureError.missingArgument("--callback-url") }
@@ -117,7 +124,7 @@ struct LazyToolScreenCapture {
             }
             index += 1
         }
-        if args.callbackURL.isEmpty { throw ScreenCaptureError.missingArgument("--callback-url") }
+        if args.callbackURL.isEmpty && !args.emitStdout { throw ScreenCaptureError.missingArgument("--callback-url") }
         if args.token.isEmpty { throw ScreenCaptureError.missingArgument("--token") }
         if args.previewID.isEmpty { throw ScreenCaptureError.missingArgument("--preview-id") }
         if args.outputDir.isEmpty { throw ScreenCaptureError.missingArgument("--output-dir") }
@@ -397,5 +404,11 @@ struct LazyToolScreenCapture {
         } catch {
             throw ScreenCaptureError.callbackFailed(error.localizedDescription)
         }
+    }
+
+    static func writeCallbackPayload(args: Arguments, result: ScreenCaptureResult) throws {
+        let payload = CallbackPayload(token: args.token, preview_id: args.previewID, result: result)
+        let data = try JSONEncoder().encode(payload)
+        FileHandle.standardOutput.write(data)
     }
 }

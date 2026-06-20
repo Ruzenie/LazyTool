@@ -11,7 +11,7 @@ public final class GoServerManager {
     private let binaryPath: String
     private let arguments: [String]
     private let preferredWorkingDirectoryPath: String?
-    private let port: Int
+    public let endpoint: BackendEndpoint
     private let healthPath: String
     private let healthTimeout: TimeInterval
     private var restartCount = 0
@@ -21,25 +21,34 @@ public final class GoServerManager {
         binaryPath: String,
         arguments: [String] = [],
         preferredWorkingDirectoryPath: String? = nil,
-        port: Int = 8080,
+        endpoint: BackendEndpoint = BackendEndpoint.developerTCP(),
         healthPath: String = "/api/devices",
         healthTimeout: TimeInterval = 10.0
     ) {
         self.binaryPath = binaryPath
         self.arguments = arguments
         self.preferredWorkingDirectoryPath = preferredWorkingDirectoryPath
-        self.port = port
+        self.endpoint = endpoint
         self.healthPath = healthPath
         self.healthTimeout = healthTimeout
     }
 
     public func start() async throws {
         state = .starting
-        await terminateStaleLazyToolBackends()
+        if endpoint.mode == .tcp {
+            await terminateStaleLazyToolBackends()
+        } else if let socketPath = endpoint.socketPath {
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binaryPath)
-        proc.arguments = arguments
+        proc.arguments = arguments + endpoint.serverArguments
+        var environment = ProcessInfo.processInfo.environment
+        for (key, value) in endpoint.serverEnvironment {
+            environment[key] = value
+        }
+        proc.environment = environment
 
         let workingDirectory = Self.backendWorkingDirectory(
             binaryPath: binaryPath,
@@ -97,7 +106,6 @@ public final class GoServerManager {
     }
 
     private func waitForHealth() async throws {
-        let url = URL(string: "http://localhost:\(port)\(healthPath)")!
         let deadline = Date().addingTimeInterval(healthTimeout)
         while Date() < deadline {
             if let proc = process, !proc.isRunning {
@@ -105,8 +113,7 @@ public final class GoServerManager {
                 throw ServerError.launchedProcessExited
             }
             do {
-                let (_, response) = try await URLSession.shared.data(from: url)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                if try await healthCheckSucceeded() {
                     return
                 }
             } catch {}
@@ -114,6 +121,33 @@ public final class GoServerManager {
         }
         state = .error
         throw ServerError.healthCheckTimeout
+    }
+
+    private func healthCheckSucceeded() async throws -> Bool {
+        switch endpoint.mode {
+        case .tcp:
+            let request = Self.healthCheckRequest(endpoint: endpoint, healthPath: healthPath)
+            let (_, response) = try await URLSession.shared.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        case .ipc:
+            guard let socketPath = endpoint.socketPath else { return false }
+            let client = APIClient(
+                baseURL: endpoint.baseURL,
+                transport: UnixSocketBackendTransport(socketPath: socketPath),
+                authToken: endpoint.authToken
+            )
+            _ = try await client.fetchDevices()
+            return true
+        }
+    }
+
+    static func healthCheckRequest(endpoint: BackendEndpoint, healthPath: String) -> URLRequest {
+        let url = URL(string: endpoint.baseURL + healthPath)!
+        var request = URLRequest(url: url)
+        if !endpoint.authToken.isEmpty {
+            request.setValue("Bearer \(endpoint.authToken)", forHTTPHeaderField: "Authorization")
+        }
+        return request
     }
 
     @MainActor
@@ -127,6 +161,8 @@ public final class GoServerManager {
     }
 
     private func terminateStaleLazyToolBackends() async {
+        guard case .tcp = endpoint.mode else { return }
+        let port = Self.portFromBaseURL(endpoint.baseURL) ?? 8080
         let stalePIDs = Self.listeningPIDs(on: port).filter { pid in
             guard let commandLine = Self.commandLine(for: pid) else { return false }
             return Self.shouldTerminatePortOwner(commandLine: commandLine)
@@ -154,6 +190,12 @@ public final class GoServerManager {
     static func shouldTerminatePortOwner(commandLine: String) -> Bool {
         let normalized = commandLine.lowercased()
         return normalized.contains("lazy-tool-server")
+    }
+
+    private static func portFromBaseURL(_ baseURL: String) -> Int? {
+        guard let url = URL(string: baseURL),
+              let port = url.port else { return nil }
+        return port
     }
 
     static func backendWorkingDirectory(

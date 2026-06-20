@@ -26,12 +26,29 @@ type wsConn struct {
 }
 
 type WSHub struct {
-	mu      sync.RWMutex
-	clients map[*wsConn]bool
+	mu               sync.RWMutex
+	clients          map[*wsConn]bool
+	eventSubscribers map[chan []byte]bool
 }
 
 func NewWSHub() *WSHub {
-	return &WSHub{clients: make(map[*wsConn]bool)}
+	return &WSHub{
+		clients:          make(map[*wsConn]bool),
+		eventSubscribers: make(map[chan []byte]bool),
+	}
+}
+
+func (h *WSHub) SubscribeEvents() (<-chan []byte, func()) {
+	ch := make(chan []byte, sendBuffer)
+	h.mu.Lock()
+	h.eventSubscribers[ch] = true
+	h.mu.Unlock()
+	return ch, func() {
+		h.mu.Lock()
+		delete(h.eventSubscribers, ch)
+		close(ch)
+		h.mu.Unlock()
+	}
 }
 
 func (h *WSHub) Add(conn *websocket.Conn) *wsConn {
@@ -88,7 +105,20 @@ func (h *WSHub) Broadcast(msg WSMessage) {
 			// full snapshot event.
 		}
 	}
+	for ch := range h.eventSubscribers {
+		select {
+		case ch <- data:
+		default:
+		}
+	}
 	h.mu.RUnlock()
+}
+
+func (s *Server) SubscribeEvents() (<-chan []byte, func()) {
+	if s.hub == nil {
+		s.hub = NewWSHub()
+	}
+	return s.hub.SubscribeEvents()
 }
 
 func (s *Server) RegisterWebSocket(conn *websocket.Conn) func() {

@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,7 +161,6 @@ func (a *ScreenCaptureAdapter) Execute(ctx context.Context, preview Preview) (Re
 	}
 
 	token := fmt.Sprintf("ocr-%d", start.UnixNano())
-	resultCh := a.callbacks.Register(token)
 
 	outputDir, err := os.MkdirTemp("", "lazy-tool-ocr-")
 	if err != nil {
@@ -172,9 +172,8 @@ func (a *ScreenCaptureAdapter) Execute(ctx context.Context, preview Preview) (Re
 	}
 	defer os.RemoveAll(outputDir)
 
-	callbackURL := fmt.Sprintf("%s/api/automation/ocr-callback", a.baseURL)
 	args := []string{
-		"--callback-url", callbackURL,
+		"--stdout",
 		"--token", token,
 		"--preview-id", preview.ID,
 		"--output-dir", outputDir,
@@ -186,32 +185,17 @@ func (a *ScreenCaptureAdapter) Execute(ctx context.Context, preview Preview) (Re
 		args = append(args, "--lang", lang)
 	}
 
-	cmd := exec.CommandContext(ctx, helperPath, args...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		a.callbacks.Complete(token, ScreenCaptureResult{}) // unblock
+	result, err := a.runHelperForResult(ctx, helperPath, args, token)
+	if err != nil {
 		receipt.Status = "failed"
-		receipt.Summary = fmt.Sprintf("failed to start screen capture helper: %v", err)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			receipt.Summary = "screen capture timed out or was cancelled"
+		} else {
+			receipt.Summary = fmt.Sprintf("screen capture helper failed: %v", err)
+		}
 		receipt.Error = receipt.Summary
 		receipt.DurationMS = time.Since(start).Milliseconds()
 		return receipt, err
-	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
-
-	var result ScreenCaptureResult
-	select {
-	case result = <-resultCh:
-	case <-waitCtx.Done():
-		_ = cmd.Process.Kill()
-		a.callbacks.Complete(token, ScreenCaptureResult{}) // unblock
-		receipt.Status = "failed"
-		receipt.Summary = "screen capture timed out or was cancelled"
-		receipt.Error = receipt.Summary
-		receipt.DurationMS = time.Since(start).Milliseconds()
-		return receipt, waitCtx.Err()
 	}
 
 	if result.ImagePath != "" {
@@ -301,11 +285,9 @@ func (a *ScreenCaptureAdapter) RecognizeImage(ctx context.Context, imageData []b
 	}
 
 	token := fmt.Sprintf("ocr-img-%d", time.Now().UnixNano())
-	resultCh := a.callbacks.Register(token)
 
-	callbackURL := fmt.Sprintf("%s/api/automation/ocr-callback", a.baseURL)
 	args := []string{
-		"--callback-url", callbackURL,
+		"--stdout",
 		"--token", token,
 		"--preview-id", token,
 		"--output-dir", outputDir,
@@ -315,25 +297,14 @@ func (a *ScreenCaptureAdapter) RecognizeImage(ctx context.Context, imageData []b
 		args = append(args, "--lang", strings.Join(languages, ","))
 	}
 
-	cmd := exec.CommandContext(ctx, helperPath, args...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		a.callbacks.Complete(token, ScreenCaptureResult{})
-		return "", fmt.Errorf("failed to start screen capture helper: %w", err)
+	result, err := a.runHelperForResult(ctx, helperPath, args, token)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return "", fmt.Errorf("OCR timed out or was cancelled: %w", err)
+		}
+		return "", err
 	}
-
-	waitCtx, cancel := context.WithTimeout(ctx, a.timeout)
-	defer cancel()
-
-	select {
-	case result := <-resultCh:
-		return strings.TrimSpace(result.Text), nil
-	case <-waitCtx.Done():
-		_ = cmd.Process.Kill()
-		a.callbacks.Complete(token, ScreenCaptureResult{})
-		return "", fmt.Errorf("OCR timed out or was cancelled: %w", waitCtx.Err())
-	}
+	return strings.TrimSpace(result.Text), nil
 }
 
 // UnderstandImage runs local Vision analysis (OCR, image classification,
@@ -368,11 +339,9 @@ func (a *ScreenCaptureAdapter) UnderstandImage(ctx context.Context, imageData []
 	}
 
 	token := fmt.Sprintf("understand-img-%d", time.Now().UnixNano())
-	resultCh := a.callbacks.Register(token)
 
-	callbackURL := fmt.Sprintf("%s/api/automation/ocr-callback", a.baseURL)
 	args := []string{
-		"--callback-url", callbackURL,
+		"--stdout",
 		"--token", token,
 		"--preview-id", token,
 		"--output-dir", outputDir,
@@ -383,33 +352,55 @@ func (a *ScreenCaptureAdapter) UnderstandImage(ctx context.Context, imageData []
 		args = append(args, "--lang", strings.Join(languages, ","))
 	}
 
-	cmd := exec.CommandContext(ctx, helperPath, args...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		a.callbacks.Complete(token, ScreenCaptureResult{})
-		return ImageUnderstanding{}, fmt.Errorf("failed to start screen capture helper: %w", err)
+	result, err := a.runHelperForResult(ctx, helperPath, args, token)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return ImageUnderstanding{}, fmt.Errorf("image understanding timed out or was cancelled: %w", err)
+		}
+		return ImageUnderstanding{}, err
 	}
+	return ImageUnderstanding{
+		Text:       strings.TrimSpace(result.Text),
+		Tags:       result.Tags,
+		Scenes:     result.Scenes,
+		Barcodes:   result.Barcodes,
+		Rectangles: result.Rectangles,
+		Faces:      result.Faces,
+		OCRBlocks:  result.OCRBlocks,
+	}, nil
+}
 
-	waitCtx, cancel := context.WithTimeout(ctx, a.timeout)
+func (a *ScreenCaptureAdapter) runHelperForResult(ctx context.Context, helperPath string, args []string, token string) (ScreenCaptureResult, error) {
+	timeout := 30 * time.Second
+	if a != nil && a.timeout > 0 {
+		timeout = a.timeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	select {
-	case result := <-resultCh:
-		return ImageUnderstanding{
-			Text:       strings.TrimSpace(result.Text),
-			Tags:       result.Tags,
-			Scenes:     result.Scenes,
-			Barcodes:   result.Barcodes,
-			Rectangles: result.Rectangles,
-			Faces:      result.Faces,
-			OCRBlocks:  result.OCRBlocks,
-		}, nil
-	case <-waitCtx.Done():
-		_ = cmd.Process.Kill()
-		a.callbacks.Complete(token, ScreenCaptureResult{})
-		return ImageUnderstanding{}, fmt.Errorf("image understanding timed out or was cancelled: %w", waitCtx.Err())
+	cmd := exec.CommandContext(waitCtx, helperPath, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if waitCtx.Err() != nil {
+		return ScreenCaptureResult{}, waitCtx.Err()
 	}
+	if err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message == "" {
+			return ScreenCaptureResult{}, fmt.Errorf("screen capture helper failed: %w", err)
+		}
+		return ScreenCaptureResult{}, fmt.Errorf("screen capture helper failed: %w: %s", err, message)
+	}
+
+	var payload HelperCallbackPayload
+	if err := json.Unmarshal(bytes.TrimSpace(output), &payload); err != nil {
+		return ScreenCaptureResult{}, fmt.Errorf("invalid helper stdout payload: %w", err)
+	}
+	if strings.TrimSpace(token) != "" && payload.Token != token {
+		return ScreenCaptureResult{}, fmt.Errorf("helper stdout token mismatch")
+	}
+	return payload.Result, nil
 }
 
 // HandleCallback parses the helper's HTTP callback and delivers the result to

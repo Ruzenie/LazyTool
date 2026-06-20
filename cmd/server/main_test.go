@@ -22,3 +22,51 @@ func TestChooseDeviceNameFallsBackToHostname(t *testing.T) {
 		t.Fatalf("chooseDeviceName() = %q", got)
 	}
 }
+
+func TestNormalizeServeOptionsDefaultsToLoopbackTCPWithToken(t *testing.T) {
+	opts, err := normalizeServeOptions(serveOptions{}, func(key string) string {
+		if key == "LAZYTOOL_AUTH_TOKEN" {
+			return "dev-token"
+		}
+		return ""
+	}, 8080)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.ListenMode != "tcp" || opts.Host != "127.0.0.1" || opts.Port != 8080 {
+		t.Fatalf("opts = %#v", opts)
+	}
+	if opts.AuthToken != "dev-token" {
+		t.Fatalf("AuthToken = %q", opts.AuthToken)
+	}
+}
+
+func TestNormalizeServeOptionsRequiresTokenForTCPUnlessDevNoAuth(t *testing.T) {
+	_, err := normalizeServeOptions(serveOptions{ListenMode: "tcp"}, func(string) string { return "" }, 8080)
+	if err == nil {
+		t.Fatal("expected tcp without token to be rejected")
+	}
+}
+
+func TestNormalizeServeOptionsRejectsPublicTCPHost(t *testing.T) {
+	_, err := normalizeServeOptions(serveOptions{ListenMode: "tcp", Host: "0.0.0.0"}, func(string) string { return "token" }, 8080)
+	if err == nil {
+		t.Fatal("expected public host rejection")
+	}
+}
+
+func TestNormalizeServeOptionsRequiresTokenForIPC(t *testing.T) {
+	_, err := normalizeServeOptions(serveOptions{ListenMode: "ipc", SocketPath: "/tmp/lazytool.sock"}, func(string) string { return "" }, 8080)
+	if err == nil {
+		t.Fatal("expected missing token rejection")
+	}
+}
+
+func TestNormalizeServeOptionsAllowsDevNoAuthOnlyForTCP(t *testing.T) {
+	if _, err := normalizeServeOptions(serveOptions{ListenMode: "tcp", DevNoAuth: true}, func(string) string { return "" }, 8080); err != nil {
+		t.Fatalf("tcp dev-no-auth rejected: %v", err)
+	}
+	if _, err := normalizeServeOptions(serveOptions{ListenMode: "ipc", SocketPath: "/tmp/lazytool.sock", DevNoAuth: true}, func(string) string { return "" }, 8080); err == nil {
+		t.Fatal("ipc dev-no-auth accepted")
+	}
+}

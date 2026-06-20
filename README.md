@@ -68,13 +68,18 @@ cd macos
 make run
 ```
 
-打包后的后端默认监听 `http://127.0.0.1:8080`。常用健康检查：
+打包后的 LazyTool App 默认不监听 TCP 端口。macOS App 会启动内嵌 Go 后端，并通过用户私有目录下的 Unix Domain Socket 与后端通信。
+
+开发调试时可以手动开启 localhost TCP：
 
 ```bash
-curl -s http://127.0.0.1:8080/api/agent/config
+LAZYTOOL_AUTH_TOKEN=dev-token go run ./cmd/server --listen tcp --host 127.0.0.1 --port 8080
+curl -H 'Authorization: Bearer dev-token' http://127.0.0.1:8080/api/agent/config
 ```
 
-如果从受限终端启动 app，内置后端可能无法监听本地端口。需要在普通 macOS 环境中打开 app。
+正式 App 不会自动回退到 TCP。若需要 MCP 或 curl 调试，请启动上面的开发模式。
+
+如果从受限终端启动 app，内置后端可能无法创建 IPC socket。需要在普通 macOS 环境中打开 app。
 
 ## 资产中心删除语义
 
@@ -92,7 +97,7 @@ LazyTool exposes local agent tools through the Go backend at `/api/tools`.
 External MCP-capable agents can use the stdio adapter:
 
 ```bash
-go run ./cmd/lazytool-mcp -backend http://127.0.0.1:8080
+LAZYTOOL_AUTH_TOKEN=dev-token go run ./cmd/lazytool-mcp -backend http://127.0.0.1:8080
 ```
 
 The MCP adapter delegates to the running LazyTool backend, so permission checks,

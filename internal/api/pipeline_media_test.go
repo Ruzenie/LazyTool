@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ruzenie/lazy-tool/internal/agentapi"
 	"github.com/ruzenie/lazy-tool/internal/assets"
@@ -20,8 +22,8 @@ func TestAgentMediaPipelineGeneratesImageMedia(t *testing.T) {
 	var gotPath string
 	var gotAuth string
 	var gotPrompt string
-	originalClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	originalClient := imageGenerationHTTPClient
+	imageGenerationHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
 		var body struct {
@@ -42,7 +44,7 @@ func TestAgentMediaPipelineGeneratesImageMedia(t *testing.T) {
 			Request:    r,
 		}, nil
 	})}
-	defer func() { http.DefaultClient = originalClient }()
+	defer func() { imageGenerationHTTPClient = originalClient }()
 
 	dataDir := t.TempDir()
 	assetStore, err := assets.NewStore(filepath.Join(dataDir, "assets.db"))
@@ -108,30 +110,28 @@ func TestAgentMediaPipelineGeneratesImageMedia(t *testing.T) {
 
 func TestAgentMediaPipelineStoresTemporaryImageURLAsLocalFile(t *testing.T) {
 	var temporaryURL string
-	originalClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch r.URL.Path {
-		case "/v1/images/generations":
-			temporaryURL = "https://temporary-images.test/generated.png"
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"data":[{"url":"` + temporaryURL + `"}]}`)),
-				Request:    r,
-			}, nil
-		case "/generated.png":
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"image/png"}},
-				Body:       io.NopCloser(strings.NewReader("temporary-image-bytes")),
-				Request:    r,
-			}, nil
-		default:
-			t.Fatalf("unexpected request path %q", r.URL.Path)
-			return nil, nil
+	temporaryImageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/generated.png" {
+			t.Fatalf("unexpected temporary image request path %q", r.URL.Path)
 		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("temporary-image-bytes"))
+	}))
+	defer temporaryImageServer.Close()
+	originalClient := imageGenerationHTTPClient
+	imageGenerationHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/v1/images/generations" {
+			t.Fatalf("unexpected image generation request path %q", r.URL.Path)
+		}
+		temporaryURL = temporaryImageServer.URL + "/generated.png"
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"url":"` + temporaryURL + `"}]}`)),
+			Request:    r,
+		}, nil
 	})}
-	defer func() { http.DefaultClient = originalClient }()
+	defer func() { imageGenerationHTTPClient = originalClient }()
 
 	dataDir := t.TempDir()
 	assetStore, err := assets.NewStore(filepath.Join(dataDir, "assets.db"))
@@ -177,6 +177,15 @@ func TestAgentMediaPipelineStoresTemporaryImageURLAsLocalFile(t *testing.T) {
 	}
 	if detail.Metadata["source_url"] != temporaryURL {
 		t.Fatalf("metadata = %#v", detail.Metadata)
+	}
+}
+
+func TestImageGenerationHTTPClientHasTimeout(t *testing.T) {
+	if imageGenerationHTTPClient == nil {
+		t.Fatal("image generation HTTP client is nil")
+	}
+	if imageGenerationHTTPClient.Timeout < 5*time.Second {
+		t.Fatalf("image generation HTTP timeout is too small or disabled: %s", imageGenerationHTTPClient.Timeout)
 	}
 }
 

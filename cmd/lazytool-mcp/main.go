@@ -55,6 +55,7 @@ type responseError struct {
 
 type mcpServer struct {
 	backendURL string
+	authToken  string
 	client     *http.Client
 }
 
@@ -64,6 +65,7 @@ func main() {
 		defaultBackend = "http://127.0.0.1:8080"
 	}
 	backend := flag.String("backend", defaultBackend, "LazyTool backend URL")
+	authToken := flag.String("auth-token", os.Getenv("LAZYTOOL_AUTH_TOKEN"), "LazyTool backend bearer token")
 	flag.Parse()
 	backendURL, err := normalizeBackendURL(*backend)
 	if err != nil {
@@ -73,6 +75,7 @@ func main() {
 
 	server := mcpServer{
 		backendURL: backendURL,
+		authToken:  strings.TrimSpace(*authToken),
 		client:     &http.Client{Timeout: 30 * time.Second},
 	}
 	if err := runStdio(os.Stdin, os.Stdout, server); err != nil && !errors.Is(err, io.EOF) {
@@ -362,6 +365,9 @@ func (s mcpServer) doJSON(req *http.Request, out any) error {
 	client := s.client
 	if client == nil {
 		client = http.DefaultClient
+	}
+	if strings.TrimSpace(s.authToken) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(s.authToken))
 	}
 	resp, err := client.Do(req)
 	if err != nil {

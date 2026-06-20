@@ -40,3 +40,7 @@ type RunningProcess struct {
 	Kind          string
 	IsAgent       bool
 }
+
+func NewLocalProbe(deviceID, deviceName string) Probe {
+	return newLocalProbe(deviceID, deviceName)
+}

@@ -80,6 +80,45 @@ struct AppToastTests {
     }
 }
 
+@Suite("AppAgent Action Tests")
+struct AppAgentActionTests {
+    @Test("appendAction adds automation request to existing assistant message once")
+    func appendActionAddsAutomationRequestToExistingAssistantMessageOnce() {
+        let persistenceDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vm = AppAgentViewModel(
+            apiClient: APIClient(baseURL: "http://lazy-tool.test"),
+            persistence: AppAgentSessionPersistence(directory: persistenceDir)
+        )
+        let messageID = UUID()
+        let originalAction = AppAgentAction(type: "confirm_kill_process", payload: ["pid": "123"])
+        vm.sessions = [
+            AppAgentSession(
+                id: "session-1",
+                messages: [
+                    AppAgentMessage(
+                        id: messageID,
+                        role: .assistant,
+                        content: "确认终止进程？",
+                        actions: [originalAction]
+                    )
+                ]
+            )
+        ]
+        vm.selectedSessionID = "session-1"
+        let automationAction = AppAgentAction(
+            type: "automation_request",
+            target: "123",
+            payload: ["capability": "process.kill", "target": "123", "pid": "123", "force": "false", "device_id": "local-mac"]
+        )
+
+        #expect(vm.appendAction(automationAction, toMessageID: messageID))
+        #expect(vm.appendAction(automationAction, toMessageID: messageID))
+
+        let actions = vm.sessions[0].messages[0].actions
+        #expect(actions == [originalAction, automationAction])
+    }
+}
+
 @Suite("AppAgent Search UI Tests")
 struct AppAgentSearchUITests {
     @Test("search progress uses query, source search, evidence filtering, and thinking stages")

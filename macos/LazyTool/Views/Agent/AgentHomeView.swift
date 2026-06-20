@@ -910,11 +910,11 @@ public struct AgentHomeView: View {
 
     private func confirmKillProcess(messageID: UUID, action: AppAgentAction) {
         appState.agentVM.setActionDecision(.confirmed, messageID: messageID, action: action)
-        let killAction = AppAgentAction(
-            type: "kill_process",
-            payload: action.payload
-        )
-        appState.applyAgentActions([killAction])
+        guard let automationAction = action.processKillAutomationRequest else { return }
+        _ = appState.agentVM.appendAction(automationAction, toMessageID: messageID)
+        Task {
+            await appState.prepareAutomationPreview(messageID: messageID, action: automationAction)
+        }
     }
 
     private func confirmStartDiscussion(messageID: UUID, action: AppAgentAction) {
