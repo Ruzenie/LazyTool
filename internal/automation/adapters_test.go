@@ -23,6 +23,22 @@ func (r *fakeRunner) Run(ctx context.Context, name string, args ...string) (stri
 	return r.output, r.err
 }
 
+type fakeProcessKiller struct {
+	pid    int
+	force  bool
+	signal string
+	err    error
+}
+
+func (k *fakeProcessKiller) SignalProcess(pid int, force bool) (string, error) {
+	k.pid = pid
+	k.force = force
+	if k.signal == "" {
+		k.signal = "terminated"
+	}
+	return k.signal, k.err
+}
+
 type scriptedCommandResult struct {
 	output string
 	err    error
@@ -168,6 +184,34 @@ func TestCommandAdapterFailureReceiptIncludesRunnerOutput(t *testing.T) {
 	}
 	if !strings.Contains(receipt.Error, "exit status 1") || !strings.Contains(receipt.Error, "stderr detail") {
 		t.Fatalf("expected receipt error to include command error and output, got %q", receipt.Error)
+	}
+}
+
+func TestProcessKillAdapterSignalsRequestedPID(t *testing.T) {
+	killer := &fakeProcessKiller{signal: "killed"}
+	adapter := NewProcessKillAdapter(killer)
+
+	receipt, err := adapter.Execute(context.Background(), Preview{
+		ID:       "preview-process-kill",
+		Action:   "process.kill",
+		Target:   "123",
+		DeviceID: "local-mac",
+		Risk:     RiskHigh,
+		Parameters: map[string]string{
+			"pid":   "123",
+			"force": "true",
+			"name":  "PreviewApp",
+		},
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if killer.pid != 123 || !killer.force {
+		t.Fatalf("killer pid=%d force=%v", killer.pid, killer.force)
+	}
+	if receipt.Status != "success" || receipt.Action != "process.kill" || !strings.Contains(receipt.Summary, "123") {
+		t.Fatalf("receipt = %#v", receipt)
 	}
 }
 

@@ -1893,6 +1893,21 @@ public extension AppAgentAction {
     var automationPreview: AutomationPreview? {
         AutomationPreview(actionPayload: payload)
     }
+
+    var processKillAutomationRequest: AppAgentAction? {
+        guard type == "confirm_kill_process" || type == "kill_process" else { return nil }
+        let pid = (payload["pid"] ?? target ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty else { return nil }
+        var automationPayload = payload
+        automationPayload["capability"] = "process.kill"
+        automationPayload["target"] = pid
+        automationPayload["pid"] = pid
+        automationPayload["device_id"] = (payload["device_id"] ?? "local-mac").trimmingCharacters(in: .whitespacesAndNewlines)
+        if automationPayload["force"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true {
+            automationPayload["force"] = "false"
+        }
+        return AppAgentAction(type: "automation_request", target: pid, payload: automationPayload)
+    }
 }
 
 public extension AgentTurnProposal {

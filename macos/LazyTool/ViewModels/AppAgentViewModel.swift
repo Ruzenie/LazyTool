@@ -494,6 +494,36 @@ public final class AppAgentViewModel {
         automationStates[actionDecisionKey(messageID: messageID, action: action)] = state
     }
 
+    @discardableResult
+    public func appendAction(_ action: AppAgentAction, toMessageID messageID: UUID) -> Bool {
+        guard let sessionIndex = sessions.firstIndex(where: { session in
+            session.messages.contains { $0.id == messageID }
+        }),
+              let messageIndex = sessions[sessionIndex].messages.firstIndex(where: { $0.id == messageID }) else {
+            return false
+        }
+        let message = sessions[sessionIndex].messages[messageIndex]
+        guard !message.actions.contains(action) else { return true }
+        sessions[sessionIndex].messages[messageIndex] = AppAgentMessage(
+            id: message.id,
+            role: message.role,
+            content: message.content,
+            images: message.images,
+            createdAt: message.createdAt,
+            kind: message.kind,
+            actions: message.actions + [action],
+            citationSources: message.citationSources,
+            searchChoices: message.searchChoices,
+            searchMedia: message.searchMedia,
+            searchPerformed: message.searchPerformed,
+            searchQuery: message.searchQuery,
+            researchRunID: message.researchRunID
+        )
+        sessions[sessionIndex].updatedAt = Date()
+        persistSessions()
+        return true
+    }
+
     @MainActor
     public func confirmDiscussionStart(messageID: UUID, action: AppAgentAction) async -> AppAgentResponse? {
         guard action.type == "start_discussion",

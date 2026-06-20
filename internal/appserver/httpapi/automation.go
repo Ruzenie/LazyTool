@@ -94,13 +94,7 @@ func ListAutomationAuditHandler(backend AutomationBackend) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		filtered := make([]automation.AuditEntry, 0, len(entries))
-		for _, entry := range entries {
-			if entry.Status != "failed" {
-				filtered = append(filtered, entry)
-			}
-		}
-		writeHTTPJSON(w, http.StatusOK, map[string][]automation.AuditEntry{"audit": filtered})
+		writeHTTPJSON(w, http.StatusOK, map[string][]automation.AuditEntry{"audit": entries})
 	}
 }
 

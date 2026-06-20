@@ -230,6 +230,19 @@ func summaryFor(intent Intent) string {
 		return "将在飞书打开搜索：" + intent.Parameters["query"]
 	case "shortcut.run":
 		return "将运行快捷指令 " + intent.Target
+	case "process.kill":
+		pidText := strings.TrimSpace(intent.Parameters["pid"])
+		if pidText == "" {
+			pidText = strings.TrimSpace(intent.Target)
+		}
+		target := "PID " + pidText
+		if name := strings.TrimSpace(intent.Parameters["name"]); name != "" {
+			target += " (" + name + ")"
+		}
+		if processKillForce(intent.Parameters) {
+			return "将强制终止 " + target
+		}
+		return "将终止 " + target
 	default:
 		return "将执行外部应用动作"
 	}
@@ -252,6 +265,12 @@ func intentFingerprint(intent Intent) string {
 		return strings.TrimSpace(intent.Target) + ":" + strings.TrimSpace(intent.Parameters["workdir"]) + ":" + strings.TrimSpace(intent.Parameters["prompt"])
 	case "macos.read_frontmost_context":
 		return "frontmost"
+	case "process.kill":
+		pid := strings.TrimSpace(intent.Parameters["pid"])
+		if pid == "" {
+			pid = strings.TrimSpace(intent.Target)
+		}
+		return pid + ":" + strings.ToLower(strings.TrimSpace(intent.Parameters["force"]))
 	default:
 		return strings.ToLower(strings.TrimSpace(intent.Target))
 	}
@@ -282,6 +301,10 @@ func validateIntent(intent Intent) error {
 		scheme := strings.ToLower(parsed.Scheme)
 		if scheme != "http" && scheme != "https" {
 			return fmt.Errorf("%w: url scheme must be http or https", ErrInvalidInput)
+		}
+	case "process.kill":
+		if _, err := processKillPID(intent.Target, intent.Parameters); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -554,28 +554,18 @@ public final class AppState {
                     executed.append("打开讨论")
                 }
             case "kill_process":
-                if let pidText = action.payload["pid"], let pid = Int(pidText) {
-                    let force = action.payload["force"] == "true"
+                if let automationAction = action.processKillAutomationRequest,
+                   let pidText = automationAction.payload["pid"] {
                     Task {
-                        do {
-                            try await apiClient.killProcess(pid: pid, force: force)
-                            await deviceVM.loadDevices()
-                            addNotification(
-                                title: "已发送进程终止",
-                                message: "PID \(pid)",
-                                level: .warning,
-                                page: .devices
-                            )
-                        } catch {
-                            addNotification(
-                                title: "进程终止失败",
-                                message: error.localizedDescription,
-                                level: .error,
-                                page: .devices
-                            )
-                        }
+                        let preview = try? await apiClient.createAutomationPreview(from: automationAction)
+                        addNotification(
+                            title: preview == nil ? "进程终止预览失败" : "已创建进程终止预览",
+                            message: "PID \(pidText)",
+                            level: preview == nil ? .error : .warning,
+                            page: .devices
+                        )
                     }
-                    executed.append("终止 PID \(pid)")
+                    executed.append("准备终止 PID \(pidText)")
                 }
             case "run_executor":
                 let executor = action.payload["executor"] ?? "codex"

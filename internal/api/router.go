@@ -23,12 +23,12 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/core"
 	"github.com/ruzenie/lazy-tool/internal/discussion"
 	"github.com/ruzenie/lazy-tool/internal/executors"
+	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 	"github.com/ruzenie/lazy-tool/internal/researchrun"
 	"github.com/ruzenie/lazy-tool/internal/results"
 	"github.com/ruzenie/lazy-tool/internal/search"
 	"github.com/ruzenie/lazy-tool/internal/skills"
 	"github.com/ruzenie/lazy-tool/internal/tools"
-	"github.com/ruzenie/lazy-tool/internal/outputcapture"
 )
 
 type Server struct {
@@ -163,22 +163,22 @@ func NewServerWithDeps(d Deps) *Server {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		store:                  store,
-		bus:                    bus,
-		execMgr:                execMgr,
-		hub:                    NewWSHub(),
-		discussionCfg:          dcfg,
-		cfg:                    cfg,
-		cfgPath:                cfgPath,
-		llmClient:              llm,
-		cancel:                 cancel,
-		discussionSessions:     discussionStore,
-		assetStore:             assetStore,
-		assetService:           assetService,
-		resultsStore:           resultsStore,
-		searchStore:            searchStore,
-		researchRuns:           researchRuns,
-		outputCapture:          outputCapture,
+		store:              store,
+		bus:                bus,
+		execMgr:            execMgr,
+		hub:                NewWSHub(),
+		discussionCfg:      dcfg,
+		cfg:                cfg,
+		cfgPath:            cfgPath,
+		llmClient:          llm,
+		cancel:             cancel,
+		discussionSessions: discussionStore,
+		assetStore:         assetStore,
+		assetService:       assetService,
+		resultsStore:       resultsStore,
+		searchStore:        searchStore,
+		researchRuns:       researchRuns,
+		outputCapture:      outputCapture,
 		research: researchCaches{
 			fetch:       NewResearchTTLCache(5 * time.Minute),
 			openAIWeb:   newOpenAIWebSearchCapabilityCache(time.Hour, 5*time.Minute),
@@ -192,6 +192,7 @@ func NewServerWithDeps(d Deps) *Server {
 	automationStore := automation.NewStore(automationDir)
 	commandAdapter := automation.NewCommandAdapter(automation.OSCommandRunner{})
 	devTaskAdapter := automation.NewDevTaskAdapter(s)
+	processKillAdapter := automation.NewProcessKillAdapter(s)
 	permissionChecker := automation.NewMacPermissionChecker()
 	screenCaptureCallbacks := automation.NewScreenCaptureCallbackManager()
 	serverPort := 8080
@@ -215,6 +216,7 @@ func NewServerWithDeps(d Deps) *Server {
 			"browser.open_url":             commandAdapter,
 			"lark.open_search":             commandAdapter,
 			"shortcut.run":                 commandAdapter,
+			"process.kill":                 processKillAdapter,
 			"dev.run_cli_task":             devTaskAdapter,
 			"macos.ocr":                    s.screenCaptureAdapter,
 			"ui.navigate_to":               uiActionAdapter,

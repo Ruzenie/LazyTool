@@ -108,6 +108,18 @@ func actionIntentForTurn(turn pipeline.Turn) automation.Intent {
 	if prompt := actionTurnParam(turn, "prompt"); prompt != "" {
 		params["prompt"] = prompt
 	}
+	if capability == "process.kill" {
+		if pid := firstNonEmptyActionValue(actionTurnParam(turn, "pid"), target); pid != "" {
+			params["pid"] = pid
+			target = pid
+		}
+		if force := actionTurnParam(turn, "force"); force != "" {
+			params["force"] = force
+		}
+		if name := actionTurnParam(turn, "name"); name != "" {
+			params["name"] = name
+		}
+	}
 	return automation.Intent{
 		Capability: capability,
 		Target:     target,
@@ -127,6 +139,8 @@ func capabilityForActionRoute(route contract.AgentRoute) string {
 		return "browser.open_url"
 	case contract.IntentNameRunWorkflow:
 		return "shortcut.run"
+	case contract.IntentNameKillProcess:
+		return "process.kill"
 	default:
 		return route.Name
 	}

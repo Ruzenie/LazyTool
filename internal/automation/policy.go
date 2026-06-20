@@ -61,6 +61,12 @@ var policies = map[string]ActionPolicy{
 		Permissions:  []Permission{PermissionScreenRecording},
 		CanWhitelist: false,
 	},
+	"process.kill": {
+		Action:       "process.kill",
+		Risk:         RiskHigh,
+		Permissions:  []Permission{PermissionShell},
+		CanWhitelist: false,
+	},
 	"ui.navigate_to": {
 		Action:       "ui.navigate_to",
 		Risk:         RiskLow,
@@ -135,6 +141,7 @@ func SupportedActions() []string {
 		"lark.open_search",
 		"shortcut.run",
 		"macos.ocr",
+		"process.kill",
 		"ui.navigate_to",
 		"ui.workflow.create",
 		"ui.workflow.run",

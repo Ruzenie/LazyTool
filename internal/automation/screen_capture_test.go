@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,22 +80,25 @@ func TestScreenCaptureAdapter_HandleHelperCallbackMissingToken(t *testing.T) {
 func TestScreenCaptureAdapter_Execute_WithMockHelper(t *testing.T) {
 	dir := t.TempDir()
 	helperPath := filepath.Join(dir, "mock-helper")
-	// Mock helper writes a callback payload to the URL passed in --callback-url.
+	// Mock helper writes the callback payload to stdout, matching the packaged
+	// IPC path where the backend is not reachable over TCP.
 	script := `#!/bin/bash
 while [ $# -gt 0 ]; do
   case "$1" in
-    --callback-url) CALLBACK_URL="$2"; shift ;;
+    --stdout) STDOUT_MODE="1" ;;
     --token) TOKEN="$2"; shift ;;
     --preview-id) PREVIEW_ID="$2"; shift ;;
     --output-dir) OUTPUT_DIR="$2"; shift ;;
   esac
   shift
 done
+if [ "$STDOUT_MODE" != "1" ]; then
+  echo "missing --stdout" >&2
+  exit 2
+fi
 IMAGE_PATH="$OUTPUT_DIR/mock.png"
 printf '\x89PNG\r\n\x1a\n' > "$IMAGE_PATH"
-curl -s -X POST -H "Content-Type: application/json" \
-  -d '{"token":"'$TOKEN'","preview_id":"'$PREVIEW_ID'","result":{"text":"mock ocr","image_path":"'$IMAGE_PATH'","mime_type":"image/png"}}' \
-  "$CALLBACK_URL"
+printf '{"token":"%s","preview_id":"%s","result":{"text":"mock ocr","image_path":"%s","mime_type":"image/png"}}' "$TOKEN" "$PREVIEW_ID" "$IMAGE_PATH"
 `
 	if err := os.WriteFile(helperPath, []byte(script), 0o755); err != nil {
 		t.Fatalf("failed to write mock helper: %v", err)
@@ -107,18 +108,7 @@ curl -s -X POST -H "Content-Type: application/json" \
 	results := &mockResultStore{}
 	capture := outputcapture.NewService(outputcapture.Options{Assets: assets, Results: results})
 	callbacks := NewScreenCaptureCallbackManager()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		adapter := NewScreenCaptureAdapter(helperPath, "", callbacks, capture)
-		if err := adapter.HandleHelperCallback(r.Body); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	adapter := NewScreenCaptureAdapter(helperPath, server.URL, callbacks, capture)
+	adapter := NewScreenCaptureAdapter(helperPath, "", callbacks, capture)
 	adapter.timeout = 5 * time.Second
 
 	preview := Preview{
@@ -141,6 +131,57 @@ curl -s -X POST -H "Content-Type: application/json" \
 	}
 	if len(results.calls) != 1 {
 		t.Fatalf("expected 1 result store call, got %d", len(results.calls))
+	}
+}
+
+func TestScreenCaptureAdapter_Execute_ReadsHelperStdout(t *testing.T) {
+	dir := t.TempDir()
+	helperPath := filepath.Join(dir, "stdout-helper")
+	script := `#!/bin/bash
+STDOUT_MODE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stdout) STDOUT_MODE="1" ;;
+    --token) TOKEN="$2"; shift ;;
+    --preview-id) PREVIEW_ID="$2"; shift ;;
+    --output-dir) OUTPUT_DIR="$2"; shift ;;
+  esac
+  shift
+done
+if [ "$STDOUT_MODE" != "1" ]; then
+  echo "missing --stdout" >&2
+  exit 2
+fi
+IMAGE_PATH="$OUTPUT_DIR/stdout.png"
+printf '\x89PNG\r\n\x1a\n' > "$IMAGE_PATH"
+printf '{"token":"%s","preview_id":"%s","result":{"text":"stdout ocr","image_path":"%s","mime_type":"image/png"}}' "$TOKEN" "$PREVIEW_ID" "$IMAGE_PATH"
+`
+	if err := os.WriteFile(helperPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("failed to write stdout helper: %v", err)
+	}
+
+	assets := &mockAssetRegistrar{}
+	results := &mockResultStore{}
+	capture := outputcapture.NewService(outputcapture.Options{Assets: assets, Results: results})
+	adapter := NewScreenCaptureAdapter(helperPath, "", NewScreenCaptureCallbackManager(), capture)
+	adapter.timeout = 2 * time.Second
+
+	receipt, err := adapter.Execute(context.Background(), Preview{
+		ID:     "preview-stdout",
+		Action: "macos.ocr",
+		Risk:   RiskHigh,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if receipt.Status != "success" {
+		t.Fatalf("expected success status, got %q (%s)", receipt.Status, receipt.Error)
+	}
+	if !strings.Contains(receipt.Summary, "OCR") {
+		t.Fatalf("expected OCR summary, got %q", receipt.Summary)
+	}
+	if len(assets.calls) != 1 || len(results.calls) != 1 {
+		t.Fatalf("expected image and text capture, assets=%d results=%d", len(assets.calls), len(results.calls))
 	}
 }
 

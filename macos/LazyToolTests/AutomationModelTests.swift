@@ -91,6 +91,29 @@ import Testing
     #expect(preview.expiresAt > now)
 }
 
+@Test func processKillActionConvertsToAutomationRequest() throws {
+    let action = AppAgentAction(
+        type: "confirm_kill_process",
+        payload: [
+            "pid": "123",
+            "force": "true",
+            "name": "PreviewApp",
+            "device_id": "local-mac"
+        ]
+    )
+
+    let automation = try #require(action.processKillAutomationRequest)
+
+    #expect(automation.type == "automation_request")
+    #expect(automation.target == "123")
+    #expect(automation.payload["capability"] == "process.kill")
+    #expect(automation.payload["target"] == "123")
+    #expect(automation.payload["pid"] == "123")
+    #expect(automation.payload["force"] == "true")
+    #expect(automation.payload["name"] == "PreviewApp")
+    #expect(automation.payload["device_id"] == "local-mac")
+}
+
 @Test func automationReceiptDecodesError() throws {
     let json = """
     {

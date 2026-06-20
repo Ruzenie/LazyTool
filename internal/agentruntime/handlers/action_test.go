@@ -68,6 +68,44 @@ func TestActionHandlerCreatesPreviewProposal(t *testing.T) {
 	}
 }
 
+func TestActionHandlerMapsKillProcessToProcessKillPreview(t *testing.T) {
+	previewer := &fakeActionPreviewer{preview: automation.Preview{
+		ID:                   "preview-kill",
+		Action:               "process.kill",
+		Target:               "123",
+		DeviceID:             "local-mac",
+		Risk:                 automation.RiskHigh,
+		Summary:              "将终止 PID 123",
+		RequiresConfirmation: true,
+		CreatedAt:            time.Unix(100, 0),
+		ExpiresAt:            time.Unix(200, 0),
+	}}
+	handler := NewActionHandler(previewer)
+
+	result, err := handler.Handle(context.Background(), pipeline.Turn{
+		Request: contract.AgentTurnRequest{TurnID: "turn-kill", Message: "终止 PID 123"},
+		Route: contract.AgentRoute{
+			Kind:   contract.IntentKindAction,
+			Name:   contract.IntentNameKillProcess,
+			Query:  "终止 PID 123",
+			Params: map[string]any{"pid": "123", "force": "true", "name": "PreviewApp"},
+		},
+	}, nil)
+
+	if err != nil {
+		t.Fatalf("Handle returned error: %v", err)
+	}
+	if previewer.intent.Capability != "process.kill" || previewer.intent.Target != "123" {
+		t.Fatalf("intent = %#v", previewer.intent)
+	}
+	if previewer.intent.Parameters["pid"] != "123" || previewer.intent.Parameters["force"] != "true" || previewer.intent.Parameters["name"] != "PreviewApp" {
+		t.Fatalf("intent params = %#v", previewer.intent.Parameters)
+	}
+	if len(result.Proposals) != 1 || result.Proposals[0].Payload["capability"] != "process.kill" {
+		t.Fatalf("proposals = %#v", result.Proposals)
+	}
+}
+
 func containsEventType(events []string, want string) bool {
 	for _, event := range events {
 		if event == want {

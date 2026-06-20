@@ -19,6 +19,8 @@ import (
 	"github.com/ruzenie/lazy-tool/internal/search"
 )
 
+var imageGenerationHTTPClient = &http.Client{Timeout: 2 * time.Minute}
+
 func init() {
 	registerAgentPipeline(agentPipeline{
 		Intent:     AgentIntentMedia,
@@ -196,7 +198,7 @@ func generateOpenAICompatibleImage(ctx context.Context, provider config.Provider
 	req.Header.Set("Authorization", "Bearer "+provider.APIKey)
 	req.Header.Set("User-Agent", "LazyTool/1.0")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := imageGenerationHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

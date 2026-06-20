@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegisterGeneratedAssetStoresBase64Image(t *testing.T) {
@@ -104,6 +105,15 @@ func TestRegisterGeneratedAssetDownloadsRemoteImage(t *testing.T) {
 	}
 	if meta["source_url"] != imageServer.URL+"/temporary-image" {
 		t.Fatalf("source_url metadata = %#v", meta)
+	}
+}
+
+func TestGeneratedAssetHTTPClientHasTimeout(t *testing.T) {
+	if generatedAssetHTTPClient == nil {
+		t.Fatal("generated asset HTTP client is nil")
+	}
+	if generatedAssetHTTPClient.Timeout < 5*time.Second {
+		t.Fatalf("generated asset HTTP timeout is too small or disabled: %s", generatedAssetHTTPClient.Timeout)
 	}
 }
 
