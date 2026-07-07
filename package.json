@@ -4,9 +4,10 @@
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "test:contracts": "python3 contracts/tests/test_contracts.py",
-    "test:kernel": "cd kernel/python && /private/tmp/lazytool-next-venv/bin/python -m pytest -q",
+    "test:kernel": "cd kernel/python && python3 -m pytest -q",
     "test:desktop": "pnpm --filter @lazytool/desktop test",
-    "typecheck:desktop": "pnpm --filter @lazytool/desktop typecheck"
+    "typecheck:desktop": "pnpm --filter @lazytool/desktop typecheck",
+    "build:desktop": "pnpm --filter @lazytool/desktop build"
   },
   "devDependencies": {
     "typescript": "^5.7.0"

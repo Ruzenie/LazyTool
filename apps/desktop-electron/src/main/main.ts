@@ -26,11 +26,12 @@ async function createWindow(): Promise<void> {
     pythonExecutable: process.env.LAZYTOOL_PYTHON ?? "python3",
   });
   runtime.supervisor.start();
+  await runtime.waitForReady();
   registerSystemHandlers(ipcMain, runtime.facade);
 
   mainWindow = await createMainWindow({
     preloadPath: path.join(currentDir, "../preload/index.js"),
-    bundledIndexPath: path.join(currentDir, "../../index.html"),
+    bundledIndexPath: path.join(currentDir, "../renderer/index.html"),
     devServerURL: process.env.VITE_DEV_SERVER_URL,
   });
 }

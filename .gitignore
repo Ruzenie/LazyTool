@@ -4,6 +4,7 @@ data/
 node_modules/
 __pycache__/
 *.egg-info/
+apps/desktop-electron/dist/
 /server
 /agent
 .superpowers/
