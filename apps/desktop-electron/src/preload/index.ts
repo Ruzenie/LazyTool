@@ -2,11 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
-export type LazyToolAPI = {
-  system: {
-    health(): Promise<{ status: "ok"; kernelVersion: string }>;
-  };
-};
+import { LazyToolAPI } from "./api";
 
 const api: LazyToolAPI = {
   system: {
