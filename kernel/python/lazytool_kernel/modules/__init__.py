@@ -1,3 +1,5 @@
+"""内置内核模块注册表。"""
+
 from __future__ import annotations
 
 from .agent import create_module as create_agent_module

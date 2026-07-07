@@ -1,3 +1,5 @@
+"""LazyTool Python 内核的 FastAPI 应用工厂。"""
+
 from __future__ import annotations
 
 import asyncio

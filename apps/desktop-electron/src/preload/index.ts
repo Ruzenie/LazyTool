@@ -1,3 +1,5 @@
+// 安全 Renderer 桥接层：token、socket 和原始后端访问都留在 main。
+
 import { contextBridge, ipcRenderer } from "electron";
 
 export type LazyToolAPI = {

@@ -1,3 +1,5 @@
+// Renderer 安全门面：把后端 payload 转成 UI 可用的数据形态。
+
 export type HealthView = {
   status: "ok";
   kernelVersion: string;

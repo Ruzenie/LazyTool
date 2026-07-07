@@ -1,3 +1,5 @@
+// 最小应用壳，用于验证 Renderer -> preload -> main -> Kernel 健康检查链路。
+
 import { useState } from "react";
 
 type HealthState =

@@ -1,3 +1,5 @@
+"""Electron 到 Python 内核调用的内部 token 鉴权。"""
+
 from __future__ import annotations
 
 import secrets

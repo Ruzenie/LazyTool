@@ -1,3 +1,5 @@
+"""工具预览、执行和审计模块占位入口。"""
+
 from lazytool_kernel.modules.base import NoopKernelModule
 
 

@@ -1,3 +1,5 @@
+// Electron 窗口中的 Renderer 挂载入口。
+
 import React from "react";
 import { createRoot } from "react-dom/client";
 

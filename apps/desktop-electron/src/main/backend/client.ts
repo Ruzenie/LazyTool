@@ -1,3 +1,5 @@
+// 通过私有 IPC 或开发 TCP 调用 Python 内核的 HTTP/JSON 客户端。
+
 import http from "node:http";
 
 import { BackendEndpoint, BackendError, ErrorEnvelope } from "./types";

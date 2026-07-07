@@ -1,3 +1,5 @@
+"""Python 内核运行时配置。"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

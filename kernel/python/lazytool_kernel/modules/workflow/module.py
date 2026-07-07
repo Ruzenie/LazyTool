@@ -1,3 +1,5 @@
+"""未来图式流程执行模块占位入口。"""
+
 from lazytool_kernel.modules.base import NoopKernelModule
 
 

@@ -1,3 +1,5 @@
+"""IPC 和开发 TCP 监听器的命令行入口。"""
+
 from __future__ import annotations
 
 import argparse

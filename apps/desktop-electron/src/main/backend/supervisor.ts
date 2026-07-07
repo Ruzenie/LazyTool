@@ -1,3 +1,5 @@
+// 启停 Python 内核，并避免把鉴权 token 暴露在命令行参数中。
+
 import { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import path from "node:path";
 

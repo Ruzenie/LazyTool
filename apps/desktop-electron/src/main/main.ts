@@ -1,3 +1,5 @@
+// Electron main 入口：负责窗口生命周期和 Python 内核进程监管。
+
 import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";

@@ -1,3 +1,5 @@
+"""结构化事件信封和内存事件分发。"""
+
 from __future__ import annotations
 
 import asyncio

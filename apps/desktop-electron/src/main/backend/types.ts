@@ -1,3 +1,5 @@
+// Electron main 内部使用的后端传输类型。
+
 export type BackendEndpoint =
   | { mode: "tcp"; host: string; port: number; token: string }
   | { mode: "socket"; socketPath: string; token: string };
