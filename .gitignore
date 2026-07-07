@@ -1,6 +1,9 @@
 data/
 *.db
 .env
+node_modules/
+__pycache__/
+*.egg-info/
 /server
 /agent
 .superpowers/
