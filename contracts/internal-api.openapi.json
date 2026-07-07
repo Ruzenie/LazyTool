@@ -1,0 +1,103 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "LazyTool Next Internal API",
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Verify Python Kernel liveness and auth",
+        "security": [
+          {
+            "InternalBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Kernel is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid internal token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/events": {
+      "get": {
+        "summary": "Stream internal run and system events as NDJSON",
+        "security": [
+          {
+            "InternalBearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "NDJSON event stream",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string",
+                  "description": "One JSON event envelope per line"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid internal token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "InternalBearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "kernel_version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          },
+          "kernel_version": {
+            "type": "string"
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "$ref": "./errors.schema.json"
+      }
+    }
+  }
+}
