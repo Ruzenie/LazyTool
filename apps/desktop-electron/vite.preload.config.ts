@@ -7,8 +7,8 @@ export default defineConfig({
     emptyOutDir: false,
     lib: {
       entry: "src/preload/index.ts",
-      formats: ["es"],
-      fileName: () => "preload/index.js",
+      formats: ["cjs"],
+      fileName: () => "preload/index.cjs",
     },
     rollupOptions: {
       external: ["electron", /^node:/],

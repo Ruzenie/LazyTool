@@ -1,3 +1,5 @@
-from .module import create_module
+"""工具公共契约。"""
 
-__all__ = ["create_module"]
+from .contracts import ToolRef
+
+__all__ = ["ToolRef"]

@@ -1,36 +1,43 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://lazytool.local/contracts/events.schema.json",
-  "title": "LazyToolEventEnvelope",
-  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "event_id": {
+      "title": "Event Id",
+      "type": "string"
+    },
+    "payload": {
+      "additionalProperties": true,
+      "title": "Payload",
+      "type": "object"
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Id"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    }
+  },
   "required": [
     "event_id",
+    "run_id",
     "type",
     "payload",
     "created_at"
   ],
-  "properties": {
-    "event_id": {
-      "type": "string",
-      "minLength": 1
-    },
-    "run_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "type": {
-      "type": "string",
-      "minLength": 1
-    },
-    "payload": {
-      "type": "object"
-    },
-    "created_at": {
-      "type": "string",
-      "format": "date-time"
-    }
-  },
-  "additionalProperties": false
+  "title": "EventEnvelope",
+  "type": "object"
 }

@@ -1,0 +1,29 @@
+appId: local.lazytool.next
+productName: LazyTool Next
+executableName: lazytool-next
+asar: true
+npmRebuild: false
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../../.build/lazytool-next/package-resources/kernel
+    to: kernel
+mac:
+  identity: null
+  category: public.app-category.productivity
+  target:
+    - dmg
+    - zip
+win:
+  target:
+    - nsis
+    - portable
+linux:
+  category: Utility
+  target:
+    - AppImage
+    - deb
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}

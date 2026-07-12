@@ -3,13 +3,24 @@
   "private": true,
   "packageManager": "pnpm@9.15.0",
   "scripts": {
-    "test:contracts": "python3 contracts/tests/test_contracts.py",
-    "test:kernel": "cd kernel/python && python3 -m pytest -q",
+    "generate:contracts": "node scripts/generate-contracts.mjs",
+    "check:contracts": "node scripts/generate-contracts.mjs --check",
+    "kernel:setup": "node scripts/setup-kernel.mjs",
+    "kernel:build": "node scripts/build-kernel.mjs",
+    "prepare:package-resources": "node scripts/prepare-package-resources.mjs",
+    "package:desktop": "pnpm kernel:build && pnpm build:desktop && pnpm prepare:package-resources && pnpm --filter @lazytool/desktop package",
+    "package:desktop:dir": "pnpm kernel:build && pnpm build:desktop && pnpm prepare:package-resources && pnpm --filter @lazytool/desktop package:dir",
+    "test:integration": "node scripts/run-kernel-python.mjs integration/kernel_sidecar_test.py",
+    "test:desktop:packaged": "node scripts/run-packaged-smoke.mjs",
+    "test:contracts": "node scripts/run-kernel-python.mjs contracts/tests/test_contracts.py",
+    "test:kernel": "node scripts/run-kernel-python.mjs -m pytest kernel/python/tests -q",
     "test:desktop": "pnpm --filter @lazytool/desktop test",
     "typecheck:desktop": "pnpm --filter @lazytool/desktop typecheck",
-    "build:desktop": "pnpm --filter @lazytool/desktop build"
+    "build:desktop": "pnpm --filter @lazytool/desktop build",
+    "dev:desktop": "pnpm --filter @lazytool/desktop dev"
   },
   "devDependencies": {
+    "openapi-typescript": "^7.13.0",
     "typescript": "^5.7.0"
   }
 }

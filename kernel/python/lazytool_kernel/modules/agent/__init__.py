@@ -1,3 +1,5 @@
-from .module import create_module
+"""Agent 框架适配契约。"""
 
-__all__ = ["create_module"]
+from .contracts import AgentEvent, AgentGraphEngine, AgentRunRef, AgentRunRequest
+
+__all__ = ["AgentEvent", "AgentGraphEngine", "AgentRunRef", "AgentRunRequest"]

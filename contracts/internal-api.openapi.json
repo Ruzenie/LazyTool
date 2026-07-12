@@ -1,102 +1,387 @@
 {
-  "openapi": "3.1.0",
+  "components": {
+    "schemas": {
+      "ErrorBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "details"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
+          "trace_id": {
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error",
+          "trace_id"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "kernel_version": {
+            "title": "Kernel Version",
+            "type": "string"
+          },
+          "status": {
+            "const": "ok",
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "kernel_version"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "KernelReadyInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host"
+          },
+          "kernel_version": {
+            "title": "Kernel Version",
+            "type": "string"
+          },
+          "pid": {
+            "title": "Pid",
+            "type": "integer"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Port"
+          },
+          "protocol_version": {
+            "title": "Protocol Version",
+            "type": "string"
+          },
+          "socket_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Socket Path"
+          },
+          "transport": {
+            "enum": [
+              "unix",
+              "tcp"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "kernel_version",
+          "pid",
+          "transport",
+          "socket_path",
+          "host",
+          "port"
+        ],
+        "title": "KernelReadyInfo",
+        "type": "object"
+      },
+      "ShutdownResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "stopping",
+            "default": "stopping",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ShutdownResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "InternalBearerAuth": {
+        "description": "Ephemeral bearer token shared only with the Electron main process.",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
   "info": {
-    "title": "LazyTool Next Internal API",
+    "title": "LazyTool Kernel",
     "version": "0.1.0"
   },
+  "openapi": "3.1.0",
   "paths": {
-    "/api/health": {
+    "/api/events": {
       "get": {
-        "summary": "Verify Python Kernel liveness and auth",
+        "operationId": "events_api_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after_event_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Event Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "event_id": {
+                      "title": "Event Id",
+                      "type": "string"
+                    },
+                    "payload": {
+                      "additionalProperties": true,
+                      "title": "Payload",
+                      "type": "object"
+                    },
+                    "run_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Run Id"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "event_id",
+                    "run_id",
+                    "type",
+                    "payload",
+                    "created_at"
+                  ],
+                  "title": "EventEnvelope",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "One EventEnvelope per NDJSON line"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid internal token"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Kernel error"
+          }
+        },
         "security": [
           {
             "InternalBearerAuth": []
           }
         ],
+        "summary": "Events"
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health_api_health_get",
         "responses": {
           "200": {
-            "description": "Kernel is healthy",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HealthResponse"
                 }
               }
-            }
+            },
+            "description": "Successful Response"
           },
           "401": {
-            "description": "Missing or invalid internal token",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
-            }
+            },
+            "description": "Invalid internal token"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Kernel error"
           }
-        }
-      }
-    },
-    "/api/events": {
-      "get": {
-        "summary": "Stream internal run and system events as NDJSON",
+        },
         "security": [
           {
             "InternalBearerAuth": []
           }
         ],
+        "summary": "Health"
+      }
+    },
+    "/api/system/shutdown": {
+      "post": {
+        "operationId": "shutdown_api_system_shutdown_post",
         "responses": {
-          "200": {
-            "description": "NDJSON event stream",
+          "202": {
             "content": {
-              "application/x-ndjson": {
+              "application/json": {
                 "schema": {
-                  "type": "string",
-                  "description": "One JSON event envelope per line"
+                  "$ref": "#/components/schemas/ShutdownResponse"
                 }
               }
-            }
+            },
+            "description": "Successful Response"
           },
           "401": {
-            "description": "Missing or invalid internal token",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
-            }
-          }
-        }
-      }
-    }
-  },
-  "components": {
-    "securitySchemes": {
-      "InternalBearerAuth": {
-        "type": "http",
-        "scheme": "bearer"
-      }
-    },
-    "schemas": {
-      "HealthResponse": {
-        "type": "object",
-        "required": [
-          "status",
-          "kernel_version"
-        ],
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "ok"
+            },
+            "description": "Invalid internal token"
           },
-          "kernel_version": {
-            "type": "string"
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Kernel error"
           }
-        }
-      },
-      "ErrorEnvelope": {
-        "$ref": "./errors.schema.json"
+        },
+        "security": [
+          {
+            "InternalBearerAuth": []
+          }
+        ],
+        "summary": "Shutdown"
       }
     }
   }

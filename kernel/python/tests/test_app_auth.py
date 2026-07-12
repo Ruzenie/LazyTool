@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from lazytool_kernel.auth import InternalAuth, InternalAuthError, internal_auth_exception_handler
 from lazytool_kernel.config import KernelSettings
+from lazytool_kernel.modules.base import NoopKernelModule
 
 
 def build_test_app(token: str) -> FastAPI:
@@ -26,6 +27,15 @@ def get(app: FastAPI, path: str, headers: dict[str, str] | None = None) -> httpx
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return await client.get(path, headers=headers)
+
+    return asyncio.run(request())
+
+
+def post(app: FastAPI, path: str, headers: dict[str, str] | None = None) -> httpx.Response:
+    async def request() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.post(path, headers=headers)
 
     return asyncio.run(request())
 
@@ -61,3 +71,63 @@ def test_protected_route_rejects_missing_or_invalid_token(header: str | None) ->
 def test_settings_require_token() -> None:
     with pytest.raises(ValueError, match="auth_token is required"):
         KernelSettings(auth_token="", listen_mode="tcp", host="127.0.0.1", port=0)
+
+
+def test_module_routes_cannot_bypass_internal_auth() -> None:
+    from lazytool_kernel.app import create_app
+
+    class SecretModule(NoopKernelModule):
+        def register_api(self, router: object) -> None:
+            @router.get("/module-secret")  # type: ignore[attr-defined]
+            async def module_secret() -> dict[str, bool]:
+                return {"secret": True}
+
+    app = create_app(
+        KernelSettings(
+            auth_token="secret-token",
+            listen_mode="tcp",
+            host="127.0.0.1",
+            port=0,
+        ),
+        modules=[SecretModule(id="secret")],
+    )
+
+    rejected = get(app, "/api/module-secret")
+    accepted = get(
+        app,
+        "/api/module-secret",
+        headers={"Authorization": "Bearer secret-token"},
+    )
+
+    assert rejected.status_code == 401
+    assert rejected.json()["error"]["code"] == "auth.invalid_token"
+    assert accepted.status_code == 200
+    assert accepted.json() == {"secret": True}
+
+
+def test_authenticated_shutdown_requests_graceful_server_exit() -> None:
+    from lazytool_kernel.app import create_app
+
+    calls: list[str] = []
+    app = create_app(
+        KernelSettings(
+            auth_token="secret-token",
+            listen_mode="tcp",
+            host="127.0.0.1",
+            port=0,
+        ),
+        modules=[],
+        shutdown_request=lambda: calls.append("shutdown"),
+    )
+
+    rejected = post(app, "/api/system/shutdown")
+    accepted = post(
+        app,
+        "/api/system/shutdown",
+        headers={"Authorization": "Bearer secret-token"},
+    )
+
+    assert rejected.status_code == 401
+    assert accepted.status_code == 202
+    assert accepted.json() == {"status": "stopping"}
+    assert calls == ["shutdown"]

@@ -1,47 +1,85 @@
-"""结构化事件信封和内存事件分发。"""
+"""有界、可恢复的 Kernel 内存事件分发。"""
 
 from __future__ import annotations
 
 import asyncio
-import json
-import uuid
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from collections import deque
+
+from .contracts import EventEnvelope
 
 
-@dataclass(frozen=True)
-class EventEnvelope:
-    type: str
-    payload: dict[str, object]
-    run_id: str | None = None
-    event_id: str = field(default_factory=lambda: f"evt_{uuid.uuid4().hex}")
-    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+class EventSubscription:
+    def __init__(
+        self,
+        replay: list[EventEnvelope],
+        *,
+        capacity: int,
+        gap: bool,
+    ) -> None:
+        self._replay = deque(replay)
+        self._queue: asyncio.Queue[EventEnvelope] = asyncio.Queue(maxsize=capacity)
+        self.gap = gap
+        self.closed = False
 
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "event_id": self.event_id,
-            "run_id": self.run_id,
-            "type": self.type,
-            "payload": self.payload,
-            "created_at": self.created_at.isoformat().replace("+00:00", "Z"),
-        }
+    async def get(self) -> EventEnvelope:
+        if self._replay:
+            return self._replay.popleft()
+        if self.closed and self._queue.empty():
+            raise StopAsyncIteration
+        return await self._queue.get()
 
-    def to_ndjson(self) -> str:
-        return json.dumps(self.as_dict(), separators=(",", ":"), ensure_ascii=False) + "\n"
+    def offer(self, event: EventEnvelope) -> bool:
+        if self.closed:
+            return False
+        try:
+            self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self.close()
+            return False
+        return True
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class EventBus:
-    def __init__(self) -> None:
-        self._subscribers: set[asyncio.Queue[EventEnvelope]] = set()
+    def __init__(self, *, replay_capacity: int = 1024, subscriber_capacity: int = 256) -> None:
+        if replay_capacity < 1:
+            raise ValueError("replay_capacity must be positive")
+        if subscriber_capacity < 1:
+            raise ValueError("subscriber_capacity must be positive")
+        self._replay: deque[EventEnvelope] = deque(maxlen=replay_capacity)
+        self._subscriber_capacity = subscriber_capacity
+        self._subscribers: set[EventSubscription] = set()
 
-    def subscribe(self) -> asyncio.Queue[EventEnvelope]:
-        queue: asyncio.Queue[EventEnvelope] = asyncio.Queue()
-        self._subscribers.add(queue)
-        return queue
+    def subscribe(self, after_event_id: str | None = None) -> EventSubscription:
+        replay, gap = self._events_after(after_event_id)
+        subscription = EventSubscription(
+            replay,
+            capacity=self._subscriber_capacity,
+            gap=gap,
+        )
+        self._subscribers.add(subscription)
+        return subscription
 
-    def unsubscribe(self, queue: asyncio.Queue[EventEnvelope]) -> None:
-        self._subscribers.discard(queue)
+    def unsubscribe(self, subscription: EventSubscription) -> None:
+        subscription.close()
+        self._subscribers.discard(subscription)
 
     async def publish(self, event: EventEnvelope) -> None:
-        for queue in list(self._subscribers):
-            await queue.put(event)
+        self._replay.append(event)
+        for subscription in list(self._subscribers):
+            if not subscription.offer(event):
+                self._subscribers.discard(subscription)
+
+    def _events_after(self, event_id: str | None) -> tuple[list[EventEnvelope], bool]:
+        if event_id is None:
+            return [], False
+        replay = list(self._replay)
+        for index, event in enumerate(replay):
+            if event.event_id == event_id:
+                return replay[index + 1 :], False
+        return replay, bool(replay)
+
+
+__all__ = ["EventBus", "EventEnvelope", "EventSubscription"]

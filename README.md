@@ -21,6 +21,29 @@ LazyTool 是一个面向 macOS 的本地自动化工具。当前产品形态是 
 
 ![LazyTool 系统架构](assets/system-architecture.png)
 
+### LazyTool Next Electron/Python Runtime
+
+`apps/desktop-electron` 与 `kernel/python` 是新的跨平台桌面运行时：
+
+- Electron Renderer 只能通过 sandbox preload 暴露的类型化 IPC 调用能力。
+- Electron main 监督随应用打包的 PyInstaller Kernel sidecar，不依赖用户系统 Python。
+- macOS/Linux 使用用户私有 Unix Socket；Windows 使用仅绑定 `127.0.0.1` 的随机端口。
+- 所有 Kernel API 使用进程级临时 Bearer token，契约由 FastAPI/Pydantic 自动生成。
+- sidecar 以 one-dir 形式打包，确保 Electron 监督 PID 与实际 Kernel PID 一致。
+
+开发和验证命令：
+
+```bash
+pnpm kernel:setup
+pnpm test:kernel
+pnpm test:desktop
+pnpm test:integration
+pnpm dev:desktop
+pnpm package:desktop:dir
+```
+
+`pnpm dev:desktop` 会构建当前平台 Kernel 并显式传入 sidecar 路径；生产应用只从 `resources/kernel/<platform>-<arch>/` 加载 Kernel，不会回退到 PATH 中的 `python` 或 `python3`。
+
 ## 目录结构
 
 ```text

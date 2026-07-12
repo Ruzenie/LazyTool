@@ -3,7 +3,7 @@ import asyncio
 import httpx
 from fastapi import FastAPI
 
-from lazytool_kernel.app import create_app
+from lazytool_kernel.app import _stream_events, create_app
 from lazytool_kernel.config import KernelSettings
 from lazytool_kernel.events import EventBus, EventEnvelope
 
@@ -32,12 +32,105 @@ def test_event_envelope_serializes_as_ndjson_line() -> None:
 def test_event_bus_delivers_published_event_to_subscriber() -> None:
     async def scenario() -> None:
         bus = EventBus()
-        queue = bus.subscribe()
+        subscription = bus.subscribe()
         await bus.publish(EventEnvelope(type="kernel.started", payload={"ready": True}, run_id=None))
-        event = await asyncio.wait_for(queue.get(), timeout=1)
+        event = await asyncio.wait_for(subscription.get(), timeout=1)
         assert event.type == "kernel.started"
         assert event.payload == {"ready": True}
-        bus.unsubscribe(queue)
+        bus.unsubscribe(subscription)
+
+    asyncio.run(scenario())
+
+
+def test_event_bus_replays_events_after_last_seen_id() -> None:
+    async def scenario() -> None:
+        bus = EventBus(replay_capacity=3, subscriber_capacity=2)
+        first = EventEnvelope(type="first", payload={})
+        second = EventEnvelope(type="second", payload={})
+        third = EventEnvelope(type="third", payload={})
+        await bus.publish(first)
+        await bus.publish(second)
+        await bus.publish(third)
+
+        subscription = bus.subscribe(after_event_id=second.event_id)
+
+        assert subscription.gap is False
+        assert (await subscription.get()).event_id == third.event_id
+        bus.unsubscribe(subscription)
+
+    asyncio.run(scenario())
+
+
+def test_event_bus_reports_gap_when_resume_id_fell_out_of_buffer() -> None:
+    async def scenario() -> None:
+        bus = EventBus(replay_capacity=2, subscriber_capacity=2)
+        first = EventEnvelope(type="first", payload={})
+        second = EventEnvelope(type="second", payload={})
+        third = EventEnvelope(type="third", payload={})
+        await bus.publish(first)
+        await bus.publish(second)
+        await bus.publish(third)
+
+        subscription = bus.subscribe(after_event_id=first.event_id)
+
+        assert subscription.gap is True
+        assert (await subscription.get()).event_id == second.event_id
+        assert (await subscription.get()).event_id == third.event_id
+        bus.unsubscribe(subscription)
+
+    asyncio.run(scenario())
+
+
+def test_event_bus_closes_slow_subscriber_without_blocking_publishers() -> None:
+    async def scenario() -> None:
+        bus = EventBus(replay_capacity=2, subscriber_capacity=1)
+        subscription = bus.subscribe()
+
+        await bus.publish(EventEnvelope(type="first", payload={}))
+        await bus.publish(EventEnvelope(type="second", payload={}))
+
+        assert subscription.closed is True
+
+    asyncio.run(scenario())
+
+
+def test_stream_emits_gap_before_replayed_events() -> None:
+    async def scenario() -> None:
+        bus = EventBus(replay_capacity=2, subscriber_capacity=2)
+        first = EventEnvelope(type="first", payload={})
+        second = EventEnvelope(type="second", payload={})
+        third = EventEnvelope(type="third", payload={})
+        await bus.publish(first)
+        await bus.publish(second)
+        await bus.publish(third)
+
+        stream = _stream_events(bus, first.event_id)
+        gap_line = await anext(stream)
+        replay_line = await anext(stream)
+        await stream.aclose()
+
+        assert '"type":"stream.gap"' in gap_line
+        assert first.event_id in gap_line
+        assert second.event_id in replay_line
+
+    asyncio.run(scenario())
+
+
+def test_app_lifespan_publishes_kernel_lifecycle_events() -> None:
+    async def scenario() -> None:
+        bus = EventBus(replay_capacity=4)
+        app = create_app(settings(), event_bus=bus, modules=[])
+
+        async with app.router.lifespan_context(app):
+            subscription = bus.subscribe(after_event_id="evt_missing")
+            assert subscription.gap is True
+            assert (await subscription.get()).type == "kernel.started"
+
+        subscription = bus.subscribe(after_event_id="evt_missing")
+        assert [
+            (await subscription.get()).type,
+            (await subscription.get()).type,
+        ] == ["kernel.started", "kernel.stopping"]
 
     asyncio.run(scenario())
 

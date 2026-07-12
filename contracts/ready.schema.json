@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "host": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Host"
+    },
+    "kernel_version": {
+      "title": "Kernel Version",
+      "type": "string"
+    },
+    "pid": {
+      "title": "Pid",
+      "type": "integer"
+    },
+    "port": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Port"
+    },
+    "protocol_version": {
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "socket_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Socket Path"
+    },
+    "transport": {
+      "enum": [
+        "unix",
+        "tcp"
+      ],
+      "title": "Transport",
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol_version",
+    "kernel_version",
+    "pid",
+    "transport",
+    "socket_path",
+    "host",
+    "port"
+  ],
+  "title": "KernelReadyInfo",
+  "type": "object"
+}

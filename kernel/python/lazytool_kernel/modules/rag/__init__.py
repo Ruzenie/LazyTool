@@ -1,3 +1,5 @@
-from .module import create_module
+"""RAG 公共契约。"""
 
-__all__ = ["create_module"]
+from .contracts import KnowledgeSourceRef
+
+__all__ = ["KnowledgeSourceRef"]

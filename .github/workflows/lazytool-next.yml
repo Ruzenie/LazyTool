@@ -1,0 +1,87 @@
+name: LazyTool Next
+
+on:
+  push:
+    paths:
+      - "kernel/python/**"
+      - "apps/desktop-electron/**"
+      - "contracts/**"
+      - "scripts/**"
+      - "integration/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/lazytool-next.yml"
+  pull_request:
+    paths:
+      - "kernel/python/**"
+      - "apps/desktop-electron/**"
+      - "contracts/**"
+      - "scripts/**"
+      - "integration/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/lazytool-next.yml"
+  workflow_dispatch:
+
+jobs:
+  native-runtime:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-x64
+            os: macos-13
+          - target: darwin-arm64
+            os: macos-14
+          - target: win32-x64
+            os: windows-2022
+          - target: win32-arm64
+            os: windows-11-arm
+          - target: linux-x64
+            os: ubuntu-24.04
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: astral-sh/setup-uv@v6
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm kernel:setup
+      - run: pnpm test:kernel
+      - run: pnpm test:contracts
+      - run: pnpm check:contracts
+      - run: pnpm test:desktop
+      - run: pnpm typecheck:desktop
+      - run: pnpm build:desktop
+      - run: pnpm kernel:build
+      - run: pnpm test:integration
+
+      - name: Electron smoke
+        if: runner.os != 'Linux'
+        run: pnpm --filter @lazytool/desktop test:smoke
+
+      - name: Electron smoke (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm --filter @lazytool/desktop test:smoke
+
+      - run: pnpm prepare:package-resources
+      - run: pnpm --filter @lazytool/desktop package:dir
+      - run: pnpm test:desktop:packaged
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lazytool-next-${{ matrix.target }}
+          path: apps/desktop-electron/release/
+          if-no-files-found: error
